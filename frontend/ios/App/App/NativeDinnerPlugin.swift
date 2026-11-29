@@ -146,6 +146,8 @@ private final class NativeDinnerSession: ObservableObject {
     @Published var colors: NativeThemeColors
     let dark: Bool
     let canWrite: Bool
+    /// QQ 群官网「一键加群」工具页（只接受 qun.qq.com）
+    let qqToolURL: URL?
     var onClose: (([String: Any]) -> Void)?
     private let labels: [String: String]
     private let send: ([String: Any]) -> Void
@@ -157,6 +159,7 @@ private final class NativeDinnerSession: ObservableObject {
         colors = Self.themeColors(theme)
         dark = theme["dark"] as? Bool ?? false
         canWrite = call.getBool("canWrite", false)
+        qqToolURL = call.getString("qqToolUrl").flatMap(URL.init(string:)).flatMap { $0.scheme == "https" && $0.host == "qun.qq.com" ? $0 : nil }
         labels = (call.getObject("labels") ?? [:]).compactMapValues { $0 as? String }
         self.send = send
     }
@@ -169,6 +172,9 @@ private final class NativeDinnerSession: ObservableObject {
     func text(_ key: String) -> String { labels[key] ?? "" }
 
     func close() { onClose?(["action": "back"]) }
+
+    /// 提案里的站内地点：结束聚餐页，网页回地图打开这家店
+    func openPlace(_ placeID: Int) { onClose?(["action": "openPlace", "placeId": placeID]) }
 
     func login(create: Bool = false, dinnerID: Int? = nil) {
         var result: [String: Any] = ["action": "login", "create": create]
@@ -298,6 +304,14 @@ private struct NativeDinner: Identifiable {
     let detailTime: String
     let detailPlace: String
     let detailStatus: String
+    /// 说明的行内 Markdown（旧网页没下发时为空，显示纯文本 description）
+    let descriptionMarkdown: String
+    let isPrivate: Bool
+    /// 私密聚餐只有拿到密钥（成员或拿着链接打开）时才能分享
+    let canShare: Bool
+    let qqGroup: String
+    let qqGroupLinkText: String
+    let qqGroupLink: URL?
 
     init?(_ value: JSObject) {
         guard let id = value["id"] as? Int, let title = value["title"] as? String else { return nil }
@@ -325,7 +339,36 @@ private struct NativeDinner: Identifiable {
         detailPlace = value["detailPlace"] as? String ?? ""
         detailStatus = value["detailStatus"] as? String ?? ""
         shareURL = (value["shareUrl"] as? String).flatMap { URL(string: $0) }
+        descriptionMarkdown = value["descriptionMarkdown"] as? String ?? ""
+        isPrivate = value["isPrivate"] as? Bool ?? false
+        canShare = value["canShare"] as? Bool ?? true
+        qqGroup = value["qqGroup"] as? String ?? ""
+        qqGroupLinkText = value["qqGroupLink"] as? String ?? ""
+        // 后端已校验；这里再只认 https 的 QQ 域名
+        qqGroupLink = URL(string: qqGroupLinkText).flatMap { url in
+            url.scheme == "https" && ["qm.qq.com", "qun.qq.com"].contains(url.host ?? "") ? url : nil
+        }
     }
+}
+
+/// 列表与详情标题旁的「私密」标记
+private struct NativeDinnerPrivateBadge: View {
+    let title: String
+
+    var body: some View {
+        Text(title).font(.caption).foregroundStyle(.secondary)
+            .padding(.horizontal, FM.Space.s2).padding(.vertical, FM.Space.s1)
+            .background(Color.primary.opacity(0.08), in: Capsule())
+    }
+}
+
+/// 说明按行内 Markdown 显示（粗体、斜体、删除线、代码、链接），解析失败时显示纯文本
+private func nativeDinnerMarkdown(_ markdown: String, fallback: String) -> AttributedString {
+    if !markdown.isEmpty,
+       let parsed = try? AttributedString(markdown: markdown, options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+        return parsed
+    }
+    return AttributedString(fallback)
 }
 
 private enum NativeDinnerRoute: Hashable {
@@ -474,6 +517,7 @@ private struct NativeDinnerList: View {
                     VStack(alignment: .leading, spacing: FM.Space.s2) {
                         HStack {
                             Text(dinner.title).font(.headline)
+                            if dinner.isPrivate { NativeDinnerPrivateBadge(title: session.text("privateBadge")) }
                             Spacer(minLength: FM.Space.s2)
                             Button(session.text("viewDetail")) { onDetail(dinner.id) }
                                 .buttonStyle(.bordered)
@@ -633,6 +677,34 @@ private struct NativeDinnerPlaceField: View {
     }
 }
 
+/// QQ 群号与加群链接两栏（创建页与发起人的设置共用）；链接可以整段粘贴「一键加群」生成的代码
+private struct NativeDinnerQqFields: View {
+    let session: NativeDinnerSession
+    @Binding var group: String
+    @Binding var link: String
+
+    var body: some View {
+        TextField(session.text("qqGroupField"), text: $group).keyboardType(.numberPad)
+        TextField(session.text("qqLinkField"), text: $link)
+            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+    }
+}
+
+/// 加群链接的说明与「去生成」（打开 QQ 群官网的一键加群工具）
+private struct NativeDinnerQqFooter: View {
+    let session: NativeDinnerSession
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FM.Space.s1) {
+            Text(session.text("qqLinkHint"))
+            if let url = session.qqToolURL {
+                Button(session.text("qqLinkTool")) { openURL(url) }.buttonStyle(.borderless).font(.footnote.weight(.semibold))
+            }
+        }
+    }
+}
+
 private struct NativeDinnerCreate: View {
     let session: NativeDinnerSession
     let onCreated: (Int) -> Void
@@ -641,7 +713,9 @@ private struct NativeDinnerCreate: View {
     @State private var place = ""
     @State private var start: Date?
     @State private var max = ""
-    @State private var contact = ""
+    @State private var isPrivate = false
+    @State private var qqGroup = ""
+    @State private var qqGroupLink = ""
     @State private var acceptProposals = true
     @State private var busy = false
     @State private var error = ""
@@ -656,9 +730,16 @@ private struct NativeDinnerCreate: View {
                 NativeDinnerDateField(session: session, title: session.text("timeField"), date: $start)
             }.listRowBackground(FM.bgSurface)
             Section {
+                Toggle(session.text("private"), isOn: $isPrivate)
+            } footer: {
+                Text(session.text("privateHint"))
+            }.listRowBackground(FM.bgSurface)
+            Section {
                 TextField(session.text("max"), text: $max).keyboardType(.numberPad)
-                TextField(session.text("contact"), text: $contact)
+                NativeDinnerQqFields(session: session, group: $qqGroup, link: $qqGroupLink)
                 TextField(session.text("description"), text: $description, axis: .vertical).lineLimit(3...8)
+            } footer: {
+                NativeDinnerQqFooter(session: session)
             }.listRowBackground(FM.bgSurface)
             Section {
                 Button(session.text(busy ? "saving" : "submit")) {
@@ -685,7 +766,8 @@ private struct NativeDinnerCreate: View {
         defer { busy = false }
         do {
             let payload = try await session.request("create", values: ["title": title, "description": description,
-                "place": place, "start": nativeDinnerISO(start), "max": max, "contact": contact, "acceptProposals": acceptProposals])
+                "place": place, "start": nativeDinnerISO(start), "max": max, "acceptProposals": acceptProposals,
+                "isPrivate": isPrivate, "qqGroup": qqGroup, "qqGroupLink": qqGroupLink])
             guard let item = payload["item"] as? JSObject, let id = item["id"] as? Int else {
                 throw NativeDinnerError(message: "")
             }
@@ -719,6 +801,11 @@ private struct NativeDinnerDetail: View {
     @State private var selectedMember: NativeDinnerMember?
     @State private var adoptionPending = false
     @State private var adoptionToast: UUID?
+    @State private var qqGroupDraft = ""
+    @State private var qqLinkDraft = ""
+    @State private var confirmMakePublic = false
+    @Environment(\.openURL) private var openURL
+    @Environment(\.nativePrimaryText) private var primaryText
 
     var body: some View {
         Form {
@@ -726,14 +813,17 @@ private struct NativeDinnerDetail: View {
                 summary(item)
                 members(item)
                 if !item.isEnded && item.isOrganizer { schedule(item) }
+                if !item.isEnded && item.isOrganizer { organizerSettings(item) }
                 if !item.isEnded && item.acceptProposals && !item.isOrganizer && item.isJoined { proposal }
                 if !item.isEnded && !item.acceptProposals { Text(session.text("proposalsClosed")).foregroundStyle(.secondary) }
                 if !saved.isEmpty { Text(saved).foregroundStyle(FM.successText).listRowBackground(FM.bgSurface) }
                 Section {
-                    ShareLink(item: item.shareText) { Text(session.text("share")) }
+                    if item.canShare { ShareLink(item: item.shareText) { Text(session.text("share")) } }
                     if item.canDelete {
                         Button(session.text("delete"), role: .destructive) { confirmDelete = true }.disabled(busy)
                     }
+                } footer: {
+                    if item.isPrivate && item.canShare { Text(session.text("privateShareHint")) }
                 }.listRowBackground(FM.bgSurface)
             } else if !loadError.isEmpty {
                 Text(loadError).foregroundStyle(FM.dangerText).listRowBackground(FM.bgSurface)
@@ -755,12 +845,21 @@ private struct NativeDinnerDetail: View {
                     if let proposal = member.proposal {
                         if !proposal.places.isEmpty {
                             Section(session.text("places")) {
-                                ForEach(proposal.places, id: \.self) { place in
+                                ForEach(Array(proposal.places.enumerated()), id: \.offset) { index, place in
                                     HStack {
-                                        Text(place)
+                                        // 地图选中的站内地点：店名本身是链接，回地图打开这家店
+                                        if let ref = proposal.placeRefs[index] {
+                                            Button { selectedMember = nil; session.openPlace(ref.id) } label: {
+                                                Text(place).underline().foregroundStyle(primaryText)
+                                            }
+                                            .buttonStyle(.borderless)
+                                        } else {
+                                            Text(place)
+                                        }
                                         if item?.isOrganizer == true && item?.isEnded == false {
                                             Spacer()
                                             Button(session.text("usePlace")) { schedulePlace = place; adoptionPending = true; selectedMember = nil }
+                                                .buttonStyle(.borderless)
                                         }
                                     }
                                 }
@@ -774,6 +873,7 @@ private struct NativeDinnerDetail: View {
                                         if item?.isOrganizer == true && item?.isEnded == false {
                                             Spacer()
                                             Button(session.text("useTime")) { scheduleTime = time; adoptionPending = true; selectedMember = nil }
+                                                .buttonStyle(.borderless)
                                         }
                                     }
                                 }
@@ -805,6 +905,10 @@ private struct NativeDinnerDetail: View {
             Button(session.text("delete"), role: .destructive) { Task { await change("delete") } }
             Button(session.text("cancel"), role: .cancel) {}
         }
+        .alert(session.text("confirmMakePublic"), isPresented: $confirmMakePublic) {
+            Button(session.text("makePublic")) { Task { await change("makePublic", success: "madePublic") } }
+            Button(session.text("cancel"), role: .cancel) {}
+        }
         .alert(session.text("confirmLeave"), isPresented: $confirmLeave) {
             Button(session.text("leave"), role: .destructive) { Task { await change("leave") } }
             Button(session.text("cancel"), role: .cancel) {}
@@ -817,12 +921,27 @@ private struct NativeDinnerDetail: View {
     private func summary(_ dinner: NativeDinner) -> some View {
         Section {
             VStack(alignment: .leading, spacing: FM.Space.s2) {
-                Text(dinner.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                HStack(spacing: FM.Space.s2) {
+                    Text(dinner.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    if dinner.isPrivate { NativeDinnerPrivateBadge(title: session.text("privateBadge")) }
+                }
                 Text(dinner.detailTime + (dinner.start.map(dinnerDateText) ?? dinner.timeLabel)).font(.subheadline)
                 Text(dinner.detailPlace).font(.subheadline)
                 Text(dinner.detailStatus).font(.footnote).foregroundStyle(.secondary)
-                if !dinner.description.isEmpty { Text(dinner.description) }
+                if !dinner.description.isEmpty { Text(nativeDinnerMarkdown(dinner.descriptionMarkdown, fallback: dinner.description)) }
                 Text(dinner.participants).foregroundStyle(.secondary)
+                if !dinner.qqGroup.isEmpty {
+                    HStack(spacing: FM.Space.s2) {
+                        LabeledContent(session.text("qqTitle"), value: dinner.qqGroup).font(.subheadline)
+                        Button(session.text("qqCopy")) {
+                            UIPasteboard.general.string = dinner.qqGroup
+                            saved = session.text("qqCopied")
+                        }.buttonStyle(.borderless).font(.subheadline)
+                        if let link = dinner.qqGroupLink {
+                            Button(session.text("qqJoin")) { openURL(link) }.buttonStyle(.borderless).font(.subheadline.weight(.semibold))
+                        }
+                    }
+                }
                 if !dinner.contact.isEmpty {
                     LabeledContent(session.text("contactLabel"), value: dinner.contact).font(.subheadline)
                 }
@@ -878,6 +997,26 @@ private struct NativeDinnerDetail: View {
         }.listRowBackground(FM.bgSurface)
     }
 
+    /// 发起人的 QQ 群与可见范围：改 QQ 群、清除旧联系方式、私密改为公开（不能改回私密）
+    private func organizerSettings(_ dinner: NativeDinner) -> some View {
+        Section {
+            NativeDinnerQqFields(session: session, group: $qqGroupDraft, link: $qqLinkDraft)
+            Button(session.text(busy ? "saving" : "qqSave")) {
+                Task { await change("qqGroup", values: ["qqGroup": qqGroupDraft, "qqGroupLink": qqLinkDraft], success: "qqSaved") }
+            }.disabled(busy)
+            if !dinner.contact.isEmpty {
+                Button(session.text("clearContact")) { Task { await change("clearContact", success: "contactCleared") } }.disabled(busy)
+            }
+            if dinner.isPrivate {
+                Button(session.text("makePublic")) { confirmMakePublic = true }.disabled(busy)
+            }
+        } header: {
+            Text(session.text("qqTitle"))
+        } footer: {
+            NativeDinnerQqFooter(session: session)
+        }.listRowBackground(FM.bgSurface)
+    }
+
     private var proposal: some View {
         Section(session.text("proposal")) {
             Text(session.text("proposalHint")).font(.footnote).foregroundStyle(.secondary)
@@ -906,6 +1045,8 @@ private struct NativeDinnerDetail: View {
         }
         item = dinner
         guard resetDrafts else { return }
+        qqGroupDraft = dinner.qqGroup
+        qqLinkDraft = dinner.qqGroupLinkText
         schedulePlace = dinner.place
         scheduleTime = dinner.start
         let suggestedPlaces = dinner.myProposal?.places ?? []

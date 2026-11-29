@@ -222,6 +222,10 @@ function normalizeDinner(item) {
         start_time: item.start_time || null,
         max_participants: item.max_participants == null ? null : Number(item.max_participants),
         contact_info: item.contact_info || '',
+        visibility: item.visibility === 'private' ? 'private' : 'public',
+        share_key: typeof item.share_key === 'string' ? item.share_key : '',
+        qq_group: item.qq_group || '',
+        qq_group_link: item.qq_group_link || '',
         status: item.status || 'open',
         creator_id: item.creator_id == null ? null : String(item.creator_id),
         creator_name: item.creator_name || '',
@@ -240,22 +244,31 @@ function normalizeDinner(item) {
 
 export const DINNER_PAGE_SIZE = 50;
 
-export async function fetchDinners(backendUrl, { query = '', includeEnded = false, offset = 0, signal } = {}) {
+// 私密聚餐只对发起人和成员出现在列表里：登录时带上 token
+export async function fetchDinners(backendUrl, { query = '', includeEnded = false, offset = 0, signal, token } = {}) {
     const params = new URLSearchParams({ q: query, include_ended: includeEnded ? '1' : '0', offset });
-    const res = await fetch(`${backendUrl}/dinners?${params}`, { signal });
+    const res = await fetch(`${backendUrl}/dinners?${params}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        signal
+    });
     if (!res.ok) throw new Error(t('map:api.dinners.fetchFailed', { status: res.status }));
     const data = await res.json().catch(() => []);
     const list = Array.isArray(data) ? data : [];
     return list.map(normalizeDinner).filter(Boolean);
 }
 
-export async function fetchDinnerById(backendUrl, id, { token, signal } = {}) {
-    const res = await fetch(`${backendUrl}/dinners/${id}`, {
+/** 私密聚餐的分享密钥（链接里的 ?key=）：非成员查看、加入时带上 */
+function dinnerKeyQuery(key) {
+    return key ? `?key=${encodeURIComponent(key)}` : '';
+}
+
+export async function fetchDinnerById(backendUrl, id, { token, signal, key } = {}) {
+    const res = await fetch(`${backendUrl}/dinners/${id}${dinnerKeyQuery(key)}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         signal
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || t('map:api.dinners.fetchOneFailed', { status: res.status }));
+    if (!res.ok) throw Object.assign(new Error(data.error || t('map:api.dinners.fetchOneFailed', { status: res.status })), { status: res.status });
     return normalizeDinner(data);
 }
 
@@ -270,8 +283,8 @@ export async function createDinner(backendUrl, token, payload) {
     return normalizeDinner(data);
 }
 
-async function changeDinner(backendUrl, token, id, path, method, payload) {
-    const res = await fetch(`${backendUrl}/dinners/${id}/${path}`, {
+async function changeDinner(backendUrl, token, id, path, method, payload, key) {
+    const res = await fetch(`${backendUrl}/dinners/${id}/${path}${dinnerKeyQuery(key)}`, {
         method,
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: payload === undefined ? undefined : JSON.stringify(payload)
@@ -281,8 +294,8 @@ async function changeDinner(backendUrl, token, id, path, method, payload) {
     return normalizeDinner(data);
 }
 
-export function setDinnerParticipation(backendUrl, token, id, joined) {
-    return changeDinner(backendUrl, token, id, 'participants/me', joined ? 'PUT' : 'DELETE');
+export function setDinnerParticipation(backendUrl, token, id, joined, { key } = {}) {
+    return changeDinner(backendUrl, token, id, 'participants/me', joined ? 'PUT' : 'DELETE', undefined, key);
 }
 
 export function saveDinnerProposal(backendUrl, token, id, proposal) {

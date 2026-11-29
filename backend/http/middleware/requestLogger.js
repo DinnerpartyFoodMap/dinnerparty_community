@@ -60,6 +60,9 @@ function clientPort(req) {
 function sanitizeUrl(rawUrl) {
     try {
         const parsed = new URL(rawUrl || '/', 'http://logger.local');
+        if (/^\/(?:api\/)?dinners\//i.test(parsed.pathname) && parsed.searchParams.has('key')) {
+            parsed.searchParams.set('key', '[REDACTED]');
+        }
         for (const key of parsed.searchParams.keys()) {
             if (SENSITIVE_QUERY_KEY.test(key)) parsed.searchParams.set(key, '[REDACTED]');
         }

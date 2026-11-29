@@ -1,15 +1,19 @@
 const express = require("express");
+const { randomBytes } = require("node:crypto");
 const router = express.Router();
 const { db } = require("../../../infrastructure/database");
 const { requireAuth, attachViewer } = require("../../accounts/middleware/auth");
 const { hasPermission } = require("../../admin/services/adminPermissions");
 const { insertAdminAction } = require("../../admin/services/adminAudit");
-const { listDinners, dinnerDetail, setParticipation, saveProposal, setSchedule } = require("../services/dinnerEvents");
+const { markdownToPlainText } = require("../../places/services/markdownText");
+const {
+    DINNER_NOT_FOUND, listDinners, findAccessibleDinner, dinnerDetail, setParticipation, saveProposal, setSchedule
+} = require("../services/dinnerEvents");
+const { normalizeQqGroup, normalizeQqGroupLink, QQ_GROUP_REQUIRED } = require("../services/qqGroup");
 
 const TITLE_MAX = 120;
 const DESCRIPTION_MAX = 1200;
 const PLACE_MAX = 120;
-const CONTACT_MAX = 200;
 
 function sanitizeText(input, { required = false, max = 200, field = "字段" } = {}) {
     if (input == null || input === "") {
@@ -110,23 +114,48 @@ function buildOgImageSvg(row) {
 </svg>`;
 }
 
-router.get("/", (req, res) => {
+function dinnerKeys(req) {
+    return [req.query.key, req.body?.key];
+}
+
+function dinnerNotFound(res) {
+    res.set('Cache-Control', 'private, no-store');
+    return res.status(404).json({ error: DINNER_NOT_FOUND });
+}
+
+function requireDinnerAuth(req, res, next, { allowModerator = true } = {}) {
+    res.set('Cache-Control', 'private, no-store');
+    return requireAuth(req, res, next, false, user => {
+        const row = findAccessibleDinner(db._raw, req.params.id, user, { keys: dinnerKeys(req), allowModerator });
+        if (!row) return { status: 404, publicMessage: DINNER_NOT_FOUND };
+        req.dinner = row;
+    }, { checkAnonymousAccess: true }).catch(next);
+}
+
+router.get("/", attachViewer, (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
     const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120).toLowerCase() : '';
     const offset = Number(req.query.offset ?? 0);
     if (!Number.isSafeInteger(offset) || offset < 0) return res.status(400).json({ error: '列表偏移无效' });
-    return res.json(listDinners(db._raw, { query, offset, includeEnded: req.query.include_ended === '1' }));
+    return res.json(listDinners(db._raw, {
+        query, offset, includeEnded: req.query.include_ended === '1', userId: req.viewer?.id
+    }));
 });
 
 router.get("/:id", attachViewer, (req, res) => {
     res.set('Cache-Control', 'private, no-store');
-    const detail = dinnerDetail(db._raw, req.params.id, req.viewer?.id);
-    if (!detail) return res.status(404).json({ error: "聚餐活动不存在" });
+    const detail = dinnerDetail(db._raw, req.params.id, req.viewer, dinnerKeys(req));
+    if (!detail) return dinnerNotFound(res);
     return res.json(detail);
 });
 
 router.post("/", requireAuth, (req, res) => {
-    const { title, description, place_name, start_time, max_participants, contact_info, accept_proposals = true } = req.body || {};
+    const {
+        title, description, place_name, start_time, max_participants,
+        accept_proposals = true, visibility = 'public', qq_group, qq_group_link
+    } = req.body || {};
     if (typeof accept_proposals !== 'boolean') return res.status(400).json({ error: '接受提案必须是布尔值' });
+    if (visibility !== 'public' && visibility !== 'private') return res.status(400).json({ error: '可见范围无效' });
 
     const t = sanitizeText(title, { required: true, max: TITLE_MAX, field: "标题" });
     if (t.error) return res.status(400).json({ error: t.error });
@@ -143,27 +172,34 @@ router.post("/", requireAuth, (req, res) => {
     const m = normalizeMaxParticipants(max_participants);
     if (m.error) return res.status(400).json({ error: m.error });
 
-    const c = sanitizeText(contact_info, { required: false, max: CONTACT_MAX, field: "联系方式" });
-    if (c.error) return res.status(400).json({ error: c.error });
+    const group = normalizeQqGroup(qq_group);
+    const groupLink = normalizeQqGroupLink(qq_group_link);
+    if (group.error || groupLink.error) return res.status(400).json({ error: group.error || groupLink.error });
+    if (groupLink.value && !group.value) return res.status(400).json({ error: QQ_GROUP_REQUIRED });
 
+    const shareKey = visibility === 'private' ? randomBytes(16).toString('base64url') : null;
     const sql = db._raw;
     const { lastInsertRowid } = sql.prepare(`INSERT INTO DinnerEvent
-        (title, description, place_name, start_time, max_participants, contact_info, creator_id, accept_proposals, updated_time)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`)
-        .run(t.value, d.value, p.value || null, s.value, m.value, c.value, req.user.id, Number(accept_proposals));
-    return res.status(201).json(dinnerDetail(sql, lastInsertRowid, req.user.id));
+        (title, description, place_name, start_time, max_participants, creator_id, accept_proposals,
+         visibility, share_key, qq_group, qq_group_link, updated_time)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`)
+        .run(t.value, d.value, p.value || null, s.value, m.value, req.user.id, Number(accept_proposals),
+            visibility, shareKey, group.value, groupLink.value);
+    res.set('Cache-Control', 'private, no-store');
+    return res.status(201).json(dinnerDetail(sql, lastInsertRowid, req.user));
 });
 
 function sendChange(res, result) {
     return result.error ? res.status(result.status).json({ error: result.error }) : res.json(result.detail);
 }
 
-router.put('/:id/participants/me', requireAuth, (req, res) =>
-    sendChange(res, setParticipation(db._raw, req.params.id, req.user.id, true)));
-router.delete('/:id/participants/me', requireAuth, (req, res) =>
-    sendChange(res, setParticipation(db._raw, req.params.id, req.user.id, false)));
+router.put('/:id/participants/me',
+    (req, res, next) => requireDinnerAuth(req, res, next, { allowModerator: false }),
+    (req, res) => sendChange(res, setParticipation(db._raw, req.params.id, req.user, dinnerKeys(req), true)));
+router.delete('/:id/participants/me', requireDinnerAuth, (req, res) =>
+    sendChange(res, setParticipation(db._raw, req.params.id, req.user, dinnerKeys(req), false)));
 
-router.put('/:id/proposals/me', requireAuth, (req, res) => {
+router.put('/:id/proposals/me', requireDinnerAuth, (req, res) => {
     const { places, times, place_refs } = req.body || {};
     if (place_refs !== undefined && (!Array.isArray(place_refs) || place_refs.length > 3 || place_refs.some(ref =>
         !ref || !Number.isSafeInteger(ref.id) || ref.id <= 0 || typeof ref.name !== 'string'
@@ -177,7 +213,7 @@ router.put('/:id/proposals/me', requireAuth, (req, res) => {
     const normalizedTimes = times.map(time => normalizeStartTime(time, { future: true }));
     const invalid = [...normalizedPlaces, ...normalizedTimes].find(entry => entry.error || !entry.value);
     if (invalid) return res.status(400).json({ error: invalid.error || '候选时间不能为空' });
-    return sendChange(res, saveProposal(db._raw, req.params.id, req.user.id, {
+    return sendChange(res, saveProposal(db._raw, req.params.id, req.user, dinnerKeys(req), {
         places: normalizedPlaces.map(entry => entry.value),
         times: [...new Set(normalizedTimes.map(entry => entry.value))],
         placeRefs: place_refs?.filter(ref => (ref.index === undefined ? normalizedPlaces.some(place => place.value === ref.name) : normalizedPlaces[ref.index]?.value === ref.name)
@@ -185,102 +221,104 @@ router.put('/:id/proposals/me', requireAuth, (req, res) => {
     }));
 });
 
-router.patch('/:id/schedule', requireAuth, (req, res) => {
-    const { place_name, start_time, accept_proposals } = req.body || {};
+router.patch('/:id/schedule', requireDinnerAuth, (req, res) => {
+    const { place_name, start_time, accept_proposals, visibility, qq_group, qq_group_link, contact_info } = req.body || {};
     if (accept_proposals !== undefined && typeof accept_proposals !== 'boolean') {
         return res.status(400).json({ error: '接受提案必须是布尔值' });
     }
-    if (place_name === undefined && start_time === undefined && accept_proposals === undefined) {
-        return res.status(400).json({ error: '请填写时间、地点或接受提案设置' });
+    if ([place_name, start_time, accept_proposals, visibility, qq_group, qq_group_link, contact_info].every(value => value === undefined)) {
+        return res.status(400).json({ error: '请填写时间、地点、接受提案设置、可见范围或联系方式' });
     }
+    if (visibility === 'private') return res.status(400).json({ error: '公开聚餐不能改为私密' });
+    if (visibility !== undefined && visibility !== 'public') return res.status(400).json({ error: '可见范围无效' });
+    if (contact_info !== undefined && contact_info !== '') return res.status(400).json({ error: '旧联系方式只能清空' });
     const place = sanitizeText(place_name, { max: PLACE_MAX, field: '聚餐地点' });
     const time = normalizeStartTime(start_time, { future: true });
     if (place.error || time.error) return res.status(400).json({ error: place.error || time.error });
-    return sendChange(res, setSchedule(db._raw, req.params.id, req.user.id, {
+    const group = normalizeQqGroup(qq_group);
+    const groupLink = normalizeQqGroupLink(qq_group_link);
+    if (group.error || groupLink.error) return res.status(400).json({ error: group.error || groupLink.error });
+    return sendChange(res, setSchedule(db._raw, req.params.id, req.user, dinnerKeys(req), {
         place: place_name === undefined ? undefined : place.value || null,
         time: time.value === null && start_time === undefined ? undefined : time.value,
-        acceptProposals: accept_proposals
+        acceptProposals: accept_proposals,
+        visibility,
+        qqGroup: qq_group === undefined ? undefined : group.value,
+        qqGroupLink: qq_group_link === undefined ? undefined : groupLink.value,
+        clearContact: contact_info === ''
     }));
 });
 
-router.delete("/:id", requireAuth, (req, res) => {
-    db.get(
-        `SELECT id, creator_id, title
-         FROM DinnerEvent
-         WHERE id = ?`,
-        [req.params.id],
-        (err, row) => {
-            if (err) return res.status(500).json({ error: err.message });
-            if (!row) return res.status(404).json({ error: "聚餐活动不存在" });
+router.delete("/:id", requireDinnerAuth, (req, res) => {
+    const row = req.dinner;
+    const isCreator = row.creator_id === req.user.id;
+    // 删别人的饭局按内容管理处理：走权限表（manage_comments），并记审计
+    const asModerator = !isCreator && hasPermission(req.user, "manage_comments");
+    if (!isCreator && !asModerator) {
+        return res.status(403).json({ error: "仅活动发起人或管理员可删除该聚餐" });
+    }
 
-            const isCreator = String(row.creator_id) === String(req.user.id);
-            // 删别人的饭局按内容管理处理：走权限表（manage_comments），并记审计
-            const asModerator = !isCreator && hasPermission(req.user, "manage_comments");
-            if (!isCreator && !asModerator) {
-                return res.status(403).json({ error: "仅活动发起人或管理员可删除该聚餐" });
+    db.run("DELETE FROM DinnerEvent WHERE id = ?", [row.id], (error) => {
+        if (error) return res.status(500).json({ error: error.message });
+        if (asModerator) {
+            try {
+                insertAdminAction(req.user.id, "delete-dinner", row.creator_id, JSON.stringify({ dinner_id: row.id, title: row.title }));
+            } catch (auditError) {
+                res.locals.unhandledError = auditError;
             }
-
-            db.run("DELETE FROM DinnerEvent WHERE id = ?", [req.params.id], function (e2) {
-                if (e2) return res.status(500).json({ error: e2.message });
-                if (asModerator) {
-                    try {
-                        insertAdminAction(req.user.id, "delete-dinner", row.creator_id, JSON.stringify({ dinner_id: row.id, title: row.title }));
-                    } catch (auditError) {
-                        res.locals.unhandledError = auditError;
-                    }
-                }
-                return res.json({ success: true, id: Number(req.params.id) });
-            });
         }
-    );
+        return res.json({ success: true, id: row.id });
+    });
 });
 
+function setPrivateShareHeaders(res) {
+    res.set({
+        'Cache-Control': 'private, no-store',
+        'X-Robots-Tag': 'noindex, nofollow',
+        'Referrer-Policy': 'no-referrer'
+    });
+}
+
 router.get("/:id/og-image", (req, res) => {
-    db.get(
-        `SELECT d.*, u.username AS creator_name
-         FROM DinnerEvent d
-         LEFT JOIN User u ON u.id = d.creator_id
-         WHERE d.id = ?`,
-        [req.params.id],
-        (err, row) => {
-            if (err) return res.status(500).type("text/plain").send("server error");
-            if (!row) return res.status(404).type("text/plain").send("not found");
-            res.set("Content-Type", "image/svg+xml; charset=utf-8");
-            res.set("Cache-Control", "public, max-age=300");
-            return res.send(buildOgImageSvg(row));
-        }
-    );
+    const row = findAccessibleDinner(db._raw, req.params.id, null, { keys: [req.query.key] });
+    if (!row) return dinnerNotFound(res);
+    if (row.visibility === 'private') setPrivateShareHeaders(res);
+    else res.set("Cache-Control", "public, max-age=300");
+    res.set("Content-Type", "image/svg+xml; charset=utf-8");
+    return res.send(buildOgImageSvg(row));
 });
 
 router.get("/:id/share", (req, res) => {
-    db.get(
-        `SELECT d.*, u.username AS creator_name
-         FROM DinnerEvent d
-         LEFT JOIN User u ON u.id = d.creator_id
-         WHERE d.id = ?`,
-        [req.params.id],
-        (err, row) => {
-            if (err) return res.status(500).send("Server Error");
-            if (!row) return res.status(404).send("Dinner not found");
+    const row = findAccessibleDinner(db._raw, req.params.id, null, { keys: [req.query.key] });
+    if (!row) return dinnerNotFound(res);
+    const isPrivate = row.visibility === 'private';
+    if (isPrivate) setPrivateShareHeaders(res);
 
-            const title = `${row.title} | 聚餐活动`;
-            const description = buildShareDescription(row);
-            const backendBase = buildBackendPublicBase(req);
-            const shareUrl = `${backendBase}${req.originalUrl}`;
-            const imageUrl = `${backendBase}/dinners/${row.id}/og-image`;
-            const frontendUrl = buildFrontendDinnerUrl(req, row.id);
+    const title = `${row.title} | 聚餐活动`;
+    const description = buildShareDescription(row);
+    const detail = markdownToPlainText(row.description);
+    const backendBase = buildBackendPublicBase(req);
+    const keyQuery = isPrivate ? `?key=${encodeURIComponent(row.share_key)}` : '';
+    const sharePath = isPrivate ? `${req.baseUrl}/${row.id}/share${keyQuery}` : req.originalUrl;
+    const shareUrl = `${backendBase}${sharePath}`;
+    const imageUrl = `${backendBase}/dinners/${row.id}/og-image${keyQuery}`;
+    const frontendUrl = `${buildFrontendDinnerUrl(req, row.id)}${keyQuery}`;
 
-            const safeTitle = htmlEscape(title);
-            const safeDescription = htmlEscape(description);
-            const safeCreator = htmlEscape(row.creator_name || "匿名用户");
-            const safeDetail = htmlEscape(row.description || "暂无活动说明");
+    const safeTitle = htmlEscape(title);
+    const safeSummary = htmlEscape(description);
+    const safeDescription = htmlEscape(detail ? `${description} · ${detail.replace(/\s+/g, ' ')}` : description);
+    const safeCreator = htmlEscape(row.creator_name || "匿名用户");
+    const safeDetail = htmlEscape(detail || "暂无活动说明");
+    const privateMeta = isPrivate ? `
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">` : '';
 
-            res.set("Content-Type", "text/html; charset=utf-8");
-            return res.send(`<!doctype html>
+    res.set("Content-Type", "text/html; charset=utf-8");
+    return res.send(`<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />${privateMeta}
   <title>${safeTitle}</title>
   <meta name="description" content="${safeDescription}" />
 
@@ -310,7 +348,7 @@ router.get("/:id/share", (req, res) => {
   <div class="wrap">
     <div class="card">
       <h1>${htmlEscape(row.title)}</h1>
-      <p class="meta">${safeDescription}</p>
+      <p class="meta">${safeSummary}</p>
       <p>发起人：${safeCreator}</p>
       <p>${safeDetail}</p>
       <a class="btn" href="${htmlEscape(frontendUrl)}">打开聚餐详情页</a>
@@ -318,8 +356,6 @@ router.get("/:id/share", (req, res) => {
   </div>
 </body>
 </html>`);
-        }
-    );
 });
 
 module.exports = router;

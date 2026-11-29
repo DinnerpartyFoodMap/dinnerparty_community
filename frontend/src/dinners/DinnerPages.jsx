@@ -12,21 +12,27 @@ import { t, tx } from "../i18n/index.js";
 import Modal from '../components/overlay/Modal';
 import { resolveAvatarUrl } from '../auth/avatarUrl.js';
 import defaultAvatar from '../img/default.png';
-import { DinnerDateField, DinnerPlaceField, DinnerProposalSwitch } from './DinnerFields';
+import { DinnerDateField, DinnerPlaceField, DinnerPrivateSwitch, DinnerProposalSwitch, DinnerQqFields } from './DinnerFields';
+import Markdown from '../components/markdown/Markdown';
+import { markdownToPlainText } from '../components/markdown/markdownText';
+import { openExternal } from '../platform/navigation';
+import { validateQqGroupFields } from './qqGroup.js';
 import { dinnerInputDateTime, formatDinnerDateTime } from './dinnerDateTime.js';
 import './dinner.css';
 
 const formatDateTime = value => formatDinnerDateTime(value) || t('dinner:timeTbd');
 const normalizeInputDateTime = dinnerInputDateTime;
 
-function buildShareUrl(id, backendUrl) {
+function buildShareUrl(id, backendUrl, key = '') {
     const normalizedBackend = String(backendUrl || '').replace(/\/+$/, '');
+    // 私密聚餐的分享链接带密钥（?key=），后端分享页没有密钥时当作不存在
+    const query = key ? `?key=${encodeURIComponent(key)}` : '';
     // Use backend share endpoint so crawlers and direct opens always hit an existing HTML route with OG tags.
     if (normalizedBackend) {
-        return `${normalizedBackend}/dinners/${id}/share`;
+        return `${normalizedBackend}/dinners/${id}/share${query}`;
     }
 
-    const path = `/dinners/${id}/share`;
+    const path = `/dinners/${id}/share${query}`;
     if (typeof window === 'undefined' || !window.location || !window.location.origin) {
         return path;
     }
@@ -55,6 +61,29 @@ function DinnerSummary({ item, detail = false }) {
     </>;
 }
 
+// QQ 群校验错误（qqGroup.js 返回的键）→ 文案
+const QQ_ERRORS = {
+    invalidGroup: () => t('dinner:qq.invalidGroup'),
+    invalidLink: () => t('dinner:qq.invalidLink'),
+    groupRequired: () => t('dinner:qq.groupRequired')
+};
+
+function DinnerPrivateBadge({ item }) {
+    return item.visibility === 'private' ? <span className="dinner-private-badge">{t('dinner:detail.privateBadge')}</span> : null;
+}
+
+/** 「QQ 群：123456789」+ 复制群号 + 加群（有加群链接时） */
+function DinnerQqGroup({ item, showTip }) {
+    if (!item.qq_group) return null;
+    return <div className="dinner-qq">
+        <span className="dinner-meta">{t('dinner:qq.group', { group: item.qq_group })}</span>
+        <Button variant="plain" onClick={async () => showTip((await copyText(item.qq_group)) ? t('dinner:qq.copied') : t('dinner:detail.copyFailed'))}>
+            {t('dinner:qq.copy')}
+        </Button>
+        {!!item.qq_group_link && <Button variant="secondary" onClick={() => void openExternal(item.qq_group_link)}>{t('dinner:qq.join')}</Button>}
+    </div>;
+}
+
 function DinnerPageHeading({ children }) {
     return <h1 className="fm-legacy-page-heading dinner-heading">{children}</h1>;
 }
@@ -69,7 +98,7 @@ function DinnerPageHeader({ title, onBackList, onGoHome }) {
     </header>;
 }
 
-export function DinnerListPage({ backendUrl, onGoCreate, onOpenDetail }) {
+export function DinnerListPage({ backendUrl, token, onGoCreate, onOpenDetail }) {
     const [query, setQuery] = useState('');
     const [includeEnded, setIncludeEnded] = useState(false);
     const [offset, setOffset] = useState(0);
@@ -100,7 +129,7 @@ export function DinnerListPage({ backendUrl, onGoCreate, onOpenDetail }) {
         const { signal } = controller;
         const timer = setTimeout(async () => {
             try {
-                const data = await fetchDinners(backendUrl, { query, includeEnded, offset, signal });
+                const data = await fetchDinners(backendUrl, { query, includeEnded, offset, signal, token });
                 if (signal.aborted) return;
                 setItems(previous => offset ? [...previous, ...data.filter(item => !previous.some(saved => saved.id === item.id))] : data);
                 setHasMore(data.length === DINNER_PAGE_SIZE);
@@ -111,7 +140,7 @@ export function DinnerListPage({ backendUrl, onGoCreate, onOpenDetail }) {
             }
         }, !offset && query && debounceQuery ? 250 : 0);
         return () => { clearTimeout(timer); controller.abort(); };
-    }, [backendUrl, query, includeEnded, offset, retry, debounceQuery]);
+    }, [backendUrl, token, query, includeEnded, offset, retry, debounceQuery]);
 
     return (
         <ScrollableView as="main" className="dinner-page">
@@ -135,11 +164,11 @@ export function DinnerListPage({ backendUrl, onGoCreate, onOpenDetail }) {
                 <div className="dinner-list" aria-busy={loading}>
                     {items.map(item => <article className="dinner-card dinner-stack" key={item.id}>
                         <div className="dinner-card-heading">
-                            <h2>{item.title}</h2>
+                            <div className="dinner-title-row"><h2>{item.title}</h2><DinnerPrivateBadge item={item} /></div>
                             <Button variant="secondary" onClick={() => onOpenDetail(item.id)}>{t('dinner:list.viewDetail')}</Button>
                         </div>
                         <DinnerSummary item={item} />
-                        {!!item.description && <p>{item.description}</p>}
+                        {!!item.description && <p>{markdownToPlainText(item.description)}</p>}
                     </article>)}
                     {loading && <p role="status" className="dinner-meta">{t('dinner:list.loading')}</p>}
                     {error && <div className="dinner-actions">
@@ -163,7 +192,9 @@ export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequi
     const [placeName, setPlaceName] = useState('');
     const [startTime, setStartTime] = useState('');
     const [maxParticipants, setMaxParticipants] = useState('');
-    const [contactInfo, setContactInfo] = useState('');
+    const [isPrivate, setIsPrivate] = useState(false);
+    const [qqGroup, setQqGroup] = useState('');
+    const [qqGroupLink, setQqGroupLink] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState('');
     const [acceptProposals, setAcceptProposals] = useState(true);
@@ -183,6 +214,11 @@ export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequi
             onRequireAuth && onRequireAuth();
             return;
         }
+        const qq = validateQqGroupFields(qqGroup, qqGroupLink);
+        if (qq.error) {
+            setError(QQ_ERRORS[qq.error]());
+            return;
+        }
         setSubmitting(true);
         setError('');
         try {
@@ -192,8 +228,10 @@ export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequi
                 place_name: placeName,
                 start_time: toStartTime(startTime),
                 max_participants: maxParticipants ? Number(maxParticipants) : null,
-                contact_info: contactInfo,
-                accept_proposals: acceptProposals
+                accept_proposals: acceptProposals,
+                visibility: isPrivate ? 'private' : 'public',
+                qq_group: qq.group || '',
+                qq_group_link: qq.link || ''
             };
             const created = await createDinner(backendUrl, token, payload);
             if (context.active) onCreated?.(created);
@@ -216,9 +254,12 @@ export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequi
                             backendUrl={backendUrl} token={token} onRequireAuth={onRequireAuth} onOpenChange={onMapPickerOpenChange} mapPicker={mapPicker} />
                         <DinnerDateField value={startTime} onChange={setStartTime} label={t('dinner:create.timeOptional')} />
                         <DinnerProposalSwitch checked={acceptProposals} onChange={setAcceptProposals} />
+                        <DinnerPrivateSwitch checked={isPrivate} onChange={setIsPrivate} />
                         <TextInput type="number" min={2} max={1000} value={maxParticipants} onChange={(e) => setMaxParticipants(e.target.value)} placeholder={t('dinner:create.maxParticipantsPlaceholder')} />
-                        <TextInput value={contactInfo} onChange={(e) => setContactInfo(e.target.value)} placeholder={t('dinner:create.contactPlaceholder')} maxLength={200} />
+                        <DinnerQqFields group={qqGroup} link={qqGroupLink} onGroupChange={setQqGroup} onLinkChange={setQqGroupLink} />
                         <TextArea
+                            markdown
+                            aria-label={t('dinner:create.descriptionPlaceholder')}
                             value={description}
                             onChange={(e) => setDescription(e.target.value)}
                             placeholder={t('dinner:create.descriptionPlaceholder')}
@@ -297,7 +338,36 @@ function DinnerScheduleForm({ item, busy, onSave, selection, ...pickerProps }) {
     </form>;
 }
 
-export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, isAdmin, onBackList, onGoHome, onRequireAuth, mapPicker }) {
+/** 发起人的 QQ 群与可见范围：改 QQ 群、清除旧联系方式、私密改为公开（不能改回私密） */
+function DinnerOrganizerSettings({ item, busy, onSave }) {
+    const confirm = useConfirm();
+    const [group, setGroup] = useState(item.qq_group || '');
+    const [link, setLink] = useState(item.qq_group_link || '');
+    const [error, setError] = useState('');
+    useEffect(() => { setGroup(item.qq_group || ''); setLink(item.qq_group_link || ''); }, [item.qq_group, item.qq_group_link]);
+
+    return <form className="dinner-card dinner-form" onSubmit={event => {
+        event.preventDefault();
+        const qq = validateQqGroupFields(group, link);
+        if (qq.error) { setError(QQ_ERRORS[qq.error]()); return; }
+        setError('');
+        onSave({ qq_group: qq.group || '', qq_group_link: qq.link || '' }, t('dinner:qq.saved'));
+    }}>
+        <h3>{t('dinner:qq.title')}</h3>
+        <DinnerQqFields group={group} link={link} onGroupChange={setGroup} onLinkChange={setLink} />
+        {!!error && <p role="alert" className="dinner-error">{error}</p>}
+        <div className="dinner-actions">
+            <Button type="submit" disabled={busy}>{busy ? t('dinner:saving') : t('dinner:qq.save')}</Button>
+            {!!item.contact_info && <Button variant="secondary" disabled={busy}
+                onClick={() => onSave({ contact_info: '' }, t('dinner:detail.contactCleared'))}>{t('dinner:detail.clearContact')}</Button>}
+            {item.visibility === 'private' && <Button variant="secondary" disabled={busy} onClick={async () => {
+                if (await confirm(t('dinner:detail.confirmMakePublic'))) onSave({ visibility: 'public' }, t('dinner:detail.madePublic'));
+            }}>{t('dinner:detail.makePublic')}</Button>}
+        </div>
+    </form>;
+}
+
+export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', token, currentUserId, isAdmin, onBackList, onGoHome, onRequireAuth, onOpenPlace, mapPicker }) {
     const confirm = useConfirm();
     const showTip = useTips();
     const session = useRef(null);
@@ -320,17 +390,21 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
         setActionError('');
         setSelectedMemberId(null);
         setScheduleSelection(null);
-        fetchDinnerById(backendUrl, dinnerId, { token, signal }).then(data => {
+        fetchDinnerById(backendUrl, dinnerId, { token, signal, key: dinnerKey }).then(data => {
             if (!signal.aborted) setItem(data);
         }).catch(e => {
-            if (!signal.aborted) setError(e.message || t('dinner:loadFailed'));
+            // 私密聚餐没有密钥时后端也回 404：提示可能需要分享链接
+            if (!signal.aborted) setError(e.status === 404 ? t('dinner:detail.notFound') : (e.message || t('dinner:loadFailed')));
         }).finally(() => {
             if (!signal.aborted) setLoading(false);
         });
         return () => controller.abort();
-    }, [backendUrl, dinnerId, token, retry]);
+    }, [backendUrl, dinnerId, dinnerKey, token, retry]);
 
-    const shareUrl = item ? buildShareUrl(item.id, backendUrl) : '';
+    // 私密聚餐：成员从详情拿到密钥，拿着链接打开的人用链接里的密钥
+    const isPrivate = item?.visibility === 'private';
+    const shareKey = isPrivate ? (item.share_key || dinnerKey) : '';
+    const shareUrl = item ? buildShareUrl(item.id, backendUrl, shareKey) : '';
     const shareText = item ? t('dinner:detail.shareText', {
         creator: item.creator_name || t('dinner:anonymous'),
         place: item.place_name ? t('dinner:detail.sharePlace', { place: item.place_name }) : '', url: shareUrl
@@ -365,19 +439,21 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
             {loading && <p role="status" className="dinner-meta">{t('dinner:detail.loading')}</p>}
             {error && <div className="dinner-actions">
                 <p role="alert" className="dinner-error">{error}</p>
+                {!token && <Button onClick={() => onRequireAuth?.()}>{t('auth:panel.login')}</Button>}
                 <Button variant="secondary" onClick={() => setRetry(value => value + 1)}>{t('common:action.retry')}</Button>
             </div>}
             {!loading && !error && item && <>
                 <section className="dinner-card dinner-stack">
-                    <h2>{item.title}</h2>
+                    <div className="dinner-title-row"><h2>{item.title}</h2><DinnerPrivateBadge item={item} /></div>
                     <DinnerSummary item={item} detail />
-                    {!!item.description && <p className="dinner-description">{item.description}</p>}
+                    {!!item.description && <Markdown text={item.description} className="dinner-description" />}
                     <p className="dinner-meta">
                         {item.max_participants
                             ? t('dinner:detail.participantsLimited', { count: item.participant_count, max: item.max_participants })
                             : t('dinner:detail.participants', { count: item.participant_count })}
-                        {item.contact_info && tx('dinner:detail.contact', { contact_info: item.contact_info })}
                     </p>
+                    <DinnerQqGroup item={item} showTip={showTip} />
+                    {!!item.contact_info && <p className="dinner-meta">{t('dinner:detail.contactLine', { contact_info: item.contact_info })}</p>}
                     {!item.is_ended && !item.is_organizer && <div>
                         {item.is_joined ? <Button variant="secondary" disabled={busy} onClick={() => change(
                             () => setDinnerParticipation(backendUrl, token, item.id, false),
@@ -385,7 +461,7 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
                         )}>{t('dinner:detail.leave')}</Button> : <>
                             {item.max_participants && item.participant_count >= item.max_participants
                                 ? <span className="dinner-meta">{t('dinner:detail.full')}</span>
-                                : <Button disabled={busy} onClick={() => change(() => setDinnerParticipation(backendUrl, token, item.id, true))}>{t('dinner:detail.join')}</Button>}
+                                : <Button disabled={busy} onClick={() => change(() => setDinnerParticipation(backendUrl, token, item.id, true, { key: dinnerKey }))}>{t('dinner:detail.join')}</Button>}
                         </>}
                     </div>}
                 </section>
@@ -417,9 +493,14 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
                     () => saveDinnerSchedule(backendUrl, token, item.id, schedule),
                     { success: () => showTip(t('dinner:schedule.saved')) }
                 )} />}
+                {!item.is_ended && item.is_organizer && <DinnerOrganizerSettings item={item} busy={busy} onSave={(changes, message) => change(
+                    () => saveDinnerSchedule(backendUrl, token, item.id, changes),
+                    { success: () => showTip(message) }
+                )} />}
                 {actionError && <p role="alert" className="dinner-error">{actionError}</p>}
                 <section className="dinner-card dinner-form">
                     <h3>{t('dinner:detail.shareTitle')}</h3>
+                    {isPrivate && <p className="dinner-field-hint">{t('dinner:detail.privateShareHint')}</p>}
                     <a className="dinner-link" href={shareUrl} target="_blank" rel="noreferrer">{t('dinner:detail.openSharePage')}</a>
                     <div className="dinner-actions">
                         <Button variant="secondary" onClick={async () => showTip((await copyText(shareText))
@@ -436,15 +517,18 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
                 <div className="dinner-form">
                     {!!selectedMember?.proposal?.places.length && <div className="dinner-stack">
                         <h4>{t('dinner:proposal.places')}</h4>
-                        {selectedMember.proposal.places.map((place, index) => <div className="dinner-actions" key={index}>
-                            <p>{place}</p>
-                            {selectedMember.proposal.place_refs?.find(ref => ref.index === index) && <a className="dinner-link fm-button fm-button--plain" href={`/?place=${selectedMember.proposal.place_refs.find(ref => ref.index === index).id}`}>
-                                {t('dinner:proposal.viewOnMap')}
-                            </a>}
+                        {selectedMember.proposal.places.map((place, index) => {
+                            // 地图选中的站内地点：店名本身就是链接，回地图打开这家店
+                            const ref = selectedMember.proposal.place_refs?.find(entry => entry.index === index);
+                            return <div className="dinner-actions" key={index}>
+                            {ref && onOpenPlace ? <Button variant="plain" className="dinner-place-link"
+                                aria-label={t('dinner:proposal.openPlace', { name: place })}
+                                onClick={() => { setSelectedMemberId(null); onOpenPlace(ref.id); }}>{place}</Button> : <p>{place}</p>}
                             {item.is_organizer && !item.is_ended && <Button variant="secondary" onClick={() => {
                                 setScheduleSelection({ place }); setSelectedMemberId(null); showTip(t('dinner:proposal.adopted'));
                             }}>{t('dinner:proposal.usePlace')}</Button>}
-                        </div>)}
+                        </div>;
+                        })}
                     </div>}
                     {!!selectedMember?.proposal?.times.length && <div className="dinner-stack">
                         <h4>{t('dinner:proposal.times')}</h4>

@@ -45,7 +45,9 @@ function Harness() {
             onBack={() => setView({ ...view, screen: 'detail' })} onUnavailable={() => setView({ ...view, screen: 'detail' })} />
             : view.screen.startsWith('create') ? <DinnerCreatePage {...common} isAuth onBackList={() => setView({ ...view, screen: 'list' })} onCreated={item => setView({ ...view, screen: 'detail', id: item.id })} />
             : view.screen === 'list' ? <DinnerListPage onGoCreate={() => setView({ ...view, screen: 'create' })} onOpenDetail={id => setView({ ...view, screen: 'detail', id })} />
-                : <DinnerDetailPage {...common} dinnerId={view.id} currentUserId={window.__DINNER_USERS[view.user]?.id} onBackList={() => setView({ ...view, screen: 'list' })} />}
+                : <DinnerDetailPage {...common} dinnerId={view.id} dinnerKey={view.key || ''} currentUserId={window.__DINNER_USERS[view.user]?.id}
+                    onOpenPlace={placeId => { window.__DINNER_OPENED_PLACES = [...(window.__DINNER_OPENED_PLACES || []), placeId]; }}
+                    onBackList={() => setView({ ...view, screen: 'list' })} />}
     </div>;
 }
 

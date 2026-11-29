@@ -90,7 +90,9 @@
 .dinner-content .dinner-meta { color: var(--color-text-secondary); }
 .dinner-content .dinner-caption { font: var(--text-footnote); }
 .dinner-content .dinner-error { color: var(--color-danger-text); }
-.dinner-description { white-space: pre-wrap; }
+/* 活动说明是 Markdown（Markdown 组件渲染），换行由 marked 的 breaks 处理，不再 pre-wrap */
+.dinner-description > :first-child { margin-top: 0; }
+.dinner-description > :last-child { margin-bottom: 0; }
 .dinner-link { color: var(--theme-primary-text); }
 .dinner-view-proposal { border: 0; }
 .dinner-view-proposal .material-symbols-outlined { font-size: 20px; }
@@ -112,3 +114,10 @@
 .dinner-member-name { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .dinner-member > .fm-button { flex-shrink: 0; }
 .dinner-organizer-badge { padding: 2px var(--space-2); border-radius: var(--radius-full); background: var(--color-organizer-badge); color: var(--color-on-emphasis); font: var(--text-caption); white-space: nowrap; }
+
+.dinner-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.dinner-title-row h2 { margin: 0; }
+.dinner-private-badge { padding: 2px var(--space-2); border-radius: var(--radius-full); background: color-mix(in srgb, var(--color-text-primary) 8%, transparent); color: var(--color-text-secondary); font: var(--text-caption); white-space: nowrap; }
+.dinner-field-hint { margin: 0; color: var(--color-text-secondary); font: var(--text-caption); }
+.dinner-qq { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.dinner-place-link { min-height: 44px; padding: 0; border: 0; color: var(--theme-primary-text); text-decoration: underline; text-underline-offset: 3px; text-align: start; }

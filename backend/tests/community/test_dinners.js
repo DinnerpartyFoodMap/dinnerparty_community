@@ -15,10 +15,202 @@ const { db, init } = require('../../infrastructure/database');
 const { setSessionStoreForTesting } = require('../../modules/accounts/middleware/auth');
 const { createSessionStore } = require('../../modules/accounts/services/sessions');
 const { JWT_SECRET } = require('../../modules/accounts/services/jwtSecret');
+const { sanitizeUrl } = require('../../http/middleware/requestLogger');
 const { FakeRedis } = require('../helpers/fakeRedis');
 const dinners = require('../../modules/community/routes/dinners');
+const { normalizeQqGroup, normalizeQqGroupLink } = require('../../modules/community/services/qqGroup');
+const qqLinkCases = require('../../modules/community/qqGroupLinkCases.json');
+
+function testQqGroupValidation() {
+    assert.deepEqual(normalizeQqGroup(' 12345 '), { value: '12345' });
+    assert.deepEqual(normalizeQqGroup(' '), { value: null });
+    assert.deepEqual(normalizeQqGroupLink(' '), { value: null });
+    for (const input of ['012345', '1234', '1'.repeat(13), '1234x', 12345]) {
+        assert.deepEqual(normalizeQqGroup(input), { error: 'QQ 群号应为 5–12 位数字' });
+    }
+    for (const { input, value } of qqLinkCases.valid) {
+        assert.deepEqual(normalizeQqGroupLink(input), { value }, input);
+    }
+    for (const input of qqLinkCases.invalid) {
+        assert.deepEqual(normalizeQqGroupLink(input), { error: '加群链接无效，请粘贴 QQ 群官网生成的链接' }, input);
+    }
+}
+
+async function testPrivateDinners(call, { organizer, member, outsider, moderator, banned, organizerId }) {
+    const description = '# 标题\n**加粗**和[链接](https://example.test/) `<标记>&`\n\n<div>原始 HTML</div>';
+    const { input: qqGroupHtml, value: qqGroupLink } = qqLinkCases.valid[1];
+    const title = '仅邀请火锅';
+    const base = { title, description, qq_group: ' 12345 ', qq_group_link: qqGroupHtml, contact_info: '忽略此字段' };
+    assert.deepEqual((await call('POST', '', organizer, { ...base, visibility: 'hidden' })).data, { error: '可见范围无效' });
+    const groupRequired = { error: '填写加群链接时请同时填写 QQ 群号' };
+    assert.deepEqual((await call('POST', '', organizer, { ...base, qq_group: '' })).data, groupRequired);
+    const created = await call('POST', '', organizer, { ...base, visibility: 'private' });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    const { id, share_key: key } = created.data;
+    assert.match(key, /^[A-Za-z0-9_-]{22}$/);
+    assert.equal(Buffer.from(key, 'base64url').length, 16);
+    assert.equal(created.data.visibility, 'private');
+    assert.equal(created.data.qq_group, '12345');
+    assert.equal(created.data.qq_group_link, qqGroupLink);
+    assert.equal(created.data.contact_info, undefined);
+    assert.equal(db._raw.prepare('SELECT contact_info FROM DinnerEvent WHERE id = ?').get(id).contact_info, null);
+
+    init();
+    assert.equal(db._raw.prepare('SELECT share_key FROM DinnerEvent WHERE id = ?').get(id).share_key, key);
+    assert.throws(() => db._raw.prepare('UPDATE DinnerEvent SET share_key = ? WHERE id = 4').run(key), /UNIQUE/);
+    assert.throws(() => db._raw.prepare("UPDATE DinnerEvent SET visibility = 'hidden' WHERE id = 4").run(), /CHECK/);
+
+    const event = `/${id}`;
+    const eventQuery = `?key=${key}`;
+    const searchQuery = `?q=${encodeURIComponent(title)}`;
+    const checkList = async (token, visible, visibility = 'private') => {
+        for (const query of ['', searchQuery]) {
+            const result = await call('GET', query, token);
+            assert.equal(result.status, 200);
+            assert.equal(result.headers.get('cache-control'), 'private, no-store');
+            assert.ok(result.data.every(item => !Object.hasOwn(item, 'share_key')));
+            assert.equal(result.data.find(item => item.id === id)?.visibility, visible ? visibility : undefined);
+        }
+    };
+    for (const token of [undefined, outsider, moderator]) {
+        await checkList(token, false);
+    }
+    await checkList(organizer, true);
+    assert.deepEqual((await call('GET', `${searchQuery}&key=${key}`)).data, []);
+    const notFound = { error: '聚餐活动不存在' };
+    const routes = [
+        ['GET', ''], ['PUT', '/participants/me'], ['DELETE', '/participants/me'],
+        ['PUT', '/proposals/me'], ['PATCH', '/schedule'], ['DELETE', ''], ['GET', '/share'], ['GET', '/og-image']
+    ];
+    // 即使活动结束、请求体缺失或账号被封禁，无访问权时仍先返回相同的 404。
+    db._raw.prepare("UPDATE DinnerEvent SET status = 'closed' WHERE id = ?").run(id);
+    for (const [method, suffix] of routes) {
+        for (const token of [undefined, outsider, banned]) {
+            for (const query of ['', `?key=${'x'.repeat(key.length)}`]) {
+                const result = await call(method, `${event}${suffix}${query}`, token);
+                assert.equal(result.status, 404, `${method} ${suffix} ${JSON.stringify(result.data)}`);
+                assert.deepEqual(result.data, notFound);
+            }
+        }
+        const missing = await call(method, `/999999${suffix}`, outsider);
+        assert.equal(missing.status, 404);
+        assert.deepEqual(missing.data, notFound);
+    }
+    assert.equal((await call('PUT', `${event}/participants/me${eventQuery}`, outsider)).status, 409);
+    assert.equal((await call('PUT', `${event}/participants/me${eventQuery}`, banned)).status, 403);
+    db._raw.prepare("UPDATE DinnerEvent SET status = 'open' WHERE id = ?").run(id);
+
+    assert.equal((await call('GET', event, organizer)).data.share_key, key);
+    const adminDetail = await call('GET', event, moderator);
+    assert.equal(adminDetail.status, 200);
+    assert.equal(adminDetail.data.qq_group_link, qqGroupLink);
+    assert.equal(adminDetail.data.share_key, undefined);
+    const adminJoin = await call('PUT', `${event}/participants/me`, moderator);
+    assert.equal(adminJoin.status, 404);
+    assert.deepEqual(adminJoin.data, notFound);
+    for (const suffix of ['?qq_aio_chat_type=2', '&from=share', '#preview']) {
+        const visitor = await call('GET', `${event}?key=${encodeURIComponent(key + suffix)}`, outsider);
+        assert.equal(visitor.status, 200);
+        assert.equal(visitor.data.qq_group, '12345');
+        assert.equal(visitor.data.qq_group_link, qqGroupLink);
+        assert.equal(visitor.data.share_key, undefined);
+    }
+    assert.equal((await call('PATCH', `${event}/schedule${eventQuery}`, outsider, { place_name: '越权' })).status, 403);
+    assert.equal((await call('PUT', `${event}/proposals/me${eventQuery}`, outsider, { places: [], times: [] })).status, 403);
+    assert.equal((await call('DELETE', `${event}${eventQuery}`, outsider)).status, 403);
+    const joined = await call('PUT', `${event}/participants/me?key=wrong`, member, { key: `${key}?qq_aio_chat_type=2` });
+    assert.equal(joined.status, 200);
+    assert.equal(joined.data.share_key, key);
+    assert.equal((await call('GET', event, member)).data.share_key, key);
+    await checkList(member, true);
+    const left = await call('DELETE', `${event}/participants/me`, member);
+    assert.equal(left.status, 200);
+    assert.equal(left.data.share_key, undefined);
+    assert.equal((await call('GET', event, member)).status, 404);
+    await checkList(member, false);
+
+    for (const endpoint of ['/share', '/og-image']) {
+        assert.equal((await call('GET', event + endpoint, organizer)).status, 404);
+        const result = await call('GET', `${event}${endpoint}${eventQuery}?qq_aio_chat_type=2`);
+        assert.equal(result.status, 200);
+        assert.equal(result.headers.get('cache-control'), 'private, no-store');
+        assert.equal(result.headers.get('x-robots-tag'), 'noindex, nofollow');
+        assert.equal(result.headers.get('referrer-policy'), 'no-referrer');
+    }
+    const share = await call('GET', `${event}/share${eventQuery}`);
+    assert.match(share.data, /<meta name="robots" content="noindex,nofollow">/);
+    assert.match(share.data, /<meta name="referrer" content="no-referrer">/);
+    assert.ok(share.data.includes(`/dinners/${id}/og-image?key=${key}"`));
+    assert.ok(share.data.includes(`/#/dinners/${id}?key=${key}"`));
+    assert.match(share.data, /<p>标题\s+加粗和链接 &lt;标记&gt;&amp;\s+原始 HTML<\/p>/);
+    assert.match(share.data, /<meta property="og:description" content="[^"]*标题 加粗和链接 &lt;标记&gt;&amp; 原始 HTML"/);
+    assert.doesNotMatch(share.data, /\*\*加粗\*\*|<div>原始 HTML<\/div>/);
+    for (const prefix of ['/dinners', '/api/dinners']) {
+        assert.match(sanitizeUrl(`${prefix}${event}/share${eventQuery}`), /key=%5BREDACTED%5D/);
+    }
+
+    const schedule = `${event}/schedule`;
+    assert.equal((await call('PATCH', schedule, organizer, { contact_info: '新自由文本' })).status, 400);
+    assert.deepEqual((await call('PATCH', schedule, organizer, { qq_group: '' })).data, groupRequired);
+    const replacementLink = qqLinkCases.valid[3].value;
+    const changed = await call('PATCH', schedule, organizer, { qq_group: '123456', qq_group_link: replacementLink });
+    assert.equal(changed.status, 200);
+    assert.equal(changed.data.qq_group, '123456');
+    assert.equal(changed.data.qq_group_link, replacementLink);
+    const cleared = await call('PATCH', schedule, organizer, { qq_group: '', qq_group_link: '' });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.data.qq_group, null);
+    assert.equal(cleared.data.qq_group_link, null);
+
+    const published = await call('PATCH', schedule, organizer, { visibility: 'public' });
+    assert.equal(published.status, 200);
+    assert.equal(published.data.visibility, 'public');
+    assert.equal(published.data.share_key, undefined);
+    assert.equal(db._raw.prepare('SELECT share_key FROM DinnerEvent WHERE id = ?').get(id).share_key, null);
+    await checkList(undefined, true, 'public');
+    assert.equal((await call('GET', event)).status, 200);
+    const dbTimestamp = db._raw.prepare('SELECT updated_time FROM DinnerEvent WHERE id = ?');
+    db._raw.prepare("UPDATE DinnerEvent SET updated_time = '2000-01-01' WHERE id = ?").run(id);
+    assert.equal((await call('PATCH', schedule, organizer, { visibility: 'public' })).status, 200);
+    assert.equal(dbTimestamp.get(id).updated_time, '2000-01-01');
+    const rejected = await call('PATCH', schedule, organizer, { visibility: 'private' });
+    assert.equal(rejected.status, 400);
+    assert.deepEqual(rejected.data, { error: '公开聚餐不能改为私密' });
+
+    const publicShare = await call('GET', `${event}/share`);
+    const publicOg = await call('GET', `${event}/og-image`);
+    assert.equal(publicShare.status, 200);
+    assert.equal(publicOg.status, 200);
+    assert.equal(publicShare.headers.get('cache-control'), null);
+    assert.equal(publicOg.headers.get('cache-control'), 'public, max-age=300');
+    for (const result of [publicShare, publicOg]) {
+        assert.equal(result.headers.get('x-robots-tag'), null);
+        assert.equal(result.headers.get('referrer-policy'), null);
+    }
+    assert.doesNotMatch(publicShare.data, /\?key=|name="robots"|name="referrer"/);
+    assert.match(publicShare.data, /<meta property="og:description" content="[^"]*加粗和链接 &lt;标记&gt;&amp;/);
+
+    const legacy = db._raw.prepare("INSERT INTO DinnerEvent (title, contact_info, creator_id) VALUES ('旧聚餐', '旧联系方式', ?)")
+        .run(organizerId).lastInsertRowid;
+    const legacySchedule = `/${legacy}/schedule`;
+    assert.equal((await call('GET', `/${legacy}`)).data.contact_info, '旧联系方式');
+    assert.equal((await call('PATCH', legacySchedule, organizer, { qq_group: '12345' })).data.contact_info, undefined);
+    assert.equal((await call('PATCH', legacySchedule, organizer, { qq_group: '' })).data.contact_info, '旧联系方式');
+    assert.equal((await call('PATCH', legacySchedule, organizer, { contact_info: '' })).data.contact_info, '');
+
+    const second = await call('POST', '', organizer, { title: '私密删除测试', visibility: 'private' });
+    assert.equal(second.status, 201);
+    assert.notEqual(second.data.share_key, key);
+    const deleted = await call('DELETE', `/${second.data.id}`, moderator);
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(deleted.data, { success: true, id: second.data.id });
+    assert.deepEqual((await call('GET', `/${second.data.id}?key=${second.data.share_key}`)).data, notFound);
+    assert.deepEqual(JSON.parse(db._raw.prepare("SELECT details FROM AdminAudit WHERE action = 'delete-dinner'").get().details),
+        { dinner_id: second.data.id, title: '私密删除测试' });
+}
 
 async function main() {
+    testQqGroupValidation();
     const organizerId = randomUUID();
     db._raw.exec(`CREATE TABLE DinnerEvent (
         id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT,
@@ -26,9 +218,9 @@ async function main() {
         contact_info TEXT, status TEXT DEFAULT 'open', creator_id TEXT NOT NULL,
         created_time DATETIME DEFAULT CURRENT_TIMESTAMP, updated_time DATETIME
     );`);
-    db._raw.prepare(`INSERT INTO DinnerEvent (id, title, place_name, start_time, creator_id)
-        VALUES (4, '旧火锅', '旧店', '2020-01-01T18:00:00.000Z', ?),
-               (20, '已删除', '旧店', '2020-01-01T18:00:00.000Z', ?)`).run(organizerId, organizerId);
+    db._raw.prepare(`INSERT INTO DinnerEvent (id, title, place_name, start_time, creator_id, contact_info)
+        VALUES (4, '旧火锅', '旧店', '2020-01-01T18:00:00.000Z', ?, '旧活动联系方式'),
+               (20, '已删除', '旧店', '2020-01-01T18:00:00.000Z', ?, NULL)`).run(organizerId, organizerId);
     db._raw.exec('DELETE FROM DinnerEvent WHERE id = 20');
     init();
     const sessions = createSessionStore(new FakeRedis());
@@ -42,6 +234,12 @@ async function main() {
     const organizer = await addUser('发起人', organizerId);
     const member = await addUser('成员');
     const outsider = await addUser('其他住民');
+    const moderatorId = randomUUID();
+    const moderator = await addUser('管理员', moderatorId);
+    db._raw.prepare("UPDATE User SET admin_level = 'KOMACHI' WHERE id = ?").run(moderatorId);
+    const bannedId = randomUUID();
+    const banned = await addUser('封禁住民', bannedId);
+    db._raw.prepare('UPDATE User SET is_banned = 1 WHERE id = ?').run(bannedId);
     const app = express();
     app.use(express.json());
     app.use('/dinners', dinners);
@@ -54,7 +252,9 @@ async function main() {
         const response = await fetch(`http://127.0.0.1:${server.address().port}/dinners${pathname}`, {
             method, headers, body: body === undefined ? undefined : JSON.stringify(body)
         });
-        return { status: response.status, data: await response.json() };
+        const data = response.headers.get('content-type')?.includes('application/json')
+            ? await response.json() : await response.text();
+        return { status: response.status, data, headers: response.headers };
     };
 
     try {
@@ -65,7 +265,13 @@ async function main() {
         assert.equal(start_time, null);
         assert.equal(place_name, null);
         assert.equal(created.data.accept_proposals, true);
-        assert.equal((await call('GET', '/4')).data.accept_proposals, true, '旧活动默认接受提案');
+        assert.equal(created.data.visibility, 'public');
+        assert.equal(created.data.share_key, undefined);
+        const legacy = (await call('GET', '/4')).data;
+        assert.equal(legacy.accept_proposals, true, '旧活动默认接受提案');
+        assert.equal(legacy.visibility, 'public');
+        assert.equal(legacy.share_key, undefined);
+        assert.equal(legacy.contact_info, '旧活动联系方式');
         const event = `/${id}`;
 
         assert.deepEqual((await call('GET', '')).data.map(item => item.id), [id]);
@@ -135,7 +341,8 @@ async function main() {
         assert.equal(db._raw.prepare('SELECT COUNT(*) AS n FROM DinnerProposal').get().n, 0);
         assert.equal((await call('POST', '', organizer, { title: '不收提案', accept_proposals: false })).data.accept_proposals, false);
         assert.equal((await call('POST', '', organizer, { title: '非法开关', accept_proposals: 'false' })).status, 400);
-        console.log('聚餐迁移、列表筛选、加入、提案与发起人确认通过');
+        await testPrivateDinners(call, { organizer, member, outsider, moderator, banned, organizerId });
+        console.log('聚餐迁移、列表筛选、参与、提案、私密访问、QQ 群校验与分享通过');
     } finally {
         await new Promise(resolve => server.close(resolve));
     }

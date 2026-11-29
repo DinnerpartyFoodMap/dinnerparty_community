@@ -1,4 +1,9 @@
+const { timingSafeEqual } = require('node:crypto');
 const { avatarColumns, avatarFields } = require('../../accounts/services/userAvatar');
+const { hasPermission } = require('../../admin/services/adminPermissions');
+const { QQ_GROUP_REQUIRED } = require('./qqGroup');
+
+const DINNER_NOT_FOUND = '聚餐活动不存在';
 
 const ended = `(LOWER(COALESCE(NULLIF(d.status, ''), 'open')) <> 'open'
     OR COALESCE(julianday(d.start_time) <= julianday('now'), 0))`;
@@ -8,9 +13,21 @@ const selection = `SELECT d.*, u.username AS creator_name, ${ended} AS is_ended,
     FROM DinnerEvent d LEFT JOIN User u ON u.id = d.creator_id`;
 
 function initDinnerParticipationSchema(sql) {
-    if (!sql.prepare('PRAGMA table_info(DinnerEvent)').all().some(column => column.name === 'accept_proposals')) {
-        sql.exec('ALTER TABLE DinnerEvent ADD COLUMN accept_proposals INTEGER NOT NULL DEFAULT 1 CHECK (accept_proposals IN (0, 1))');
-    }
+    sql.transaction(() => {
+        const columns = new Set(sql.prepare('PRAGMA table_info(DinnerEvent)').all().map(column => column.name));
+        const definitions = {
+            accept_proposals: 'INTEGER NOT NULL DEFAULT 1 CHECK (accept_proposals IN (0, 1))',
+            visibility: "TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public', 'private'))",
+            share_key: 'TEXT',
+            qq_group: 'TEXT',
+            qq_group_link: 'TEXT'
+        };
+        for (const [name, definition] of Object.entries(definitions)) {
+            if (!columns.has(name)) sql.exec(`ALTER TABLE DinnerEvent ADD COLUMN ${name} ${definition}`);
+        }
+        sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_dinnerevent_share_key
+            ON DinnerEvent(share_key) WHERE share_key IS NOT NULL;`);
+    }).immediate();
     sql.exec(`CREATE TABLE IF NOT EXISTS DinnerParticipant (
         dinner_id INTEGER NOT NULL REFERENCES DinnerEvent(id) ON DELETE CASCADE,
         user_id TEXT NOT NULL REFERENCES User(id) ON DELETE CASCADE,
@@ -28,8 +45,10 @@ function initDinnerParticipationSchema(sql) {
 }
 
 function serialize(row) {
+    const { share_key, contact_info, ...fields } = row;
     return {
-        ...row,
+        ...fields,
+        ...(row.qq_group ? {} : { contact_info }),
         place_name: row.place_name || null,
         start_time: row.start_time || null,
         accept_proposals: Boolean(row.accept_proposals),
@@ -37,15 +56,18 @@ function serialize(row) {
     };
 }
 
-function listDinners(sql, { query, includeEnded, offset }) {
+function listDinners(sql, { query, includeEnded, offset, userId = null }) {
     return sql.prepare(`${selection}
         WHERE (? OR NOT ${ended})
+          AND (d.visibility = 'public' OR d.creator_id = @userId OR EXISTS (
+              SELECT 1 FROM DinnerParticipant WHERE dinner_id = d.id AND user_id = @userId
+          ))
           AND (? = '' OR instr(lower(d.title), ?) OR instr(lower(d.description), ?)
                       OR instr(lower(d.place_name), ?) OR instr(lower(u.username), ?))
         ORDER BY is_ended, CASE WHEN NOT is_ended THEN julianday(d.start_time) IS NULL END,
             CASE WHEN NOT is_ended THEN julianday(d.start_time) END,
             CASE WHEN is_ended THEN julianday(d.start_time) END DESC, d.id DESC
-        LIMIT 50 OFFSET ?`).all(Number(includeEnded), query, query, query, query, query, offset).map(serialize);
+        LIMIT 50 OFFSET ?`).all(Number(includeEnded), query, query, query, query, query, offset, { userId }).map(serialize);
 }
 
 function findDinner(sql, id) {
@@ -63,12 +85,32 @@ function isParticipant(sql, id, userId) {
     return !!sql.prepare('SELECT 1 FROM DinnerParticipant WHERE dinner_id = ? AND user_id = ?').get(id, userId);
 }
 
-function dinnerDetail(sql, id, userId) {
+function matchesShareKey(shareKey, input) {
+    if (!shareKey || typeof input !== 'string') return false;
+    const candidate = Buffer.from(input.split(/[?&#]/, 1)[0]);
+    const expected = Buffer.from(shareKey);
+    return candidate.length === expected.length && timingSafeEqual(candidate, expected);
+}
+
+function findAccessibleDinner(sql, id, viewer, { keys = [], allowModerator = true } = {}) {
     const row = findDinner(sql, id);
-    if (!row) return null;
+    if (!row || row.visibility === 'public') return row;
+    if (viewer && (row.creator_id === viewer.id || isParticipant(sql, id, viewer.id)
+        || (allowModerator && hasPermission(viewer, 'manage_comments')))) return row;
+    return keys.some(key => matchesShareKey(row.share_key, key)) ? row : null;
+}
+
+function dinnerDetail(sql, id, viewer, keys) {
+    const row = findAccessibleDinner(sql, id, viewer, { keys });
+    return row ? serializeDetail(sql, row, viewer?.id) : null;
+}
+
+function serializeDetail(sql, row, userId) {
+    const { id } = row;
     const detail = serialize(row);
     detail.is_organizer = userId != null && row.creator_id === userId;
     detail.is_joined = detail.is_organizer || (userId != null && isParticipant(sql, id, userId));
+    if (detail.is_joined && row.visibility === 'private') detail.share_key = row.share_key;
     detail.members = sql.prepare(`SELECT u.id, u.username, ${avatarColumns('u')}, p.places, p.times,
             (u.id = d.creator_id) AS is_organizer
         FROM DinnerEvent d JOIN User u ON u.id = d.creator_id
@@ -90,18 +132,19 @@ function dinnerDetail(sql, id, userId) {
     return detail;
 }
 
-function changeDinner(sql, id, userId, change) {
+function changeDinner(sql, id, user, access, change) {
     return sql.transaction(() => {
-        const row = findDinner(sql, id);
-        if (!row) return { status: 404, error: '聚餐活动不存在' };
+        const row = findAccessibleDinner(sql, id, user, access);
+        if (!row) return { status: 404, error: DINNER_NOT_FOUND };
         if (row.is_ended) return { status: 409, error: '聚餐活动已结束' };
-        const error = change(row, row.creator_id === userId);
-        return error || { detail: dinnerDetail(sql, id, userId) };
+        const error = change(row, row.creator_id === user.id);
+        return error || { detail: serializeDetail(sql, findDinner(sql, id), user.id) };
     }).immediate();
 }
 
-function setParticipation(sql, id, userId, joined) {
-    return changeDinner(sql, id, userId, (row, organizer) => {
+function setParticipation(sql, id, user, keys, joined) {
+    const userId = user.id;
+    return changeDinner(sql, id, user, { keys, allowModerator: !joined }, (row, organizer) => {
         if (organizer) return joined ? null : { status: 403, error: '发起人不能退出自己的聚餐' };
         if (!joined) {
             sql.prepare('DELETE FROM DinnerParticipant WHERE dinner_id = ? AND user_id = ?').run(id, userId);
@@ -114,8 +157,9 @@ function setParticipation(sql, id, userId, joined) {
     });
 }
 
-function saveProposal(sql, id, userId, { places, times, placeRefs }) {
-    return changeDinner(sql, id, userId, (row, organizer) => {
+function saveProposal(sql, id, user, keys, { places, times, placeRefs }) {
+    const userId = user.id;
+    return changeDinner(sql, id, user, { keys }, (row, organizer) => {
         if (organizer || !isParticipant(sql, id, userId)) return { status: 403, error: '加入聚餐后才能提交提案' };
         if (!row.accept_proposals) return { status: 409, error: '发起人已关闭提案提交' };
         if (!places.length && !times.length) {
@@ -134,13 +178,26 @@ function saveProposal(sql, id, userId, { places, times, placeRefs }) {
     });
 }
 
-function setSchedule(sql, id, userId, { place, time, acceptProposals }) {
-    return changeDinner(sql, id, userId, (row, organizer) => {
+function setSchedule(sql, id, user, keys, { place, time, acceptProposals, visibility, qqGroup, qqGroupLink, clearContact }) {
+    return changeDinner(sql, id, user, { keys }, (row, organizer) => {
         if (!organizer) return { status: 403, error: '只有聚餐发起人可以确定时间和地点' };
-        sql.prepare('UPDATE DinnerEvent SET place_name = ?, start_time = ?, accept_proposals = ?, updated_time = CURRENT_TIMESTAMP WHERE id = ?')
+        const group = qqGroup === undefined ? row.qq_group : qqGroup;
+        const groupLink = qqGroupLink === undefined ? row.qq_group_link : qqGroupLink;
+        if (groupLink && !group) return { status: 400, error: QQ_GROUP_REQUIRED };
+        if (visibility === 'public' && row.visibility === 'public' && !clearContact
+            && [place, time, acceptProposals, qqGroup, qqGroupLink].every(value => value === undefined)) return;
+        sql.prepare(`UPDATE DinnerEvent
+            SET place_name = ?, start_time = ?, accept_proposals = ?, visibility = ?, share_key = ?,
+                qq_group = ?, qq_group_link = ?, contact_info = ?, updated_time = CURRENT_TIMESTAMP
+            WHERE id = ?`)
             .run(place === undefined ? row.place_name : place, time === undefined ? row.start_time : time,
-                acceptProposals === undefined ? row.accept_proposals : Number(acceptProposals), id);
+                acceptProposals === undefined ? row.accept_proposals : Number(acceptProposals),
+                visibility ?? row.visibility, visibility === 'public' ? null : row.share_key,
+                group, groupLink, clearContact ? '' : row.contact_info, id);
     });
 }
 
-module.exports = { initDinnerParticipationSchema, listDinners, dinnerDetail, setParticipation, saveProposal, setSchedule };
+module.exports = {
+    DINNER_NOT_FOUND, initDinnerParticipationSchema, listDinners, findAccessibleDinner,
+    dinnerDetail, setParticipation, saveProposal, setSchedule
+};

@@ -10,6 +10,8 @@ import { resolveAvatarUrl } from '../auth/avatarUrl.js';
 import { FullScreenMapPicker } from '../map/MapView';
 import { canUseNativeMapPicker } from '../platform/nativeMapPicker.js';
 import { pickedPlacePayload, proposalPlaceRefs } from './nativeDinnerRefs.js';
+import { QQ_GROUP_TOOL_URL, validateQqGroupFields } from './qqGroup.js';
+import { markdownToNativeInline, markdownToPlainText } from '../components/markdown/markdownText.js';
 
 export function supportsNativeDinners() {
     return getPlatform() === 'ios' && isPluginAvailable('NativeDinner');
@@ -27,7 +29,7 @@ function dinnerLabels() {
         noResults: t('dinner:list.noResults'), more: t('dinner:list.loadMore'), viewDetail: t('dinner:list.viewDetail'),
         titleField: t('dinner:create.titlePlaceholder'), placeField: t('dinner:create.placePlaceholder'),
         timeField: t('dinner:create.timeOptional'), max: t('dinner:create.maxParticipantsPlaceholder'),
-        contact: t('dinner:create.contactPlaceholder'), contactLabel: t('dinner:detail.contactLabel'),
+        contactLabel: t('dinner:detail.contactLabel'),
         description: t('dinner:create.descriptionPlaceholder'),
         submit: t('dinner:create.submit'), detail: t('dinner:detail.title'), join: t('dinner:detail.join'),
         leave: t('dinner:detail.leave'), confirmLeave: t('dinner:detail.confirmLeave'), full: t('dinner:detail.full'),
@@ -47,6 +49,17 @@ function dinnerLabels() {
         clearTime: t('dinner:schedule.clearTime'), timeTbd: t('dinner:timeTbd'),
         usePlace: t('dinner:proposal.usePlace'), useTime: t('dinner:proposal.useTime'), adopted: t('dinner:proposal.adopted')
     });
+    // 私密聚餐、QQ 群（2026-11-29）
+    Object.assign(labels, {
+        private: t('dinner:create.privateLabel'), privateHint: t('dinner:create.privateHint'),
+        privateBadge: t('dinner:detail.privateBadge'), privateShareHint: t('dinner:detail.privateShareHint'),
+        qqGroupField: t('dinner:create.qqGroupPlaceholder'), qqLinkField: t('dinner:create.qqLinkPlaceholder'),
+        qqLinkHint: t('dinner:create.qqLinkHint'), qqLinkTool: t('dinner:create.qqLinkTool'),
+        qqTitle: t('dinner:qq.title'), qqCopy: t('dinner:qq.copy'), qqCopied: t('dinner:qq.copied'), qqJoin: t('dinner:qq.join'),
+        qqSave: t('dinner:qq.save'), qqSaved: t('dinner:qq.saved'),
+        makePublic: t('dinner:detail.makePublic'), confirmMakePublic: t('dinner:detail.confirmMakePublic'), madePublic: t('dinner:detail.madePublic'),
+        clearContact: t('dinner:detail.clearContact'), contactCleared: t('dinner:detail.contactCleared')
+    });
     for (let number = 1; number <= 3; number += 1) {
         labels[`proposalPlace${number}`] = t('dinner:proposal.place', { number });
         labels[`proposalTime${number}`] = t('dinner:proposal.time', { number });
@@ -58,8 +71,29 @@ function validId(value) {
     return Number.isSafeInteger(value) && value > 0;
 }
 
-function nativeDinner(item, backendUrl, currentUserId, isAdmin) {
+const QQ_ERRORS = {
+    invalidGroup: () => t('dinner:qq.invalidGroup'),
+    invalidLink: () => t('dinner:qq.invalidLink'),
+    groupRequired: () => t('dinner:qq.groupRequired')
+};
+
+/** 原生页提交的 QQ 群两栏：和网页同一规则，不合格时报错（文案给原生的错误提示） */
+function qqFields(values) {
+    const qq = validateQqGroupFields(values.qqGroup ?? '', values.qqGroupLink ?? '');
+    if (qq.error) throw new Error(QQ_ERRORS[qq.error]());
+    return { qq_group: qq.group || '', qq_group_link: qq.link || '' };
+}
+
+function shareLink(backendUrl, id, key) {
+    return `${backendUrl.replace(/\/+$/, '')}/dinners/${id}/share${key ? `?key=${encodeURIComponent(key)}` : ''}`;
+}
+
+function nativeDinner(item, backendUrl, currentUserId, isAdmin, linkKey = '') {
     const start = Date.parse(item.start_time);
+    // 私密聚餐：成员从详情拿到密钥；拿着分享链接打开的人用链接里的密钥
+    const isPrivate = item.visibility === 'private';
+    const shareKey = isPrivate ? (item.share_key || linkKey) : '';
+    const shareUrl = shareLink(backendUrl, item.id, shareKey);
     const toProposal = proposal => ({
         places: proposal.places,
         times: proposal.times.map(value => Date.parse(value)).filter(Number.isFinite),
@@ -69,7 +103,11 @@ function nativeDinner(item, backendUrl, currentUserId, isAdmin) {
             .filter(ref => ref.index >= 0)
     });
     return {
-        id: item.id, title: item.title, description: item.description, place: item.place_name,
+        id: item.id, title: item.title, description: markdownToPlainText(item.description), place: item.place_name,
+        // 说明是 Markdown：原生只显示行内格式（粗体、斜体、链接、代码）；旧安装包仍读纯文本 description
+        descriptionMarkdown: markdownToNativeInline(item.description),
+        isPrivate, canShare: !isPrivate || !!shareKey,
+        qqGroup: item.qq_group || '', qqGroupLink: item.qq_group_link || '',
         start: Number.isFinite(start) ? start : null,
         timeLabel: Number.isFinite(start) ? '' : t('dinner:timeTbd'),
         placeLabel: item.place_name || t('dinner:placeTbd'),
@@ -100,9 +138,9 @@ function nativeDinner(item, backendUrl, currentUserId, isAdmin) {
         shareText: t('dinner:detail.shareText', {
             creator: item.creator_name || t('dinner:anonymous'),
             place: item.place_name ? t('dinner:detail.sharePlace', { place: item.place_name }) : '',
-            url: `${backendUrl.replace(/\/+$/, '')}/dinners/${item.id}/share`
+            url: shareUrl
         }),
-        shareUrl: `${backendUrl.replace(/\/+$/, '')}/dinners/${item.id}/share`
+        shareUrl
     };
 }
 
@@ -110,29 +148,42 @@ function schedule(values) {
     return { place_name: values.place, start_time: values.start };
 }
 
-async function dinnerAction({ type, values = {} }, backendUrl, token, signal, present) {
+/**
+ * link：从分享链接打开的聚餐 { dinnerId, key }。只有那一场的查看、加入带密钥，换到别的聚餐不带。
+ */
+async function dinnerAction({ type, values = {} }, backendUrl, token, signal, present, link = {}) {
     if (type === 'list') {
         const offset = Number.isSafeInteger(values.offset) && values.offset >= 0 ? values.offset : 0;
         const query = typeof values.query === 'string' ? values.query.slice(0, 120) : '';
-        const items = await fetchDinners(backendUrl, { query, includeEnded: values.includeEnded === true, offset, signal });
-        return { items: items.map(present), hasMore: items.length === DINNER_PAGE_SIZE, nextOffset: offset + items.length };
+        const items = await fetchDinners(backendUrl, { query, includeEnded: values.includeEnded === true, offset, signal, token });
+        return { items: items.map(item => present(item)), hasMore: items.length === DINNER_PAGE_SIZE, nextOffset: offset + items.length };
     }
 
     if (type === 'create' && token) {
         const item = await createDinner(backendUrl, token, {
             ...schedule(values), title: values.title, description: values.description,
-            max_participants: values.max, contact_info: values.contact, accept_proposals: values.acceptProposals
+            max_participants: values.max, accept_proposals: values.acceptProposals,
+            visibility: values.isPrivate === true ? 'private' : 'public', ...qqFields(values)
         });
         return { item: present(item) };
     }
 
     const { dinnerId } = values;
     if (!validId(dinnerId)) throw new Error(t('dinner:updateFailed'));
-    if (type === 'detail') return { item: present(await fetchDinnerById(backendUrl, dinnerId, { token, signal })) };
+    const key = link.dinnerId === dinnerId ? link.key || '' : '';
+    if (type === 'detail') {
+        try {
+            return { item: present(await fetchDinnerById(backendUrl, dinnerId, { token, signal, key }), key) };
+        } catch (error) {
+            // 私密聚餐没有密钥时后端也回 404：提示可能需要分享链接
+            if (error?.status === 404) throw new Error(t('dinner:detail.notFound'));
+            throw error;
+        }
+    }
     if (!token) throw new Error(t('dinner:updateFailed'));
 
     switch (type) {
-        case 'join': return { item: present(await setDinnerParticipation(backendUrl, token, dinnerId, true)) };
+        case 'join': return { item: present(await setDinnerParticipation(backendUrl, token, dinnerId, true, { key }), key) };
         case 'leave': return { item: present(await setDinnerParticipation(backendUrl, token, dinnerId, false)) };
         case 'proposal': {
             const slots = Array.isArray(values.slots) ? values.slots : null;
@@ -143,14 +194,17 @@ async function dinnerAction({ type, values = {} }, backendUrl, token, signal, pr
         }
         case 'schedule': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, schedule(values))) };
         case 'acceptProposals': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, { accept_proposals: values.acceptProposals })) };
+        case 'qqGroup': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, qqFields(values))) };
+        case 'makePublic': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, { visibility: 'public' })) };
+        case 'clearContact': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, { contact_info: '' })) };
         case 'delete': await deleteDinner(backendUrl, token, dinnerId); return {};
         default: throw new Error(t('dinner:updateFailed'));
     }
 }
 
-export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, dark, themeColor, currentUserId, isAdmin, onBack, onAuth, onUnavailable, mapPicker: MapPicker = FullScreenMapPicker }) {
-    const callbacks = useRef({ onBack, onAuth, onUnavailable });
-    callbacks.current = { onBack, onAuth, onUnavailable };
+export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKey = '', create, dark, themeColor, currentUserId, isAdmin, onBack, onAuth, onUnavailable, onOpenPlace, mapPicker: MapPicker = FullScreenMapPicker }) {
+    const callbacks = useRef({ onBack, onAuth, onUnavailable, onOpenPlace });
+    callbacks.current = { onBack, onAuth, onUnavailable, onOpenPlace };
     const latestTheme = useRef(null);
     latestTheme.current = { ...nativeThemeColors(), primary: themeColor, dark };
     const nativeSession = useRef(null);
@@ -202,7 +256,8 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, 
                                 setPicker({ id, plugin, hidden });
                             });
                         } else {
-                            payload = await dinnerAction(event, backendUrl, token, signal, item => nativeDinner(item, backendUrl, currentUserId, isAdmin));
+                            payload = await dinnerAction(event, backendUrl, token, signal,
+                                (item, key) => nativeDinner(item, backendUrl, currentUserId, isAdmin, key), { dinnerId, key: dinnerKey });
                         }
                         response = { ok: true, payload };
                     } catch (error) {
@@ -212,7 +267,7 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, 
                 });
                 if (signal.aborted) return;
 
-                const options = { id, labels: dinnerLabels(), canWrite: Boolean(token), create, dinnerId };
+                const options = { id, labels: dinnerLabels(), canWrite: Boolean(token), create, dinnerId, qqToolUrl: QQ_GROUP_TOOL_URL };
                 nativeSession.current = { id, plugin };
                 let result;
                 for (let attempt = 0; !signal.aborted; attempt += 1) {
@@ -224,7 +279,11 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, 
                 }
                 if (signal.aborted) return;
                 if (result?.id !== id) throw new Error(t('dinner:loadFailed'));
-                if (result.action === 'login') callbacks.current.onAuth(result.create === true, validId(result.dinnerId) ? result.dinnerId : null);
+                const resultDinnerId = validId(result.dinnerId) ? result.dinnerId : null;
+                // 登录回来仍带着分享密钥（只对从链接打开的那一场）
+                if (result.action === 'login') callbacks.current.onAuth(result.create === true, resultDinnerId, resultDinnerId === dinnerId ? dinnerKey : '');
+                // 提案里的站内地点：回地图打开这家店
+                else if (result.action === 'openPlace' && validId(result.placeId) && callbacks.current.onOpenPlace) callbacks.current.onOpenPlace(result.placeId);
                 else callbacks.current.onBack();
             } catch {
                 if (!signal.aborted) callbacks.current.onUnavailable();
@@ -242,7 +301,7 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, 
             void removeListener();
             void plugin?.close({ id }).catch(() => {});
         };
-    }, [backendUrl, token, dinnerId, create, currentUserId, isAdmin]);
+    }, [backendUrl, token, dinnerId, dinnerKey, create, currentUserId, isAdmin]);
 
     useEffect(() => {
         const active = nativeSession.current;

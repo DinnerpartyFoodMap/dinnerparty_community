@@ -1,0 +1,60 @@
+{
+  "valid": [
+    {
+      "input": "<a target=\"_blank\" href=\"https://qm.qq.com/cgi-bin/qm/qr?k=AbCdEfGhIjKlMnOpQrStUvWxYz012345&jump_from=webapi&authKey=Zm9vYmFyYmF6cXV4+MTIzNDU2/Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eA==\"><img border=\"0\" src=\"//pub.idqqimg.com/wpa/images/group.png\" alt=\"示例群\" title=\"示例群\"></a>",
+      "value": "https://qm.qq.com/cgi-bin/qm/qr?k=AbCdEfGhIjKlMnOpQrStUvWxYz012345&jump_from=webapi&authKey=Zm9vYmFyYmF6cXV4+MTIzNDU2/Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eA=="
+    },
+    {
+      "input": "<a target=\"_blank\" href=\"https://qm.qq.com/cgi-bin/qm/qr?k=AbCdEfGhIjKlMnOpQrStUvWxYz012345&amp;jump_from=webapi&amp;authKey=Zm9vYmFyYmF6cXV4+MTIzNDU2/Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eA==\"><img border=\"0\" src=\"//pub.idqqimg.com/wpa/images/group.png\" alt=\"示例群\" title=\"示例群\"></a>",
+      "value": "https://qm.qq.com/cgi-bin/qm/qr?k=AbCdEfGhIjKlMnOpQrStUvWxYz012345&jump_from=webapi&authKey=Zm9vYmFyYmF6cXV4+MTIzNDU2/Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eA=="
+    },
+    {
+      "input": "https://qm.qq.com/cgi-bin/qm/qr?k=AbCdEfGhIjKlMnOpQrStUvWxYz012345&jump_from=webapi&authKey=Zm9vYmFyYmF6cXV4+MTIzNDU2/Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eA==",
+      "value": "https://qm.qq.com/cgi-bin/qm/qr?k=AbCdEfGhIjKlMnOpQrStUvWxYz012345&jump_from=webapi&authKey=Zm9vYmFyYmF6cXV4+MTIzNDU2/Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eA=="
+    },
+    {
+      "input": "https://qm.qq.com/q/Ab1Z",
+      "value": "https://qm.qq.com/q/Ab1Z"
+    },
+    {
+      "input": "https://qun.qq.com/universal-share/share?authKey=Fake+Key/Example==",
+      "value": "https://qun.qq.com/universal-share/share?authKey=Fake+Key/Example=="
+    },
+    {
+      "input": "邀请你加入示例群： https://qm.qq.com/q/Ab1Z 请打开链接查看",
+      "value": "https://qm.qq.com/q/Ab1Z"
+    },
+    {
+      "input": "先看 https://example.test/ ，再用 <a href='https://qm.qq.com/q/Ab1Z'>一键加群</a>",
+      "value": "https://qm.qq.com/q/Ab1Z"
+    },
+    {
+      "input": "https://qm.qq.com:443/q/Ab1Z",
+      "value": "https://qm.qq.com:443/q/Ab1Z"
+    }
+  ],
+  "invalid": [
+    "http://qm.qq.com/q/Ab1Z",
+    "https://example.test/q/Ab1Z",
+    "https://qm.qq.com.evil.com/q/Ab1Z",
+    "https://evil.com/?u=qm.qq.com",
+    "javascript:alert(1)",
+    "<a href=\"javascript:alert(1)\">加群</a>",
+    "https://demo@qm.qq.com/q/Ab1Z",
+    "https://demo:fake@qm.qq.com/q/Ab1Z",
+    "https://qm.qq.com:444/q/Ab1Z",
+    "https://qm.qq.com/q/Ab1Z#demo",
+    "https://qm.qq.com/q/Ab1Z#",
+    "https://qm.qq.com/q/",
+    "https://qm.qq.com/q/ABC",
+    "https://qm.qq.com/q/abcd_",
+    "https://qm.qq.com/q/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "https://qm.qq.com/cgi-bin/qm/qr",
+    "https://qm.qq.com/cgi-bin/qm/qr?k=short",
+    "https://qm.qq.com/cgi-bin/qm/qr?k=invalid%2Fkey",
+    "https://qm.qq.com/cgi-bin/qm/qr?k=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "https://qm.qq.com/other/path",
+    "https://qm.qq.com/q/Ab1Z?fake=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示 https://qm.qq.com/q/Ab1Z"
+  ]
+}

@@ -35,8 +35,13 @@ function loadUserById(userId) {
     });
 }
 
-async function requireAuth(req, res, next, codedErrors = false, accessError) {
-    const reject = (status, code, error, extra) => res.status(status).json(codedErrors ? { error, code } : { error, ...extra });
+async function requireAuth(req, res, next, codedErrors = false, accessError, { checkAnonymousAccess = false } = {}) {
+    const reject = (status, code, error, extra) => {
+        // 需要隐藏资源的路由可以先检查匿名访问，再决定是否返回认证错误。
+        const denied = checkAnonymousAccess && (status === 401 || code === 'AUTH_USER_NOT_FOUND') && accessError?.(null);
+        if (denied) return res.status(denied.status).json({ error: denied.publicMessage });
+        return res.status(status).json(codedErrors ? { error, code } : { error, ...extra });
+    };
     const token = extractBearerToken(req);
     if (!token) {
         logger.warn('Authentication rejected', {

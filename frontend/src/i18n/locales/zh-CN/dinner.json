@@ -27,8 +27,13 @@
     "pickPlaceTooltip": "从地图选择地点",
     "pickTimeTooltip": "选择日期时间",
     "maxParticipantsPlaceholder": "人数上限（可选）",
-    "contactPlaceholder": "联系方式（可选）",
-    "descriptionPlaceholder": "活动说明（可选）",
+    "privateLabel": "私密聚餐",
+    "privateHint": "不出现在聚餐列表里，只有拿到分享链接的人能看到和加入；之后可以改为公开",
+    "qqGroupPlaceholder": "QQ 群号（可选）",
+    "qqLinkPlaceholder": "加群链接（可选）",
+    "qqLinkHint": "在 QQ 群官网「一键加群」生成代码，或从 QQ 群资料页复制分享链接，整段粘贴到这里",
+    "qqLinkTool": "去生成",
+    "descriptionPlaceholder": "活动说明（可选，支持 Markdown）",
     "submitting": "正在创建...",
     "submit": "创建聚餐活动"
   },
@@ -53,7 +58,6 @@
     "loading": "正在加载聚餐详情...",
     "creator": "发起人：{{creator_name}}",
     "maxParticipants": " · 人数上限：{{max_participants}}",
-    "contact": " · 联系方式：{{contact_info}}",
     "contactLabel": "联系方式",
     "idStatus": "活动ID：{{id}} · 状态：{{status}}",
     "statusOpen": "开放中",
@@ -70,7 +74,16 @@
     "openSharePage": "打开分享页",
     "deleting": "删除中...",
     "delete": "删除此次聚餐",
-    "backToList": "返回活动列表"
+    "backToList": "返回活动列表",
+    "privateBadge": "私密",
+    "privateShareHint": "这是私密聚餐，只有拿到这个链接的人能看到和加入",
+    "notFound": "聚餐不存在，或是需要分享链接才能打开的私密聚餐",
+    "makePublic": "改为公开聚餐",
+    "confirmMakePublic": "改为公开后，聚餐会出现在列表里，所有人都能看到和加入，而且不能再改回私密。确认改为公开吗？",
+    "madePublic": "已改为公开聚餐",
+    "clearContact": "清除旧联系方式",
+    "contactCleared": "已清除旧联系方式",
+    "contactLine": "联系方式：{{contact_info}}"
   },
   "proposal": {
     "title": "我的提案",
@@ -79,7 +92,6 @@
     "closed": "发起人已关闭提案提交。",
     "usePlace": "采用地点",
     "adopted": "已采用，请保存安排",
-    "viewOnMap": "在地图上查看该地点",
     "useTime": "采用时间",
     "place": "候选地点 {{number}}",
     "time": "候选时间 {{number}}",
@@ -88,7 +100,8 @@
     "suggested": "成员提案",
     "empty": "暂时没有成员提交提案。",
     "places": "候选地点",
-    "times": "候选时间"
+    "times": "候选时间",
+    "openPlace": "在地图上打开{{name}}"
   },
   "schedule": {
     "title": "确定时间和地点",
@@ -97,5 +110,17 @@
     "place": "聚餐地点",
     "time": "聚餐时间",
     "clearTime": "清除时间"
+  },
+  "qq": {
+    "title": "QQ 群",
+    "group": "QQ 群：{{group}}",
+    "copy": "复制群号",
+    "copied": "已复制群号",
+    "join": "加群",
+    "save": "保存 QQ 群",
+    "saved": "QQ 群已更新",
+    "invalidGroup": "QQ 群号应为 5–12 位数字",
+    "invalidLink": "加群链接无效，请粘贴 QQ 群官网生成的链接或代码",
+    "groupRequired": "填写加群链接时请同时填写 QQ 群号"
   }
 }

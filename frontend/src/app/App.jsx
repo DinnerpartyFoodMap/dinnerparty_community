@@ -50,7 +50,7 @@ import { getNoticeColorOption } from "../components/feedback/noticeColors";
 import { reportAuthStage } from "../auth/services/authDiagnostics";
 import { preserveJourneyBeforeLeave } from "../journey/navigation";
 import { getApiBaseUrl } from "../platform/runtimeConfig";
-import { getCurrentPath, navigate, canGoBack, currentNavigationIndex } from "../platform/navigation";
+import { getCurrentPath, navigate, canGoBack, currentNavigationIndex, getQueryParams, shareParamValue } from "../platform/navigation";
 import { useBackHandler, refreshBackTarget, BACK_PRIORITY } from "../platform/backButton";
 import { onAppStateChange } from "../platform/lifecycle";
 import { startPublicPolling, freshUrl, PUBLIC_UPDATE_EVENTS } from "../platform/polling";
@@ -624,6 +624,9 @@ export default function App() {
     const dinnerId = parseDinnerIdFromPath(pathname);
     const showDinnerDetail = Number.isFinite(dinnerId) && dinnerId > 0;
     const showAnyDinnerPage = showDinnerList || showDinnerCreate || showDinnerDetail;
+    // 私密聚餐的分享密钥：/dinners/:id?key=，分享页跳过来的是 /#/dinners/:id?key=（getQueryParams 两种都读）；
+    // QQ / 微信会在后面追加 ?qq_aio_chat_type=2 之类的参数，shareParamValue 截掉
+    const dinnerKey = showDinnerDetail ? shareParamValue(getQueryParams().get('key') || '').slice(0, 64) : '';
     const nativeDinnerMode = showAnyDinnerPage && !nativeDinnerFailed && supportsNativeDinners();
     const nativeDinnerActive = nativeDinnerMode && !showAuth && !credentialsRestoring;
     const showPosterExport = pathname === '/posters/new';
@@ -723,9 +726,10 @@ export default function App() {
         if (canGoBack()) window.history.back();
         else goPath('/');
     }, [goPath]);
-    const authFromDinner = (create, id) => {
+    const authFromDinner = (create, id, key = '') => {
         if (create) goPath('/dinners/new', { replace: true });
-        else if (id) goPath(`/dinners/${id}`, { replace: true });
+        // 私密聚餐：登录回来仍要带着分享密钥，否则还没加入的人会打不开
+        else if (id) goPath(`/dinners/${id}${key ? `?key=${encodeURIComponent(key)}` : ''}`, { replace: true });
         setShowAuth(true);
     };
     const backFromProfileTab = () => {
@@ -878,6 +882,7 @@ export default function App() {
         if (showDinnerList) return (
             <DinnerListPage
                 backendUrl={BACKEND_URL}
+                token={token}
                 onGoCreate={() => {
                     if (!token) {
                         setShowAuth(true);
@@ -906,6 +911,8 @@ export default function App() {
             <DinnerDetailPage
                 backendUrl={BACKEND_URL}
                 dinnerId={dinnerId}
+                dinnerKey={dinnerKey}
+                onOpenPlace={openPlaceOnMap}
                 token={token}
                 currentUserId={user && user.id}
                 isAdmin={isAdmin}
@@ -1240,7 +1247,8 @@ export default function App() {
                         </PageTransition>
 
                         {nativeDinnerActive && <NativeDinnerHost
-                            backendUrl={BACKEND_URL} token={token} dinnerId={dinnerId} create={showDinnerCreate}
+                            backendUrl={BACKEND_URL} token={token} dinnerId={dinnerId} dinnerKey={dinnerKey} create={showDinnerCreate}
+                            onOpenPlace={openPlaceOnMap}
                             currentUserId={user?.id} isAdmin={isAdmin} dark={dark} themeColor={getThemeColor()}
                             onBack={backFromProfile} onAuth={authFromDinner} onUnavailable={() => setNativeDinnerFailed(true)}
                         />}

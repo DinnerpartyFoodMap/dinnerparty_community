@@ -115,11 +115,14 @@ async function main() {
     assert.equal(await page.getByRole('button', { name: '查看提案' }).evaluate(el => getComputedStyle(el).borderTopWidth), '0px');
     await page.getByRole('button', { name: '查看提案' }).click();
     await page.getByRole('dialog', { name: '提案住民的提案' }).waitFor();
-    assert.equal(await page.getByRole('dialog').getByRole('link', { name: '在地图上查看该地点' }).getAttribute('href'), '/?place=42');
     assert.equal(await page.getByRole('dialog').getByText('2099/01/02 18:30:45', { exact: true }).count(), 1);
     assert.equal(await page.getByRole('dialog').getByText('候选店2', { exact: true }).count(), 1);
-    await page.keyboard.press('Escape');
+    // 地图选中的站内地点：店名本身是按钮链接（不再另起一行「在地图上查看」），手填的候选店仍是普通文字
+    assert.equal(await page.getByRole('dialog').getByRole('link').count(), 0);
+    assert.equal(await page.getByRole('dialog').getByRole('button', { name: '候选店2' }).count(), 0);
+    await page.getByRole('dialog').getByRole('button', { name: '在地图上打开地图标记面馆' }).click();
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => window.__DINNER_OPENED_PLACES), [42]);
 
     await open('detail');
     await page.getByRole('button', { name: '保存安排' }).waitFor();
