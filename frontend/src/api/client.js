@@ -232,6 +232,8 @@ function normalizeDinner(item) {
         is_joined: item.is_joined === true,
         is_organizer: item.is_organizer === true,
         my_proposal: item.my_proposal ?? null,
+        accept_proposals: item.accept_proposals !== false && item.accept_proposals !== 0,
+        members: item.members ?? [],
         proposals: item.proposals ?? []
     };
 }

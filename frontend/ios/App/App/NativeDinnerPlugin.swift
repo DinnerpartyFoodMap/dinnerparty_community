@@ -101,9 +101,15 @@ public class NativeDinnerPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func update(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             defer { call.resolve() }
-            guard let id = call.getString("id"), self.sessionID == id, let theme = call.getObject("theme") else { return }
-            self.session?.colors = NativeDinnerSession.themeColors(theme)
-            if let dark = theme["dark"] as? Bool { self.host?.overrideUserInterfaceStyle = dark ? .dark : .light }
+            guard let id = call.getString("id"), self.sessionID == id else { return }
+            if let mapPicker = call.getBool("mapPicker") {
+                self.host?.view.endEditing(true)
+                self.host?.view.isHidden = mapPicker
+            }
+            if let theme = call.getObject("theme") {
+                self.session?.colors = NativeDinnerSession.themeColors(theme)
+                if let dark = theme["dark"] as? Bool { self.host?.overrideUserInterfaceStyle = dark ? .dark : .light }
+            }
         }
     }
 
@@ -176,7 +182,7 @@ private final class NativeDinnerSession: ObservableObject {
         return try await withCheckedThrowingContinuation { continuation in
             let timeout = DispatchWorkItem { [weak self] in self?.respond(id, ok: false, payload: [:], message: "") }
             pending[id] = (timeout, continuation)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: timeout)
+            if action != "pickPlace" { DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: timeout) }
             send(["type": action, "requestId": id, "values": values])
         }
     }
@@ -216,6 +222,14 @@ private func nativeDinnerISO(_ date: Date?) -> Any {
     return formatter.string(from: date)
 }
 
+private func dinnerDateText(_ date: Date) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = .autoupdatingCurrent
+    formatter.dateFormat = "yyyy/MM/dd HH:mm:ss"
+    return formatter.string(from: date)
+}
+
 private struct NativeDinnerProposal {
     let places: [String]
     let times: [Date]
@@ -223,6 +237,24 @@ private struct NativeDinnerProposal {
     init(_ value: JSObject) {
         places = value["places"] as? [String] ?? []
         times = (value["times"] as? [NSNumber] ?? []).compactMap { nativeDinnerDate($0) }
+    }
+}
+
+private struct NativeDinnerMember: Identifiable {
+    let id: String
+    let name: String
+    let avatar: URL?
+    let isOrganizer: Bool
+    let proposal: NativeDinnerProposal?
+    let proposalTitle: String
+
+    init(_ value: JSObject) {
+        id = value["id"] as? String ?? ""
+        name = value["name"] as? String ?? ""
+        avatar = (value["avatar"] as? String).flatMap(URL.init(string:))
+        isOrganizer = value["isOrganizer"] as? Bool ?? false
+        proposal = (value["proposal"] as? JSObject).map(NativeDinnerProposal.init)
+        proposalTitle = value["proposalTitle"] as? String ?? ""
     }
 }
 
@@ -245,6 +277,12 @@ private struct NativeDinner: Identifiable {
     let myProposal: NativeDinnerProposal?
     let proposals: [NativeDinnerProposal]
     let shareURL: URL?
+    let shareText: String
+    let acceptProposals: Bool
+    let members: [NativeDinnerMember]
+    let detailTime: String
+    let detailPlace: String
+    let detailStatus: String
 
     init?(_ value: JSObject) {
         guard let id = value["id"] as? Int, let title = value["title"] as? String else { return nil }
@@ -265,6 +303,12 @@ private struct NativeDinner: Identifiable {
         canDelete = value["canDelete"] as? Bool ?? false
         myProposal = (value["myProposal"] as? JSObject).map(NativeDinnerProposal.init)
         proposals = (value["proposals"] as? [JSObject] ?? []).map(NativeDinnerProposal.init)
+        shareText = value["shareText"] as? String ?? ""
+        acceptProposals = value["acceptProposals"] as? Bool ?? true
+        members = (value["members"] as? [JSObject] ?? []).map(NativeDinnerMember.init)
+        detailTime = value["detailTime"] as? String ?? ""
+        detailPlace = value["detailPlace"] as? String ?? ""
+        detailStatus = value["detailStatus"] as? String ?? ""
         shareURL = (value["shareUrl"] as? String).flatMap { URL(string: $0) }
     }
 }
@@ -329,7 +373,7 @@ private struct NativeDinnerSummary: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: FM.Space.s1) {
-            Text([dinner.start?.formatted(date: .abbreviated, time: .shortened) ?? dinner.timeLabel, dinner.placeLabel].joined(separator: " · "))
+            Text([dinner.start.map(dinnerDateText) ?? dinner.timeLabel, dinner.placeLabel].joined(separator: " · "))
                 .font(.subheadline)
             Text(dinner.status).font(.footnote)
         }
@@ -490,17 +534,73 @@ private struct NativeDinnerPrimaryButton: ViewModifier {
 }
 
 private struct NativeDinnerDateField: View {
+    let session: NativeDinnerSession
     let title: String
     @Binding var date: Date?
+    @State private var editing = false
+    @State private var draft = Date()
 
     var body: some View {
-        Toggle(title, isOn: Binding(get: { date != nil }, set: { enabled in
-            if enabled { date = Date().addingTimeInterval(1800) }
-            else { date = nil }
-        }))
-        if let date {
-            DatePicker(title, selection: Binding(get: { self.date ?? date }, set: { self.date = $0 }))
-                .datePickerStyle(.compact)
+        HStack {
+            Text(title)
+            Spacer()
+            Button {
+                draft = date ?? Date().addingTimeInterval(1800)
+                editing = true
+            } label: {
+                HStack {
+                    Text(date.map(dinnerDateText) ?? session.text("pickTime"))
+                        .foregroundStyle(date == nil ? .secondary : .primary)
+                    Image(systemName: "calendar")
+                }
+            }.buttonStyle(.plain).accessibilityLabel(title)
+        }
+        .sheet(isPresented: $editing) {
+            NavigationStack {
+                Form {
+                    DatePicker(title, selection: $draft).datePickerStyle(.graphical)
+                    Button(session.text("clearTime")) { date = nil; editing = false }
+                }
+                .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(session.text("cancel")) { editing = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(session.text("confirm")) { date = draft; editing = false }
+                    }
+                }
+            }.nativeThemeColors(session.colors)
+        }
+    }
+}
+
+private struct NativeDinnerPlaceField: View {
+    let session: NativeDinnerSession
+    let title: String
+    @Binding var place: String
+    @State private var picking = false
+    @State private var error = ""
+
+    var body: some View {
+        HStack {
+            TextField(title, text: $place)
+            Button {
+                picking = true
+                Task { @MainActor in
+                    defer { picking = false }
+                    do {
+                        let payload = try await session.request("pickPlace")
+                        if let name = payload["place"] as? String { place = name }
+                    } catch {
+                        if !(error is CancellationError) { self.error = session.message(error, fallback: "actionError") }
+                    }
+                }
+            } label: { Image(systemName: "mappin.and.ellipse").frame(minWidth: 44, minHeight: 44) }
+                .buttonStyle(.plain).disabled(picking).accessibilityLabel(session.text("pickPlace"))
+        }
+        .alert(error, isPresented: Binding(get: { !error.isEmpty }, set: { if !$0 { error = "" } })) {
+            Button(session.text("back"), role: .cancel) { error = "" }
         }
     }
 }
@@ -514,6 +614,7 @@ private struct NativeDinnerCreate: View {
     @State private var start: Date?
     @State private var max = ""
     @State private var contact = ""
+    @State private var acceptProposals = true
     @State private var busy = false
     @State private var error = ""
     @State private var visible = false
@@ -522,8 +623,9 @@ private struct NativeDinnerCreate: View {
         Form {
             Section {
                 TextField(session.text("titleField"), text: $title)
-                TextField(session.text("placeField"), text: $place)
-                NativeDinnerDateField(title: session.text("timeField"), date: $start)
+                NativeDinnerPlaceField(session: session, title: session.text("placeField"), place: $place)
+                Toggle(session.text("acceptProposals"), isOn: $acceptProposals)
+                NativeDinnerDateField(session: session, title: session.text("timeField"), date: $start)
             }.listRowBackground(FM.bgSurface)
             Section {
                 TextField(session.text("max"), text: $max).keyboardType(.numberPad)
@@ -555,7 +657,7 @@ private struct NativeDinnerCreate: View {
         defer { busy = false }
         do {
             let payload = try await session.request("create", values: ["title": title, "description": description,
-                "place": place, "start": nativeDinnerISO(start), "max": max, "contact": contact])
+                "place": place, "start": nativeDinnerISO(start), "max": max, "contact": contact, "acceptProposals": acceptProposals])
             guard let item = payload["item"] as? JSObject, let id = item["id"] as? Int else {
                 throw NativeDinnerError(message: "")
             }
@@ -582,17 +684,22 @@ private struct NativeDinnerDetail: View {
     @State private var schedulePlace = ""
     @State private var scheduleTime: Date?
     @State private var places = Array(repeating: "", count: 3)
-    @State private var times = Array<Date?>(repeating: nil, count: 3)
+    @State private var proposalTime: Date?
+    @State private var selectedMember: NativeDinnerMember?
+    @State private var adoptionPending = false
+    @State private var adoptionToast: UUID?
 
     var body: some View {
         Form {
             if let item {
                 summary(item)
+                members(item)
                 if !item.isEnded && item.isOrganizer { schedule(item) }
-                if !item.isEnded && !item.isOrganizer && item.isJoined { proposal }
+                if !item.isEnded && item.acceptProposals && !item.isOrganizer && item.isJoined { proposal }
+                if !item.isEnded && !item.acceptProposals { Text(session.text("proposalsClosed")).foregroundStyle(.secondary) }
                 if !saved.isEmpty { Text(saved).foregroundStyle(FM.successText).listRowBackground(FM.bgSurface) }
                 Section {
-                    if let url = item.shareURL { ShareLink(item: url) { Text(session.text("share")) } }
+                    ShareLink(item: item.shareText) { Text(session.text("share")) }
                     if item.canDelete {
                         Button(session.text("delete"), role: .destructive) { confirmDelete = true }.disabled(busy)
                     }
@@ -609,6 +716,60 @@ private struct NativeDinnerDetail: View {
         .onAppear { visible = true }
         .onDisappear { visible = false }
         .task(id: revision) { await load() }
+        .sheet(item: $selectedMember, onDismiss: {
+            if adoptionPending { adoptionPending = false; adoptionToast = UUID() }
+        }) { member in
+            NavigationStack {
+                List {
+                    if let proposal = member.proposal {
+                        if !proposal.places.isEmpty {
+                            Section(session.text("places")) {
+                                ForEach(proposal.places, id: \.self) { place in
+                                    HStack {
+                                        Text(place)
+                                        if item?.isOrganizer == true && item?.isEnded == false {
+                                            Spacer()
+                                            Button(session.text("usePlace")) { schedulePlace = place; adoptionPending = true; selectedMember = nil }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !proposal.times.isEmpty {
+                            Section(session.text("times")) {
+                                ForEach(proposal.times, id: \.self) { time in
+                                    HStack {
+                                        Text(dinnerDateText(time))
+                                        if item?.isOrganizer == true && item?.isEnded == false {
+                                            Spacer()
+                                            Button(session.text("useTime")) { scheduleTime = time; adoptionPending = true; selectedMember = nil }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .navigationTitle(member.proposalTitle).navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(session.text("back")) { selectedMember = nil } } }
+            }.nativeThemeColors(session.colors)
+        }
+        .overlay(alignment: .bottom) {
+            if adoptionToast != nil {
+                Text(session.text("adopted"))
+                    .font(.subheadline).foregroundStyle(FM.textPrimary)
+                    .padding(.horizontal, FM.Space.s4).padding(.vertical, FM.Space.s3)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, FM.Space.s4)
+                    .allowsHitTesting(false)
+            }
+        }
+        .task(id: adoptionToast) {
+            guard adoptionToast != nil else { return }
+            do { try await Task.sleep(for: .seconds(4)) }
+            catch { return }
+            adoptionToast = nil
+        }
         .alert(session.text("confirmDelete"), isPresented: $confirmDelete) {
             Button(session.text("delete"), role: .destructive) { Task { await change("delete") } }
             Button(session.text("cancel"), role: .cancel) {}
@@ -626,7 +787,9 @@ private struct NativeDinnerDetail: View {
         Section {
             VStack(alignment: .leading, spacing: FM.Space.s2) {
                 Text(dinner.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                NativeDinnerSummary(dinner: dinner)
+                Text(dinner.detailTime + (dinner.start.map(dinnerDateText) ?? dinner.timeLabel)).font(.subheadline)
+                Text(dinner.detailPlace).font(.subheadline)
+                Text(dinner.detailStatus).font(.footnote).foregroundStyle(.secondary)
                 if !dinner.description.isEmpty { Text(dinner.description) }
                 Text(dinner.participants).foregroundStyle(.secondary)
                 if !dinner.contact.isEmpty {
@@ -648,66 +811,68 @@ private struct NativeDinnerDetail: View {
         }.listRowBackground(FM.bgSurface)
     }
 
+    private func members(_ dinner: NativeDinner) -> some View {
+        Section(session.text("members")) {
+            ForEach(dinner.members) { member in
+                HStack(spacing: FM.Space.s2) {
+                    AsyncImage(url: member.avatar) { image in image.resizable().scaledToFill() } placeholder: {
+                        Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
+                    }
+                    .frame(width: 40, height: 40).clipShape(Circle())
+                    Text(member.name)
+                    if member.isOrganizer {
+                        Text(session.text("organizer")).font(.caption).foregroundStyle(FM.onEmphasis)
+                            .padding(.horizontal, FM.Space.s2).padding(.vertical, FM.Space.s1)
+                            .background(FM.organizerBadge, in: Capsule())
+                    }
+                    Spacer(minLength: 0)
+                    if member.proposal != nil {
+                        Button(session.text("viewProposal")) { selectedMember = member }.buttonStyle(.borderless)
+                    } else if !member.isOrganizer {
+                        Text(session.text("noProposal")).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }.listRowBackground(FM.bgSurface)
+    }
+
     @ViewBuilder
     private func schedule(_ dinner: NativeDinner) -> some View {
-        let suggestedPlaces = Set(dinner.proposals.flatMap(\.places)).sorted()
-        let suggestedTimes = Set(dinner.proposals.flatMap(\.times)).sorted()
         Section(session.text("schedule")) {
-            TextField(session.text("schedulePlace"), text: $schedulePlace)
-            NativeDinnerDateField(title: session.text("scheduleTime"), date: $scheduleTime)
+            NativeDinnerPlaceField(session: session, title: session.text("schedulePlace"), place: $schedulePlace)
+            NativeDinnerDateField(session: session, title: session.text("scheduleTime"), date: $scheduleTime)
             Button(session.text(busy ? "saving" : "saveSchedule")) {
                 Task { await change("schedule", values: ["place": schedulePlace, "start": nativeDinnerISO(scheduleTime)], success: "scheduleSaved") }
             }.modifier(NativeDinnerPrimaryButton()).disabled(busy)
         }.listRowBackground(FM.bgSurface)
-        if !suggestedPlaces.isEmpty || !suggestedTimes.isEmpty {
-            if !suggestedPlaces.isEmpty {
-                Section(session.text("places")) {
-                    ForEach(suggestedPlaces, id: \.self) { place in
-                        Button(place) { schedulePlace = place }.disabled(busy)
-                    }
-                }.listRowBackground(FM.bgSurface)
-            }
-            if !suggestedTimes.isEmpty {
-                Section(session.text("times")) {
-                    ForEach(suggestedTimes, id: \.self) { date in
-                        Button(date.formatted(date: .abbreviated, time: .shortened)) { scheduleTime = date }.disabled(busy)
-                    }
-                }.listRowBackground(FM.bgSurface)
-            }
-        } else {
-            Section(session.text("suggestions")) {
-                Text(session.text("noSuggestions")).foregroundStyle(.secondary)
-            }.listRowBackground(FM.bgSurface)
-        }
     }
 
     private var proposal: some View {
         Section(session.text("proposal")) {
             Text(session.text("proposalHint")).font(.footnote).foregroundStyle(.secondary)
             ForEach(places.indices, id: \.self) { index in
-                TextField(session.text("proposalPlace\(index + 1)"), text: $places[index])
+                NativeDinnerPlaceField(session: session, title: session.text("proposalPlace\(index + 1)"), place: $places[index])
             }
-            ForEach(times.indices, id: \.self) { index in
-                NativeDinnerDateField(title: session.text("proposalTime\(index + 1)"), date: $times[index])
-            }
+            NativeDinnerDateField(session: session, title: session.text("proposalTime1"), date: $proposalTime)
             Button(session.text(busy ? "saving" : "saveProposal")) {
                 let filledPlaces = places.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                Task { await change("proposal", values: ["places": filledPlaces, "times": times.compactMap { $0 }.map { nativeDinnerISO($0) }], success: "proposalSaved") }
+                Task { await change("proposal", values: ["places": filledPlaces, "times": proposalTime.map { [nativeDinnerISO($0)] } ?? []], success: "proposalSaved") }
             }.modifier(NativeDinnerPrimaryButton()).disabled(busy)
         }.listRowBackground(FM.bgSurface)
     }
 
-    private func apply(_ payload: JSObject) throws {
+    private func apply(_ payload: JSObject, resetDrafts: Bool = true) throws {
         guard let value = payload["item"] as? JSObject, let dinner = NativeDinner(value) else {
             throw NativeDinnerError(message: "")
         }
         item = dinner
+        guard resetDrafts else { return }
         schedulePlace = dinner.place
         scheduleTime = dinner.start
         let suggestedPlaces = dinner.myProposal?.places ?? []
         let suggestedTimes = dinner.myProposal?.times ?? []
         places = (0..<3).map { $0 < suggestedPlaces.count ? suggestedPlaces[$0] : "" }
-        times = (0..<3).map { $0 < suggestedTimes.count ? suggestedTimes[$0] : nil }
+        proposalTime = suggestedTimes.first
     }
 
     private func load() async {
@@ -731,7 +896,7 @@ private struct NativeDinnerDetail: View {
             let payload = try await session.request(action, values: input)
             guard visible else { return }
             if action == "delete" { onDelete() }
-            else { try apply(payload) }
+            else { try apply(payload, resetDrafts: action != "acceptProposals") }
             if let success { saved = session.text(success) }
         } catch {
             if !(error is CancellationError) { actionError = session.message(error, fallback: "actionError") }

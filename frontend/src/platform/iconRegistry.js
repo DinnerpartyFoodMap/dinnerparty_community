@@ -18,6 +18,7 @@ const ICONS = Object.freeze({
     alongRoute: ['route', 'point.topleft.down.to.point.bottomright.curvepath'],
     journey: ['menu_book', 'book.closed'],
     dinners: ['restaurant', 'fork.knife'],
+    dateTime: ['calendar_month', 'calendar'],
     companion: ['emoji_people', 'figure.stand'],
     admin: ['admin_panel_settings', 'gearshape.2'],
     guide: ['help', 'questionmark.circle'],

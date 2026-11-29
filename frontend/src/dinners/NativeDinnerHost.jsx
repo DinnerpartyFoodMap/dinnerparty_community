@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
     createDinner, deleteDinner, DINNER_PAGE_SIZE, fetchDinnerById, fetchDinners,
     saveDinnerProposal, saveDinnerSchedule, setDinnerParticipation
@@ -6,6 +6,8 @@ import {
 import { t } from '../i18n/index.js';
 import { getPlatform, isPluginAvailable } from '../platform/env.js';
 import { nativeThemeColors } from '../theme/theme.js';
+import { resolveAvatarUrl } from '../auth/avatarUrl.js';
+import { FullScreenMapPicker } from '../map/MapView';
 
 export function supportsNativeDinners() {
     return getPlatform() === 'ios' && isPluginAvailable('NativeDinner');
@@ -15,7 +17,7 @@ let nextSession = 0;
 
 function dinnerLabels() {
     const labels = {
-        back: t('common:action.back'), retry: t('common:action.retry'),
+        back: t('common:action.back'), retry: t('common:action.retry'), confirm: t('common:confirm.confirm'),
         loadError: t('dinner:loadFailed'), actionError: t('dinner:updateFailed'), saving: t('dinner:saving'),
         title: t('dinner:list.title'), create: t('dinner:list.create'), search: t('dinner:list.search'),
         submitSearch: t('common:action.search'),
@@ -35,6 +37,14 @@ function dinnerLabels() {
         schedule: t('dinner:schedule.title'), saveSchedule: t('dinner:schedule.save'), scheduleSaved: t('dinner:schedule.saved'),
         schedulePlace: t('dinner:schedule.place'), scheduleTime: t('dinner:schedule.time')
     };
+    Object.assign(labels, {
+        acceptProposals: t('dinner:proposal.accept'), proposalsClosed: t('dinner:proposal.closed'),
+        members: t('dinner:detail.members'), organizer: t('dinner:detail.organizer'),
+        viewProposal: t('dinner:detail.viewProposal'), noProposal: t('dinner:detail.noProposal'),
+        pickPlace: t('dinner:create.pickPlaceTooltip'), pickTime: t('dinner:create.pickTimeTooltip'),
+        clearTime: t('dinner:schedule.clearTime'), timeTbd: t('dinner:timeTbd'),
+        usePlace: t('dinner:proposal.usePlace'), useTime: t('dinner:proposal.useTime'), adopted: t('dinner:proposal.adopted')
+    });
     for (let number = 1; number <= 3; number += 1) {
         labels[`proposalPlace${number}`] = t('dinner:proposal.place', { number });
         labels[`proposalTime${number}`] = t('dinner:proposal.time', { number });
@@ -61,6 +71,9 @@ function nativeDinner(item, backendUrl, currentUserId, isAdmin) {
             status: item.is_ended ? t('dinner:detail.statusEnded') : t('dinner:detail.statusOpen'),
             creator_name: item.creator_name || t('dinner:anonymous')
         }),
+        detailTime: t('dinner:detail.timeLine', { time: '' }),
+        detailPlace: t('dinner:detail.placeLine', { place: item.place_name || t('dinner:placeTbd') }),
+        detailStatus: t('dinner:detail.statusLine', { status: item.is_ended ? t('dinner:detail.statusEnded') : t('dinner:detail.statusOpen') }),
         contact: item.contact_info,
         participants: item.max_participants
             ? t('dinner:detail.participantsLimited', { count: item.participant_count, max: item.max_participants })
@@ -70,6 +83,19 @@ function nativeDinner(item, backendUrl, currentUserId, isAdmin) {
         canDelete: item.is_organizer || (!!currentUserId && (item.creator_id === String(currentUserId) || isAdmin)),
         myProposal: item.my_proposal ? toProposal(item.my_proposal) : null,
         proposals: item.proposals.map(toProposal),
+        acceptProposals: item.accept_proposals,
+        members: item.members.map(member => ({
+            id: member.id, name: member.username || t('dinner:anonymous'),
+            avatar: resolveAvatarUrl(member, backendUrl, { serverFallback: true }),
+            isOrganizer: member.is_organizer,
+            proposal: member.proposal ? toProposal(member.proposal) : null,
+            proposalTitle: t('dinner:detail.memberProposal', { name: member.username || t('dinner:anonymous') })
+        })),
+        shareText: t('dinner:detail.shareText', {
+            creator: item.creator_name || t('dinner:anonymous'),
+            place: item.place_name ? t('dinner:detail.sharePlace', { place: item.place_name }) : '',
+            url: `${backendUrl.replace(/\/+$/, '')}/dinners/${item.id}/share`
+        }),
         shareUrl: `${backendUrl.replace(/\/+$/, '')}/dinners/${item.id}/share`
     };
 }
@@ -89,7 +115,7 @@ async function dinnerAction({ type, values = {} }, backendUrl, token, signal, pr
     if (type === 'create' && token) {
         const item = await createDinner(backendUrl, token, {
             ...schedule(values), title: values.title, description: values.description,
-            max_participants: values.max, contact_info: values.contact
+            max_participants: values.max, contact_info: values.contact, accept_proposals: values.acceptProposals
         });
         return { item: present(item) };
     }
@@ -104,17 +130,34 @@ async function dinnerAction({ type, values = {} }, backendUrl, token, signal, pr
         case 'leave': return { item: present(await setDinnerParticipation(backendUrl, token, dinnerId, false)) };
         case 'proposal': return { item: present(await saveDinnerProposal(backendUrl, token, dinnerId, { places: values.places, times: values.times })) };
         case 'schedule': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, schedule(values))) };
+        case 'acceptProposals': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, { accept_proposals: values.acceptProposals })) };
         case 'delete': await deleteDinner(backendUrl, token, dinnerId); return {};
         default: throw new Error(t('dinner:updateFailed'));
     }
 }
 
-export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, dark, themeColor, currentUserId, isAdmin, onBack, onAuth, onUnavailable }) {
+export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, dark, themeColor, currentUserId, isAdmin, onBack, onAuth, onUnavailable, mapPicker: MapPicker = FullScreenMapPicker }) {
     const callbacks = useRef({ onBack, onAuth, onUnavailable });
     callbacks.current = { onBack, onAuth, onUnavailable };
     const latestTheme = useRef(null);
     latestTheme.current = { ...nativeThemeColors(), primary: themeColor, dark };
     const nativeSession = useRef(null);
+    const [picker, setPicker] = useState(null);
+    const pickerPending = useRef(null);
+
+    const finishPicker = async place => {
+        if (!picker || !pickerPending.current) return;
+        const pending = pickerPending.current;
+        pickerPending.current = null;
+        try {
+            await picker.plugin.update({ id: picker.id, mapPicker: false });
+        } catch {
+            if (nativeSession.current?.id === picker.id) callbacks.current.onUnavailable?.();
+        } finally {
+            setPicker(current => current?.id === picker.id ? null : current);
+            pending?.({ place: place?.name || place?.address || null });
+        }
+    };
 
     useEffect(() => {
         const id = `dinner-${Date.now()}-${++nextSession}`;
@@ -136,7 +179,17 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, 
                     if (signal.aborted || event?.id !== id || typeof event.requestId !== 'string') return;
                     let response;
                     try {
-                        const payload = await dinnerAction(event, backendUrl, token, signal, item => nativeDinner(item, backendUrl, currentUserId, isAdmin));
+                        let payload;
+                        if (event.type === 'pickPlace') {
+                            await plugin.update({ id, mapPicker: true });
+                            if (signal.aborted) return;
+                            payload = await new Promise(resolve => {
+                                pickerPending.current = resolve;
+                                setPicker({ id, plugin });
+                            });
+                        } else {
+                            payload = await dinnerAction(event, backendUrl, token, signal, item => nativeDinner(item, backendUrl, currentUserId, isAdmin));
+                        }
                         response = { ok: true, payload };
                     } catch (error) {
                         response = { ok: false, message: String(error?.message || t('dinner:updateFailed')).slice(0, 200) };
@@ -169,6 +222,9 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, 
         void start();
         return () => {
             controller.abort();
+            pickerPending.current?.({ place: null });
+            pickerPending.current = null;
+            setPicker(null);
             void removeListener();
             void plugin?.close({ id }).catch(() => {});
         };
@@ -179,5 +235,6 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, 
         if (active) void active.plugin.update({ id: active.id, theme: latestTheme.current }).catch(() => {});
     }, [dark, themeColor]);
 
-    return null;
+    return <MapPicker open={!!picker} context="dinner" backendUrl={backendUrl} token={token}
+        isAuthenticated={!!token} onPickPlace={place => void finishPicker(place)} onClose={() => void finishPicker(null)} />;
 }

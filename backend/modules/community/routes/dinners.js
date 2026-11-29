@@ -125,7 +125,8 @@ router.get("/:id", attachViewer, (req, res) => {
 });
 
 router.post("/", requireAuth, (req, res) => {
-    const { title, description, place_name, start_time, max_participants, contact_info } = req.body || {};
+    const { title, description, place_name, start_time, max_participants, contact_info, accept_proposals = true } = req.body || {};
+    if (typeof accept_proposals !== 'boolean') return res.status(400).json({ error: '接受提案必须是布尔值' });
 
     const t = sanitizeText(title, { required: true, max: TITLE_MAX, field: "标题" });
     if (t.error) return res.status(400).json({ error: t.error });
@@ -147,9 +148,9 @@ router.post("/", requireAuth, (req, res) => {
 
     const sql = db._raw;
     const { lastInsertRowid } = sql.prepare(`INSERT INTO DinnerEvent
-        (title, description, place_name, start_time, max_participants, contact_info, creator_id, updated_time)
-        VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`)
-        .run(t.value, d.value, p.value || null, s.value, m.value, c.value, req.user.id);
+        (title, description, place_name, start_time, max_participants, contact_info, creator_id, accept_proposals, updated_time)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`)
+        .run(t.value, d.value, p.value || null, s.value, m.value, c.value, req.user.id, Number(accept_proposals));
     return res.status(201).json(dinnerDetail(sql, lastInsertRowid, req.user.id));
 });
 
@@ -163,31 +164,42 @@ router.delete('/:id/participants/me', requireAuth, (req, res) =>
     sendChange(res, setParticipation(db._raw, req.params.id, req.user.id, false)));
 
 router.put('/:id/proposals/me', requireAuth, (req, res) => {
-    const { places, times } = req.body || {};
-    if (!Array.isArray(places) || places.length > 3 || !Array.isArray(times) || times.length > 3) {
-        return res.status(400).json({ error: '每人最多推荐三个地点和三个时间' });
+    const { places, times, place_refs } = req.body || {};
+    if (place_refs !== undefined && (!Array.isArray(place_refs) || place_refs.length > 3 || place_refs.some(ref =>
+        !ref || !Number.isSafeInteger(ref.id) || ref.id <= 0 || typeof ref.name !== 'string'
+        || (ref.index !== undefined && (!Number.isInteger(ref.index) || ref.index < 0 || ref.index > 2))))) {
+        return res.status(400).json({ error: '提案地点标记无效' });
+    }
+    if (!Array.isArray(places) || places.length > 3 || !Array.isArray(times) || times.length > 1) {
+        return res.status(400).json({ error: '每人最多推荐三个地点和一个时间' });
     }
     const normalizedPlaces = places.map(place => sanitizeText(place, { required: true, max: PLACE_MAX, field: '候选地点' }));
     const normalizedTimes = times.map(time => normalizeStartTime(time, { future: true }));
     const invalid = [...normalizedPlaces, ...normalizedTimes].find(entry => entry.error || !entry.value);
     if (invalid) return res.status(400).json({ error: invalid.error || '候选时间不能为空' });
     return sendChange(res, saveProposal(db._raw, req.params.id, req.user.id, {
-        places: [...new Set(normalizedPlaces.map(entry => entry.value))],
-        times: [...new Set(normalizedTimes.map(entry => entry.value))]
+        places: normalizedPlaces.map(entry => entry.value),
+        times: [...new Set(normalizedTimes.map(entry => entry.value))],
+        placeRefs: place_refs?.filter(ref => (ref.index === undefined ? normalizedPlaces.some(place => place.value === ref.name) : normalizedPlaces[ref.index]?.value === ref.name)
+            && db._raw.prepare("SELECT 1 FROM Place WHERE id = ? AND name = ? AND moderation_status = 'visible'").get(ref.id, ref.name))
     }));
 });
 
 router.patch('/:id/schedule', requireAuth, (req, res) => {
-    const { place_name, start_time } = req.body || {};
-    if (place_name === undefined && start_time === undefined) {
-        return res.status(400).json({ error: '请填写时间或地点' });
+    const { place_name, start_time, accept_proposals } = req.body || {};
+    if (accept_proposals !== undefined && typeof accept_proposals !== 'boolean') {
+        return res.status(400).json({ error: '接受提案必须是布尔值' });
+    }
+    if (place_name === undefined && start_time === undefined && accept_proposals === undefined) {
+        return res.status(400).json({ error: '请填写时间、地点或接受提案设置' });
     }
     const place = sanitizeText(place_name, { max: PLACE_MAX, field: '聚餐地点' });
     const time = normalizeStartTime(start_time, { future: true });
     if (place.error || time.error) return res.status(400).json({ error: place.error || time.error });
     return sendChange(res, setSchedule(db._raw, req.params.id, req.user.id, {
         place: place_name === undefined ? undefined : place.value || null,
-        time: time.value === null && start_time === undefined ? undefined : time.value
+        time: time.value === null && start_time === undefined ? undefined : time.value,
+        acceptProposals: accept_proposals
     }));
 });
 

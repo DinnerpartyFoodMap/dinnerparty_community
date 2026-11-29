@@ -92,3 +92,23 @@
 .dinner-content .dinner-error { color: var(--color-danger-text); }
 .dinner-description { white-space: pre-wrap; }
 .dinner-link { color: var(--theme-primary-text); }
+.dinner-view-proposal { border: 0; }
+.dinner-view-proposal .material-symbols-outlined { font-size: 20px; }
+.dinner-page-header { display: flex; align-items: center; gap: var(--space-2); margin: 50px 0 var(--space-4); }
+.dinner-page-header .dinner-heading { margin: 0; min-width: 0; white-space: nowrap; }
+.dinner-header-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); margin-inline-start: auto; flex-shrink: 0; }
+.dinner-header-actions .fm-button { padding-inline: var(--space-2); font-size: var(--text-footnote-size); white-space: nowrap; }
+.dinner-native-date-picker { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+.dinner-input-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.dinner-input-row .fm-field { flex: 1; width: 100%; min-width: 0; }
+.dinner-input-row .dinner-field-icon { flex: 0 0 44px; width: 44px; height: 44px; padding: 0; }
+.dinner-field-icon .material-symbols-outlined { width: 24px; height: 24px; overflow: hidden; font-size: 24px; line-height: 1; pointer-events: none; }
+.dinner-datetime-input::-webkit-calendar-picker-indicator { display: none; }
+.dinner-proposal-switch { margin: 0; }
+.dinner-members { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.dinner-member { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.dinner-avatar { flex: 0 0 40px; width: 40px; height: 40px; border-radius: var(--radius-full); object-fit: cover; }
+.dinner-member-name { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.dinner-member > .fm-button { flex-shrink: 0; }
+.dinner-organizer-badge { padding: 2px var(--space-2); border-radius: var(--radius-full); background: var(--color-organizer-badge); color: var(--color-on-emphasis); font: var(--text-caption); white-space: nowrap; }

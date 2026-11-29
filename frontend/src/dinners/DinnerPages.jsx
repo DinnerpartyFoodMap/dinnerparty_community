@@ -4,35 +4,20 @@ import TextInput from "../components/forms/TextInput";
 import TextArea from "../components/forms/TextArea";
 import { createDinner, deleteDinner, DINNER_PAGE_SIZE, fetchDinnerById, fetchDinners, saveDinnerProposal, saveDinnerSchedule, setDinnerParticipation } from "../api/client";
 import { useTips } from "../components/feedback/Tips";
-import MapView from "../map/MapView";
-import Tooltip from "../components/primitives/Tooltip";
 import ScrollableView from "../components/layout/ScrollableView";
 import { copyText } from "../platform/share";
 import { materialIcon } from '../platform/iconRegistry.js';
-import MotionSurface from "../components/overlay/MotionSurface";
-import FullScreenMapContent from "../components/layout/FullScreenMapContent";
 import { useConfirm } from "../components/feedback/Confirm";
-import { getLanguage, t, tx } from "../i18n/index.js";
+import { t, tx } from "../i18n/index.js";
+import Modal from '../components/overlay/Modal';
+import { resolveAvatarUrl } from '../auth/avatarUrl.js';
+import defaultAvatar from '../img/default.png';
+import { DinnerDateField, DinnerPlaceField, DinnerProposalSwitch } from './DinnerFields';
+import { dinnerInputDateTime, formatDinnerDateTime } from './dinnerDateTime.js';
 import './dinner.css';
 
-function formatDateTime(value) {
-    if (!value) return t('dinner:timeTbd');
-    const d = new Date(value);
-    if (Number.isNaN(d.getTime())) return String(value);
-    return d.toLocaleString(getLanguage(), { hour12: false });
-}
-
-function normalizeInputDateTime(value) {
-    if (!value) return '';
-    const d = new Date(value);
-    if (Number.isNaN(d.getTime())) return '';
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mm = String(d.getMinutes()).padStart(2, '0');
-    return `${y}-${m}-${day}T${hh}:${mm}`;
-}
+const formatDateTime = value => formatDinnerDateTime(value) || t('dinner:timeTbd');
+const normalizeInputDateTime = dinnerInputDateTime;
 
 function buildShareUrl(id, backendUrl) {
     const normalizedBackend = String(backendUrl || '').replace(/\/+$/, '');
@@ -56,7 +41,12 @@ function dinnerStatus(item) {
     return item.is_ended ? t('dinner:detail.statusEnded') : t('dinner:detail.statusOpen');
 }
 
-function DinnerSummary({ item }) {
+function DinnerSummary({ item, detail = false }) {
+    if (detail) return <>
+        <p className="dinner-meta">{t('dinner:detail.timeLine', { time: formatDateTime(item.start_time) })}</p>
+        <p className="dinner-meta">{t('dinner:detail.placeLine', { place: item.place_name || t('dinner:placeTbd') })}</p>
+        <p className="dinner-meta dinner-caption">{t('dinner:detail.statusLine', { status: dinnerStatus(item) })}</p>
+    </>;
     return <>
         <p className="dinner-meta">{formatDateTime(item.start_time)} · {item.place_name || t('dinner:placeTbd')}</p>
         <p className="dinner-meta dinner-caption">{tx('dinner:list.meta', {
@@ -67,6 +57,16 @@ function DinnerSummary({ item }) {
 
 function DinnerPageHeading({ children }) {
     return <h1 className="fm-legacy-page-heading dinner-heading">{children}</h1>;
+}
+
+function DinnerPageHeader({ title, onBackList, onGoHome }) {
+    return <header className="dinner-page-header">
+        <DinnerPageHeading>{title}</DinnerPageHeading>
+        <div className="dinner-header-actions">
+            <Button onClick={onBackList}>{t('dinner:detail.backToList')}</Button>
+            <Button variant="secondary" onClick={onGoHome}>{t('common:action.backToMap')}</Button>
+        </div>
+    </header>;
 }
 
 export function DinnerListPage({ backendUrl, onGoCreate, onOpenDetail }) {
@@ -156,8 +156,7 @@ export function DinnerListPage({ backendUrl, onGoCreate, onOpenDetail }) {
     );
 }
 
-export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequireAuth, onMapPickerOpenChange }) {
-    const dateInputRef = useRef(null);
+export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequireAuth, onMapPickerOpenChange, onBackList, onGoHome, mapPicker }) {
     const submitContext = useRef(null);
     const [title, setTitle] = useState('');
     const [description, setDescription] = useState('');
@@ -167,7 +166,7 @@ export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequi
     const [contactInfo, setContactInfo] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState('');
-    const [pickerOpen, setPickerOpen] = useState(false);
+    const [acceptProposals, setAcceptProposals] = useState(true);
 
     useEffect(() => {
         const context = { active: true };
@@ -175,18 +174,6 @@ export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequi
         setSubmitting(false);
         return () => { context.active = false; };
     }, [backendUrl, token]);
-
-    useEffect(() => {
-        if (typeof onMapPickerOpenChange === 'function') {
-            onMapPickerOpenChange(pickerOpen);
-        }
-    }, [pickerOpen, onMapPickerOpenChange]);
-
-    useEffect(() => {
-        return () => {
-            if (typeof onMapPickerOpenChange === 'function') onMapPickerOpenChange(false);
-        };
-    }, [onMapPickerOpenChange]);
 
     const submit = async (e) => {
         e.preventDefault();
@@ -205,7 +192,8 @@ export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequi
                 place_name: placeName,
                 start_time: toStartTime(startTime),
                 max_participants: maxParticipants ? Number(maxParticipants) : null,
-                contact_info: contactInfo
+                contact_info: contactInfo,
+                accept_proposals: acceptProposals
             };
             const created = await createDinner(backendUrl, token, payload);
             if (context.active) onCreated?.(created);
@@ -216,68 +204,18 @@ export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequi
         }
     };
 
-    const openDatePicker = () => {
-        const input = dateInputRef.current;
-        if (!input) return;
-        if (typeof input.showPicker === 'function') {
-            input.showPicker();
-            return;
-        }
-        input.focus();
-    };
-
     return (
         <ScrollableView as="main" className="dinner-page">
             <div className="dinner-content">
-                <DinnerPageHeading>{t('dinner:list.create')}</DinnerPageHeading>
+                <DinnerPageHeader title={t('dinner:list.create')} onBackList={onBackList} onGoHome={onGoHome} />
 
                 <div className="dinner-card">
-                    <style>{`
-                        .dinner-datetime-input::-webkit-calendar-picker-indicator {
-                            opacity: 0;
-                        }
-                        .dinner-datetime-input::-webkit-inner-spin-button,
-                        .dinner-datetime-input::-webkit-clear-button {
-                            display: none;
-                        }
-                    `}</style>
                     <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                         <TextInput value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('dinner:create.titlePlaceholder')} aria-label={t('dinner:create.titlePlaceholder')} required maxLength={120} />
-                        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                            <TextInput
-                                value={placeName}
-                                onChange={(e) => setPlaceName(e.target.value)}
-                                placeholder={t('dinner:create.placePlaceholder')}
-                                aria-label={t('dinner:create.placePlaceholder')}
-                                maxLength={120}
-                                style={{ flex: 1 }}
-                            />
-                            <Tooltip text={t('dinner:create.pickPlaceTooltip')} placement="top">
-                                <Button
-                                    onClick={() => setPickerOpen(true)}
-                                    style={{ width: 44, height: 44, padding: 0, borderRadius: '50%', border: 0 }}
-                                    aria-label={t('dinner:create.pickPlaceTooltip')}
-                                    type="button"
-                                >
-                                    <span className="material-symbols-outlined" style={{ display: 'inline-block', fontSize: 24 }}>location_on</span>
-                                </Button>
-                            </Tooltip>
-                        </div>
-                        <label className="dinner-field">
-                            {t('dinner:create.timeOptional')}
-                            <TextInput
-                                ref={dateInputRef}
-                                className="dinner-datetime-input"
-                                type="datetime-local"
-                                value={startTime}
-                                onChange={(e) => setStartTime(e.target.value)}
-                                aria-label={t('dinner:create.timeOptional')}
-                            />
-                        </label>
-                        <div className="dinner-actions">
-                            <Button variant="secondary" onClick={openDatePicker}>{t('dinner:create.pickTimeTooltip')}</Button>
-                            {startTime && <Button variant="plain" onClick={() => setStartTime('')}>{t('dinner:schedule.clearTime')}</Button>}
-                        </div>
+                        <DinnerPlaceField value={placeName} onChange={setPlaceName} label={t('dinner:create.placePlaceholder')}
+                            backendUrl={backendUrl} token={token} onRequireAuth={onRequireAuth} onOpenChange={onMapPickerOpenChange} mapPicker={mapPicker} />
+                        <DinnerDateField value={startTime} onChange={setStartTime} label={t('dinner:create.timeOptional')} />
+                        <DinnerProposalSwitch checked={acceptProposals} onChange={setAcceptProposals} />
                         <TextInput type="number" min={2} max={1000} value={maxParticipants} onChange={(e) => setMaxParticipants(e.target.value)} placeholder={t('dinner:create.maxParticipantsPlaceholder')} />
                         <TextInput value={contactInfo} onChange={(e) => setContactInfo(e.target.value)} placeholder={t('dinner:create.contactPlaceholder')} maxLength={200} />
                         <TextArea
@@ -301,69 +239,49 @@ export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequi
                 </div>
             </div>
 
-            {/* 全屏选点器：作为浮层从底部进入；返回键与 Escape 先关闭其中的弹层，再关闭选点器 */}
-            <MotionSurface
-                show={pickerOpen}
-                portal
-                preset="sheet"
-                overlay={{ onClose: () => setPickerOpen(false), modal: true, kind: 'map-picker', label: t('common:action.pickOnMap') }}
-                aria-label={t('common:action.pickOnMap')}
-                style={{ position: 'absolute', inset: 0, background: 'var(--color-bg-base)', overflow: 'hidden' }}
-            >
-                    <FullScreenMapContent onBack={() => setPickerOpen(false)}>
-                    <MapView
-                        backendUrl={backendUrl}
-                        token={token}
-                        isAuthenticated={isAuth}
-                        onRequireAuth={onRequireAuth}
-                        onOpenDinnerCreate={() => { }}
-                        onOpenDinners={() => { }}
-                        pickerMode
-                        onPickPlace={(place) => {
-                            const picked = (place && (place.name || place.address)) ? (place.name || place.address) : '';
-                            if (picked) setPlaceName(picked);
-                            setPickerOpen(false);
-                        }}
-                        onPickerClose={() => setPickerOpen(false)}
-                    />
-                    </FullScreenMapContent>
-            </MotionSurface>
         </ScrollableView>
     );
 }
 
-function DinnerProposalForm({ proposal, busy, onSave }) {
+function DinnerProposalForm({ proposal, busy, onSave, ...pickerProps }) {
     const [places, setPlaces] = useState(() => Array.from({ length: 3 }, (_, index) => proposal?.places[index] || ''));
-    const [times, setTimes] = useState(() => Array.from({ length: 3 }, (_, index) => normalizeInputDateTime(proposal?.times[index])));
+    const [time, setTime] = useState(() => normalizeInputDateTime(proposal?.times[0]));
+    const [placeRefs, setPlaceRefs] = useState(() => Array.from({ length: 3 }, (_, index) =>
+        proposal?.place_refs?.find(ref => ref.name === proposal?.places[index] && (ref.index === undefined || ref.index === index)) || null));
     const updateOption = (setter, index, value) => setter(previous => previous.map((option, i) => i === index ? value : option));
 
     return <form className="dinner-card dinner-form" onSubmit={event => {
         event.preventDefault();
-        onSave({ places: places.map(place => place.trim()).filter(Boolean), times: times.filter(Boolean).map(toStartTime) });
+        onSave({ places: places.map(place => place.trim()).filter(Boolean), times: time ? [toStartTime(time)] : [],
+            place_refs: places.flatMap((name, index) => placeRefs[index] && name.trim() ? [{ name: name.trim(), id: placeRefs[index].id,
+                index: places.slice(0, index).filter(place => place.trim()).length }] : []) });
     }}>
         <h3>{t('dinner:proposal.title')}</h3>
         <p className="dinner-meta">{t('dinner:proposal.hint')}</p>
-        <div className="dinner-fields">
-            {places.map((place, index) => <TextInput key={index} value={place} maxLength={120}
-                placeholder={t('dinner:proposal.place', { number: index + 1 })}
-                aria-label={t('dinner:proposal.place', { number: index + 1 })}
-                onChange={event => updateOption(setPlaces, index, event.target.value)} />)}
+        <div className="dinner-form">
+            {places.map((place, index) => <DinnerPlaceField key={index} value={place}
+                label={t('dinner:proposal.place', { number: index + 1 })}
+                onChange={value => {
+                    updateOption(setPlaces, index, value);
+                    updateOption(setPlaceRefs, index, null);
+                }} onPickMarkedPlace={picked => {
+                    if (picked?.isMarked !== false && Number.isSafeInteger(Number(picked?.id)) && Number(picked.id) > 0) {
+                        updateOption(setPlaceRefs, index, { name: picked.name, id: Number(picked.id) });
+                    }
+                }} {...pickerProps} />)}
         </div>
-        <div className="dinner-fields">
-            {times.map((time, index) => <label className="dinner-field" key={index}>
-                {t('dinner:proposal.time', { number: index + 1 })}
-                <TextInput type="datetime-local" value={time} onChange={event => updateOption(setTimes, index, event.target.value)} />
-            </label>)}
-        </div>
+        <DinnerDateField value={time} onChange={setTime} label={t('dinner:proposal.time', { number: 1 })} />
         <div><Button type="submit" disabled={busy}>{busy ? t('dinner:saving') : t('dinner:proposal.save')}</Button></div>
     </form>;
 }
 
-function DinnerScheduleForm({ item, busy, onSave }) {
+function DinnerScheduleForm({ item, busy, onSave, selection, ...pickerProps }) {
     const [place, setPlace] = useState(item.place_name);
     const [time, setTime] = useState(normalizeInputDateTime(item.start_time));
-    const places = [...new Set(item.proposals.flatMap(proposal => proposal.places))];
-    const times = [...new Set(item.proposals.flatMap(proposal => proposal.times))].sort();
+    useEffect(() => {
+        if (selection?.place !== undefined) setPlace(selection.place);
+        if (selection?.time !== undefined) setTime(normalizeInputDateTime(selection.time));
+    }, [selection]);
 
     return <form className="dinner-card dinner-form" onSubmit={event => {
         event.preventDefault();
@@ -373,32 +291,13 @@ function DinnerScheduleForm({ item, busy, onSave }) {
         });
     }}>
         <h3>{t('dinner:schedule.title')}</h3>
-        <label className="dinner-field">
-            {t('dinner:schedule.place')}
-            <TextInput value={place} onChange={event => setPlace(event.target.value)} maxLength={120} />
-        </label>
-        <label className="dinner-field">
-            {t('dinner:schedule.time')}
-            <TextInput type="datetime-local" value={time} onChange={event => setTime(event.target.value)} />
-        </label>
-        {time && <div><Button variant="plain" onClick={() => setTime('')}>{t('dinner:schedule.clearTime')}</Button></div>}
-        <div className="dinner-stack">
-            <h4>{t('dinner:proposal.suggested')}</h4>
-            {!places.length && !times.length && <p className="dinner-meta">{t('dinner:proposal.empty')}</p>}
-            {!!places.length && <div className="dinner-stack">
-                <p className="dinner-meta">{t('dinner:proposal.places')}</p>
-                <div className="dinner-actions">{places.map(value => <Button key={value} variant="secondary" onClick={() => setPlace(value)}>{value}</Button>)}</div>
-            </div>}
-            {!!times.length && <div className="dinner-stack">
-                <p className="dinner-meta">{t('dinner:proposal.times')}</p>
-                <div className="dinner-actions">{times.map(value => <Button key={value} variant="secondary" onClick={() => setTime(normalizeInputDateTime(value))}>{formatDateTime(value)}</Button>)}</div>
-            </div>}
-        </div>
+        <DinnerPlaceField value={place} onChange={setPlace} label={t('dinner:schedule.place')} {...pickerProps} />
+        <DinnerDateField value={time} onChange={setTime} label={t('dinner:schedule.time')} />
         <div><Button type="submit" disabled={busy}>{busy ? t('dinner:saving') : t('dinner:schedule.save')}</Button></div>
     </form>;
 }
 
-export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, isAdmin, onBackList, onGoHome, onRequireAuth }) {
+export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, isAdmin, onBackList, onGoHome, onRequireAuth, mapPicker }) {
     const confirm = useConfirm();
     const showTip = useTips();
     const session = useRef(null);
@@ -406,6 +305,8 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [actionError, setActionError] = useState('');
+    const [selectedMemberId, setSelectedMemberId] = useState(null);
+    const [scheduleSelection, setScheduleSelection] = useState(null);
     const [retry, setRetry] = useState(0);
     const [busy, setBusy] = useState(false);
 
@@ -417,6 +318,8 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
         setBusy(false);
         setError('');
         setActionError('');
+        setSelectedMemberId(null);
+        setScheduleSelection(null);
         fetchDinnerById(backendUrl, dinnerId, { token, signal }).then(data => {
             if (!signal.aborted) setItem(data);
         }).catch(e => {
@@ -428,6 +331,12 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
     }, [backendUrl, dinnerId, token, retry]);
 
     const shareUrl = item ? buildShareUrl(item.id, backendUrl) : '';
+    const shareText = item ? t('dinner:detail.shareText', {
+        creator: item.creator_name || t('dinner:anonymous'),
+        place: item.place_name ? t('dinner:detail.sharePlace', { place: item.place_name }) : '', url: shareUrl
+    }) : '';
+    const selectedMember = item?.members.find(member => member.id === selectedMemberId);
+    const pickerProps = { backendUrl, token, onRequireAuth, mapPicker };
     const canDelete = !!(item && token && ((currentUserId && item.creator_id === String(currentUserId)) || isAdmin));
 
     const change = async (action, { confirmText, success } = {}) => {
@@ -452,7 +361,7 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
 
     return <ScrollableView as="main" className="dinner-page">
         <div className="dinner-content dinner-list">
-            <DinnerPageHeading>{t('dinner:detail.title')}</DinnerPageHeading>
+            <DinnerPageHeader title={t('dinner:detail.title')} onBackList={onBackList} onGoHome={onGoHome} />
             {loading && <p role="status" className="dinner-meta">{t('dinner:detail.loading')}</p>}
             {error && <div className="dinner-actions">
                 <p role="alert" className="dinner-error">{error}</p>
@@ -461,7 +370,7 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
             {!loading && !error && item && <>
                 <section className="dinner-card dinner-stack">
                     <h2>{item.title}</h2>
-                    <DinnerSummary item={item} />
+                    <DinnerSummary item={item} detail />
                     {!!item.description && <p className="dinner-description">{item.description}</p>}
                     <p className="dinner-meta">
                         {item.max_participants
@@ -480,12 +389,31 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
                         </>}
                     </div>}
                 </section>
-                {!item.is_ended && item.is_joined && !item.is_organizer && <DinnerProposalForm
+                <section className="dinner-card dinner-form">
+                    <h3>{t('dinner:detail.members')}</h3>
+                    <ul className="dinner-members">
+                        {item.members.map(member => <li className="dinner-member" key={member.id}>
+                            <img className="dinner-avatar" src={resolveAvatarUrl(member, backendUrl, { defaultUrl: defaultAvatar })}
+                                alt="" onError={event => { event.currentTarget.onerror = null; event.currentTarget.src = defaultAvatar; }} />
+                            <div className="dinner-member-name">
+                                <span>{member.username || t('dinner:anonymous')}</span>
+                                {member.is_organizer && <span className="dinner-organizer-badge">{t('dinner:detail.organizer')}</span>}
+                            </div>
+                            {member.proposal ? <Button variant="plain" className="dinner-view-proposal" onClick={() => setSelectedMemberId(member.id)}>
+                                {t('dinner:detail.viewProposal')}<span className="material-symbols-outlined" aria-hidden="true">{materialIcon('nextDay')}</span>
+                            </Button>
+                                : !member.is_organizer && <span className="dinner-meta dinner-caption">{t('dinner:detail.noProposal')}</span>}
+                        </li>)}
+                    </ul>
+                </section>
+                {!item.is_ended && !item.accept_proposals && <p className="dinner-meta">{t('dinner:proposal.closed')}</p>}
+                {!item.is_ended && item.accept_proposals && item.is_joined && !item.is_organizer && <DinnerProposalForm
+                    {...pickerProps}
                     proposal={item.my_proposal} busy={busy} onSave={proposal => change(
                         () => saveDinnerProposal(backendUrl, token, item.id, proposal),
                         { success: () => showTip(t('dinner:proposal.saved')) }
                     )} />}
-                {!item.is_ended && item.is_organizer && <DinnerScheduleForm item={item} busy={busy} onSave={schedule => change(
+                {!item.is_ended && item.is_organizer && <DinnerScheduleForm {...pickerProps} selection={scheduleSelection} item={item} busy={busy} onSave={schedule => change(
                     () => saveDinnerSchedule(backendUrl, token, item.id, schedule),
                     { success: () => showTip(t('dinner:schedule.saved')) }
                 )} />}
@@ -494,7 +422,7 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
                     <h3>{t('dinner:detail.shareTitle')}</h3>
                     <a className="dinner-link" href={shareUrl} target="_blank" rel="noreferrer">{t('dinner:detail.openSharePage')}</a>
                     <div className="dinner-actions">
-                        <Button variant="secondary" onClick={async () => showTip((await copyText(shareUrl))
+                        <Button variant="secondary" onClick={async () => showTip((await copyText(shareText))
                             ? t('dinner:detail.linkCopied') : t('dinner:detail.copyFailed'))}>{t('dinner:detail.copyLink')}</Button>
                         {canDelete && <Button variant="destructive" disabled={busy} onClick={() => change(
                             () => deleteDinner(backendUrl, token, item.id),
@@ -503,10 +431,32 @@ export function DinnerDetailPage({ backendUrl, dinnerId, token, currentUserId, i
                     </div>
                 </section>
             </>}
-            <div className="dinner-actions">
-                <Button onClick={onBackList}>{t('dinner:detail.backToList')}</Button>
-                <Button variant="secondary" onClick={onGoHome}>{t('common:action.backToMap')}</Button>
-            </div>
+            <Modal open={!!selectedMember?.proposal && !loading && !error} onClose={() => setSelectedMemberId(null)}
+                title={t('dinner:detail.memberProposal', { name: selectedMember?.username || t('dinner:anonymous') })} width="480px" height="70%">
+                <div className="dinner-form">
+                    {!!selectedMember?.proposal?.places.length && <div className="dinner-stack">
+                        <h4>{t('dinner:proposal.places')}</h4>
+                        {selectedMember.proposal.places.map((place, index) => <div className="dinner-actions" key={index}>
+                            <p>{place}</p>
+                            {selectedMember.proposal.place_refs?.find(ref => ref.index === index) && <a className="dinner-link fm-button fm-button--plain" href={`/?place=${selectedMember.proposal.place_refs.find(ref => ref.index === index).id}`}>
+                                {t('dinner:proposal.viewOnMap')}
+                            </a>}
+                            {item.is_organizer && !item.is_ended && <Button variant="secondary" onClick={() => {
+                                setScheduleSelection({ place }); setSelectedMemberId(null); showTip(t('dinner:proposal.adopted'));
+                            }}>{t('dinner:proposal.usePlace')}</Button>}
+                        </div>)}
+                    </div>}
+                    {!!selectedMember?.proposal?.times.length && <div className="dinner-stack">
+                        <h4>{t('dinner:proposal.times')}</h4>
+                        {selectedMember.proposal.times.map(time => <div className="dinner-actions" key={time}>
+                            <p>{formatDateTime(time)}</p>
+                            {item.is_organizer && !item.is_ended && <Button variant="secondary" onClick={() => {
+                                setScheduleSelection({ time }); setSelectedMemberId(null); showTip(t('dinner:proposal.adopted'));
+                            }}>{t('dinner:proposal.useTime')}</Button>}
+                        </div>)}
+                    </div>}
+                </div>
+            </Modal>
         </div>
     </ScrollableView>;
 }

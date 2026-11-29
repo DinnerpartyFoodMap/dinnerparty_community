@@ -896,6 +896,8 @@ export default function App() {
                 isAuth={isAuth}
                 onRequireAuth={() => setShowAuth(true)}
                 onCreated={(dinner) => goPath(`/dinners/${dinner.id}`)}
+                onBackList={() => goPath('/dinners')}
+                onGoHome={() => goPath('/')}
                 onMapPickerOpenChange={setAuthPanelDisabled}
             />
         );

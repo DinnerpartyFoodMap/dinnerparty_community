@@ -1,3 +1,5 @@
+const { avatarColumns, avatarFields } = require('../../accounts/services/userAvatar');
+
 const ended = `(LOWER(COALESCE(NULLIF(d.status, ''), 'open')) <> 'open'
     OR COALESCE(julianday(d.start_time) <= julianday('now'), 0))`;
 
@@ -6,6 +8,9 @@ const selection = `SELECT d.*, u.username AS creator_name, ${ended} AS is_ended,
     FROM DinnerEvent d LEFT JOIN User u ON u.id = d.creator_id`;
 
 function initDinnerParticipationSchema(sql) {
+    if (!sql.prepare('PRAGMA table_info(DinnerEvent)').all().some(column => column.name === 'accept_proposals')) {
+        sql.exec('ALTER TABLE DinnerEvent ADD COLUMN accept_proposals INTEGER NOT NULL DEFAULT 1 CHECK (accept_proposals IN (0, 1))');
+    }
     sql.exec(`CREATE TABLE IF NOT EXISTS DinnerParticipant (
         dinner_id INTEGER NOT NULL REFERENCES DinnerEvent(id) ON DELETE CASCADE,
         user_id TEXT NOT NULL REFERENCES User(id) ON DELETE CASCADE,
@@ -27,6 +32,7 @@ function serialize(row) {
         ...row,
         place_name: row.place_name || null,
         start_time: row.start_time || null,
+        accept_proposals: Boolean(row.accept_proposals),
         is_ended: Boolean(row.is_ended)
     };
 }
@@ -47,7 +53,10 @@ function findDinner(sql, id) {
 }
 
 function readProposal(row) {
-    return { places: JSON.parse(row.places), times: JSON.parse(row.times) };
+    const entries = JSON.parse(row.places);
+    const refs = entries.flatMap((entry, index) => typeof entry === 'object' && entry ? [{ name: entry.name, id: entry.id, index }] : []);
+    return { places: entries.map(entry => typeof entry === 'string' ? entry : entry.name), times: JSON.parse(row.times),
+        ...(refs.length ? { place_refs: refs } : {}) };
 }
 
 function isParticipant(sql, id, userId) {
@@ -60,6 +69,16 @@ function dinnerDetail(sql, id, userId) {
     const detail = serialize(row);
     detail.is_organizer = userId != null && row.creator_id === userId;
     detail.is_joined = detail.is_organizer || (userId != null && isParticipant(sql, id, userId));
+    detail.members = sql.prepare(`SELECT u.id, u.username, ${avatarColumns('u')}, p.places, p.times,
+            (u.id = d.creator_id) AS is_organizer
+        FROM DinnerEvent d JOIN User u ON u.id = d.creator_id
+            OR u.id IN (SELECT user_id FROM DinnerParticipant WHERE dinner_id = d.id)
+        LEFT JOIN DinnerProposal p ON p.dinner_id = d.id AND p.user_id = u.id
+        WHERE d.id = ? ORDER BY is_organizer DESC, u.username, u.id`).all(id).map(member => ({
+        id: member.id, username: member.username, ...avatarFields(member),
+        is_organizer: Boolean(member.is_organizer),
+        proposal: member.places ? readProposal(member) : null
+    }));
     if (detail.is_organizer) {
         detail.proposals = sql.prepare(`SELECT p.*, u.username AS proposer_name FROM DinnerProposal p
             JOIN User u ON u.id = p.user_id WHERE p.dinner_id = ? ORDER BY u.username, p.user_id`).all(id)
@@ -95,24 +114,32 @@ function setParticipation(sql, id, userId, joined) {
     });
 }
 
-function saveProposal(sql, id, userId, { places, times }) {
-    return changeDinner(sql, id, userId, (_row, organizer) => {
+function saveProposal(sql, id, userId, { places, times, placeRefs }) {
+    return changeDinner(sql, id, userId, (row, organizer) => {
         if (organizer || !isParticipant(sql, id, userId)) return { status: 403, error: '加入聚餐后才能提交提案' };
+        if (!row.accept_proposals) return { status: 409, error: '发起人已关闭提案提交' };
         if (!places.length && !times.length) {
             sql.prepare('DELETE FROM DinnerProposal WHERE dinner_id = ? AND user_id = ?').run(id, userId);
             return;
         }
+        const previous = sql.prepare('SELECT places, times FROM DinnerProposal WHERE dinner_id = ? AND user_id = ?').get(id, userId);
+        const refs = placeRefs ?? (previous ? readProposal(previous).place_refs || [] : []);
+        const storedPlaces = places.map((name, index) => {
+            const ref = refs.find(ref => ref.name === name && (ref.index === undefined || ref.index === index));
+            return ref ? { name, id: ref.id } : name;
+        });
         sql.prepare(`INSERT INTO DinnerProposal (dinner_id, user_id, places, times) VALUES (?, ?, ?, ?)
             ON CONFLICT (dinner_id, user_id) DO UPDATE SET places = excluded.places, times = excluded.times`)
-            .run(id, userId, JSON.stringify(places), JSON.stringify(times));
+            .run(id, userId, JSON.stringify(storedPlaces), JSON.stringify(times));
     });
 }
 
-function setSchedule(sql, id, userId, { place, time }) {
+function setSchedule(sql, id, userId, { place, time, acceptProposals }) {
     return changeDinner(sql, id, userId, (row, organizer) => {
         if (!organizer) return { status: 403, error: '只有聚餐发起人可以确定时间和地点' };
-        sql.prepare('UPDATE DinnerEvent SET place_name = ?, start_time = ?, updated_time = CURRENT_TIMESTAMP WHERE id = ?')
-            .run(place === undefined ? row.place_name : place, time === undefined ? row.start_time : time, id);
+        sql.prepare('UPDATE DinnerEvent SET place_name = ?, start_time = ?, accept_proposals = ?, updated_time = CURRENT_TIMESTAMP WHERE id = ?')
+            .run(place === undefined ? row.place_name : place, time === undefined ? row.start_time : time,
+                acceptProposals === undefined ? row.accept_proposals : Number(acceptProposals), id);
     });
 }
 

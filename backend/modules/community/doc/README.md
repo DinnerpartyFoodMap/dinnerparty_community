@@ -11,10 +11,12 @@
 ## 聚餐活动
 
 - `/dinners` 与 `/api/dinners` 提供等价接口。列表使用 `q` 搜索标题、说明、地点和发起人，使用 `offset` 翻页，每页最多 50 条。默认仅返回开放中活动。`include_ended=1` 也返回已关闭或开始时间已到的活动，时间待定的开放活动仍在默认列表内。
-- `POST /dinners` 创建活动。`place_name` 和 `start_time` 可以分别留空。迁移保留旧活动及分享链接所使用的 ID。
+- `POST /dinners` 创建活动。`place_name` 和 `start_time` 可以分别留空，`accept_proposals` 为布尔值、默认 `true`；旧库自动补列并保持旧活动接受提案。迁移保留旧活动及分享链接所使用的 ID。
 - `PUT /dinners/:id/participants/me` 加入，`DELETE /dinners/:id/participants/me` 退出。发起人自动计入总人数。退出或删除活动会撤回相关提案。加入、容量校验和提案变更使用 SQLite 事务。
-- `PUT /dinners/:id/proposals/me` 供已加入的成员覆盖自己的 `{ places, times }`，两类各最多三项。发起人查看全部提案，成员查看自己的提案。仅发起人可通过 `PATCH /dinners/:id/schedule` 更改正式安排，可分别提交地点、时间或同时提交两项。活动结束后详情仍可查看。
-- `node tests/community/test_dinners.js` 覆盖旧库迁移、搜索、并发加入、提案、确定安排和删除级联。
+- `PUT /dinners/:id/proposals/me` 供已加入的成员覆盖自己的 `{ places, times }`，最多三个地点和一个时间。关闭接受提案后返回 409，保留原提案。仅发起人可通过 `PATCH /dinners/:id/schedule` 更改正式安排及 `accept_proposals`，三个字段均可独立提交。活动结束后详情仍可查看。
+- 详情公开 `members`：发起人置顶，其余按名字与 ID 稳定排序，仅含用户 ID、名字、标准头像字段、发起人标识和提案。兼容保留发起人的 `proposals` 与成员的 `my_proposal` 字段；不返回用户其他资料。前端在加入者列表中通过弹窗查看提案。
+- 提案可附 `place_refs: [{ name, id }]`，只保留与所提名称一致、当前公开的站内地点标记；读取时 `places` 仍返回字符串数组，有关联时另附 `place_refs`。旧字符串提案仍可读取；旧客户端省略关联字段保存时保留未改名地点的原有关联。
+- `node tests/community/test_dinners.js` 覆盖旧库迁移、搜索、并发加入、提案限额、开关权限及保留、成员列表、确定安排和删除级联。`node tests/community/test_dinners_ui.js` 为聚餐浏览器集成，需 Playwright 与 Edge（支持 `PLAYWRIGHT_MODULE` / `PLAYWRIGHT_CHANNEL`）。
 
 ## 其他社区功能
 

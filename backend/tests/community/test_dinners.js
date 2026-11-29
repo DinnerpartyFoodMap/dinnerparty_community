@@ -64,6 +64,8 @@ async function main() {
         assert.ok(id > 20, '迁移不会重用已删除的活动 ID');
         assert.equal(start_time, null);
         assert.equal(place_name, null);
+        assert.equal(created.data.accept_proposals, true);
+        assert.equal((await call('GET', '/4')).data.accept_proposals, true, '旧活动默认接受提案');
         const event = `/${id}`;
 
         assert.deepEqual((await call('GET', '')).data.map(item => item.id), [id]);
@@ -83,11 +85,39 @@ async function main() {
         const joined = joins[0].status === 200 ? member : outsider;
         assert.equal((await call('PUT', `${event}/participants/me`, joined)).data.participant_count, 2);
         assert.equal((await call('PUT', `${event}/proposals/me`, joined, { ...proposal, places: [...proposal.places, '四店'] })).status, 400);
+        assert.equal((await call('PUT', `${event}/proposals/me`, joined, { ...proposal, times: [time, new Date(Date.now() + 172_800_000).toISOString()] })).status, 400);
         assert.equal((await call('PUT', `${event}/proposals/me`, joined, { places: ['旧时间'], times: ['2020-01-01T18:00:00Z'] })).status, 400);
         assert.equal((await call('PUT', `${event}/proposals/me`, joined, proposal)).status, 200);
         assert.deepEqual((await call('GET', event, joined)).data.my_proposal, proposal);
+        db._raw.prepare('INSERT INTO Place (id, name, longitude, latitude) VALUES (42, ?, 120, 30)').run('一店');
+        const markedProposal = { ...proposal, place_refs: [{ name: '一店', id: 42, index: 0 }] };
+        assert.deepEqual((await call('PUT', `${event}/proposals/me`, joined, markedProposal)).data.my_proposal, markedProposal);
+        assert.deepEqual((await call('PUT', `${event}/proposals/me`, joined, proposal)).data.my_proposal, markedProposal, '旧客户端保存保留标记关联');
+        assert.equal((await call('PUT', `${event}/proposals/me`, joined, { ...proposal, place_refs: [{ name: '一店', id: '42' }] })).status, 400);
+        assert.deepEqual((await call('PUT', `${event}/proposals/me`, joined, { ...proposal, place_refs: [{ name: '二店', id: 42 }] })).data.my_proposal, proposal, '名称不符不能伪造标记');
+        db._raw.prepare('INSERT INTO Place (id, name, longitude, latitude) VALUES (43, ?, 121, 31)').run('一店');
+        const sameNames = { places: ['一店', '一店'], times: [], place_refs: [{ name: '一店', id: 42, index: 0 }, { name: '一店', id: 43, index: 1 }] };
+        assert.deepEqual((await call('PUT', `${event}/proposals/me`, joined, sameNames)).data.my_proposal, sameNames, '同名不同标记按槽位保留');
+        await call('PUT', `${event}/proposals/me`, joined, { ...proposal, place_refs: [] });
         assert.equal((await call('GET', event, organizer)).data.proposals.length, 1);
         assert.equal((await call('GET', event)).data.proposals, undefined);
+        const people = (await call('GET', event)).data.members;
+        assert.equal(people.length, 2);
+        assert.equal(people[0].id, organizerId);
+        assert.equal(people[0].is_organizer, true);
+        assert.equal(people[0].username, '发起人');
+        assert.deepEqual(people[1].proposal, proposal);
+        assert.equal(typeof people[1].has_avatar, 'boolean');
+        assert.equal(people[1].password, undefined);
+        assert.equal((await call('PATCH', `${event}/schedule`, joined, { accept_proposals: false })).status, 403);
+        assert.equal((await call('PATCH', `${event}/schedule`, organizer, { accept_proposals: 'false' })).status, 400);
+        const closedProposals = await call('PATCH', `${event}/schedule`, organizer, { accept_proposals: false });
+        assert.equal(closedProposals.data.accept_proposals, false);
+        init();
+        assert.equal((await call('GET', event)).data.accept_proposals, false, '再次初始化不会重置关闭的开关');
+        assert.equal((await call('PUT', `${event}/proposals/me`, joined, { places: ['新店'], times: [] })).status, 409);
+        assert.deepEqual((await call('GET', event)).data.members[1].proposal, proposal, '关闭后保留已有提案');
+        assert.equal((await call('PATCH', `${event}/schedule`, organizer, { accept_proposals: true })).data.accept_proposals, true);
 
         const scheduled = await call('PATCH', `${event}/schedule`, organizer, { place_name: '二店' });
         assert.equal(scheduled.data.place_name, '二店');
@@ -96,12 +126,15 @@ async function main() {
         assert.equal(confirmed.data.place_name, '二店');
         assert.equal(confirmed.data.start_time, time);
         assert.equal((await call('DELETE', `${event}/participants/me`, joined)).data.participant_count, 1);
+        assert.equal((await call('GET', event)).data.members.length, 1);
         assert.deepEqual((await call('GET', event, organizer)).data.proposals, []);
         assert.equal((await call('PUT', `${event}/participants/me`, joined)).status, 200);
         assert.equal((await call('PUT', `${event}/proposals/me`, joined, proposal)).status, 200);
         assert.equal((await call('DELETE', event, organizer)).status, 200);
         assert.equal(db._raw.prepare('SELECT COUNT(*) AS n FROM DinnerParticipant').get().n, 0);
         assert.equal(db._raw.prepare('SELECT COUNT(*) AS n FROM DinnerProposal').get().n, 0);
+        assert.equal((await call('POST', '', organizer, { title: '不收提案', accept_proposals: false })).data.accept_proposals, false);
+        assert.equal((await call('POST', '', organizer, { title: '非法开关', accept_proposals: 'false' })).status, 400);
         console.log('聚餐迁移、列表筛选、加入、提案与发起人确认通过');
     } finally {
         await new Promise(resolve => server.close(resolve));
