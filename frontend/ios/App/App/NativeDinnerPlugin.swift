@@ -233,11 +233,26 @@ private func dinnerDateText(_ date: Date) -> String {
 private struct NativeDinnerProposal {
     let places: [String]
     let times: [Date]
+    /// 地图选中的站内地点：places 里的位置 → 关联（名称须与那一项一致）
+    let placeRefs: [Int: NativeDinnerPlaceRef]
 
     init(_ value: JSObject) {
         places = value["places"] as? [String] ?? []
         times = (value["times"] as? [NSNumber] ?? []).compactMap { nativeDinnerDate($0) }
+        var refs: [Int: NativeDinnerPlaceRef] = [:]
+        for ref in value["placeRefs"] as? [JSObject] ?? [] {
+            guard let index = (ref["index"] as? NSNumber)?.intValue, let id = (ref["id"] as? NSNumber)?.intValue, id > 0,
+                  index >= 0, index < places.count, places[index] == ref["name"] as? String else { continue }
+            refs[index] = NativeDinnerPlaceRef(id: id, name: places[index])
+        }
+        placeRefs = refs
     }
+}
+
+/// 提案地点与站内地点的关联：只在输入框文字仍等于 name 时有效
+private struct NativeDinnerPlaceRef: Equatable {
+    let id: Int
+    let name: String
 }
 
 private struct NativeDinnerMember: Identifiable {
@@ -579,19 +594,30 @@ private struct NativeDinnerPlaceField: View {
     let session: NativeDinnerSession
     let title: String
     @Binding var place: String
+    /// 提案地点：地图选中的站内地点；手改文字后不再关联（程序填入的同名文字保留关联）
+    var placeRef: Binding<NativeDinnerPlaceRef?>? = nil
     @State private var picking = false
     @State private var error = ""
 
     var body: some View {
         HStack {
             TextField(title, text: $place)
+                .onChange(of: place) { _, value in
+                    if let ref = placeRef?.wrappedValue, value.trimmingCharacters(in: .whitespacesAndNewlines) != ref.name {
+                        placeRef?.wrappedValue = nil
+                    }
+                }
             Button {
                 picking = true
                 Task { @MainActor in
                     defer { picking = false }
                     do {
                         let payload = try await session.request("pickPlace")
-                        if let name = payload["place"] as? String { place = name }
+                        if let name = payload["place"] as? String {
+                            let id = (payload["placeId"] as? NSNumber)?.intValue ?? 0
+                            placeRef?.wrappedValue = id > 0 ? NativeDinnerPlaceRef(id: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines)) : nil
+                            place = name
+                        }
                     } catch {
                         if !(error is CancellationError) { self.error = session.message(error, fallback: "actionError") }
                     }
@@ -684,6 +710,7 @@ private struct NativeDinnerDetail: View {
     @State private var schedulePlace = ""
     @State private var scheduleTime: Date?
     @State private var places = Array(repeating: "", count: 3)
+    @State private var placeRefs: [NativeDinnerPlaceRef?] = Array(repeating: nil, count: 3)
     @State private var proposalTime: Date?
     @State private var selectedMember: NativeDinnerMember?
     @State private var adoptionPending = false
@@ -851,12 +878,20 @@ private struct NativeDinnerDetail: View {
         Section(session.text("proposal")) {
             Text(session.text("proposalHint")).font(.footnote).foregroundStyle(.secondary)
             ForEach(places.indices, id: \.self) { index in
-                NativeDinnerPlaceField(session: session, title: session.text("proposalPlace\(index + 1)"), place: $places[index])
+                NativeDinnerPlaceField(session: session, title: session.text("proposalPlace\(index + 1)"), place: $places[index],
+                                       placeRef: $placeRefs[index])
             }
             NativeDinnerDateField(session: session, title: session.text("proposalTime1"), date: $proposalTime)
             Button(session.text(busy ? "saving" : "saveProposal")) {
-                let filledPlaces = places.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                Task { await change("proposal", values: ["places": filledPlaces, "times": proposalTime.map { [nativeDinnerISO($0)] } ?? []], success: "proposalSaved") }
+                let slots = places.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                let filledPlaces = slots.filter { !$0.isEmpty }
+                // 三格原文与地图选中的地点：网页换算成接口的 place_refs（index 为在非空地点里的位置）
+                let refs: [[String: Any]] = slots.indices.compactMap { index in
+                    guard let ref = placeRefs[index], !slots[index].isEmpty, ref.name == slots[index] else { return nil }
+                    return ["index": index, "id": ref.id, "name": slots[index]]
+                }
+                Task { await change("proposal", values: ["places": filledPlaces, "slots": slots, "placeRefs": refs,
+                                                         "times": proposalTime.map { [nativeDinnerISO($0)] } ?? []], success: "proposalSaved") }
             }.modifier(NativeDinnerPrimaryButton()).disabled(busy)
         }.listRowBackground(FM.bgSurface)
     }
@@ -871,7 +906,9 @@ private struct NativeDinnerDetail: View {
         scheduleTime = dinner.start
         let suggestedPlaces = dinner.myProposal?.places ?? []
         let suggestedTimes = dinner.myProposal?.times ?? []
+        let suggestedRefs = dinner.myProposal?.placeRefs ?? [:]
         places = (0..<3).map { $0 < suggestedPlaces.count ? suggestedPlaces[$0] : "" }
+        placeRefs = (0..<3).map { suggestedRefs[$0] }
         proposalTime = suggestedTimes.first
     }
 

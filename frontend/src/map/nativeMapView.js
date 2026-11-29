@@ -17,7 +17,8 @@ import { worldPixel, unprojectWorldPixel, getMapSafeInsets } from './viewport.js
 import { subscribeOverlays } from '../components/overlay/overlayStack.js';
 import { onAppStateChange } from '../platform/lifecycle.js';
 import {
-    nativeProbeRequests, decideFrames, toNativeCoordinate, fromNativeCoordinate, sameFrames, readCachedFrames, saveCachedFrames
+    nativeProbeRequests, decideFrames, toNativeCoordinate, fromNativeCoordinate, sameFrames, readCachedFrames, saveCachedFrames,
+    noteFrameDecisions
 } from './nativeMapFrames.js';
 
 export const NATIVE_MAP_ZOOMS = Object.freeze([3, 20]);
@@ -377,11 +378,13 @@ class NativeMapTouch {
 export class NativeMapView {
     /**
      * @param {HTMLElement} container  网页里的地图画布（iOS 上铺满屏幕，与原生底图同一坐标）
-     * @param {{ center: [number, number], zoom: number, dark?: boolean, muted?: boolean, session?: NativeMapSession }} options
+     * @param {{ center: [number, number], zoom: number, dark?: boolean, muted?: boolean, session?: NativeMapSession, hosted?: boolean }} options
      * ready：握手结果；失败时调用方销毁本对象、回到高德网页地图。
+     * hosted：地图在原生选点页里（不在 WebView 下面）：不设 data-native-map、不采样触摸、不发 insets，container 可以为 null。
      */
-    constructor(container, { center, zoom, dark = false, muted = false, session = null }) {
+    constructor(container, { center, zoom, dark = false, muted = false, session = null, hosted = false }) {
         this.isNativeMap = true;
+        this.hosted = !!hosted;
         this.container = container;
         this.handlers = new Map();
         this.overlays = new Set();
@@ -413,10 +416,12 @@ export class NativeMapView {
         if (this.destroyed) throw new Error('destroyed');
         this.attached = true;
         if (camera) this._applyCamera(camera);
-        // 页面底色去掉，原生底图从透明的 WebView 下面透出来（overlay.css）
-        document.documentElement.setAttribute('data-native-map', '');
-        this.touch = new NativeMapTouch(this);
-        this.touch.setActive(this.visible);
+        if (!this.hosted) {
+            // 页面底色去掉，原生底图从透明的 WebView 下面透出来（overlay.css）
+            document.documentElement.setAttribute('data-native-map', '');
+            this.touch = new NativeMapTouch(this);
+            this.touch.setActive(this.visible);
+        }
         this._scheduleOverlaySync();
         this._emit('complete', {});
         this.calibrate();
@@ -446,6 +451,7 @@ export class NativeMapView {
             .then((result) => {
                 if (this.destroyed || !result) return this.frames;
                 const decided = decideFrames(result.results);
+                noteFrameDecisions(decided);
                 const next = { ...this.frames, ...decided };
                 saveCachedFrames(next);
                 if (!sameFrames(next, this.frames)) this._setFrames(next);
@@ -780,7 +786,8 @@ export class NativeMapView {
         this.handlers.clear();
         for (const overlay of this.overlays) overlay.map = null;
         this.overlays.clear();
-        document.documentElement.removeAttribute('data-native-map');
+        // 选点页的地图收起时不能动主地图的透明页面
+        if (!this.hosted) document.documentElement.removeAttribute('data-native-map');
         this.session.stop();
     }
 }

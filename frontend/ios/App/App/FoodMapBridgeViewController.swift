@@ -55,6 +55,7 @@ class FoodMapBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(NativeAdminPlugin())
         bridge?.registerPluginInstance(NativeJourneyPlugin())
         bridge?.registerPluginInstance(NativeDinnerPlugin())
+        bridge?.registerPluginInstance(NativeMapPickerPlugin())
         chromePlugin = plugin
 
         let map = NativeMapPlugin()

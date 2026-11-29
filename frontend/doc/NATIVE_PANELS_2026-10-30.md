@@ -134,3 +134,10 @@
 - **提交中锁定**：面板 `locked` 时关闭钮禁用、下滑不跟手、`dismissSheet` 不执行，`PassThroughHostView` 吃掉面板外的触摸（点地图会换店或关掉店卡，连带取消进行中的打卡）。
 - 网页：`places/ratingChromeSheet.js`、`places/checkInChromeSheet.js`、`places/ratingActions.js`（网页评价面板也用）、`places/hooks/usePlaceCheckIn.js`（打卡状态从 `PlaceCheckInPanel` 移出，两种面板共用）、`mediaPicker.imageThumbnailDataUrl`。网页面板只在网页工具栏时打开。
 - 网页与 Swift 同时升级；`test:native-chrome` 对照 v19、面板白名单、新样式的清洗、输入事件与 Swift 源码里的样式分支，`test:rating` 的 test-native-place-sheets 覆盖两个快照与行 id。未验证：Swift 未编译，外观、键盘避让与提交中锁定需真机检查（[原生案例](../native/doc/README.md)）。
+
+## 原生地图选点页（2026-11-29，选点页协议 v1，底图协议仍是 v1）
+
+- **新插件 `NativeMapPicker`（`NativeMapPickerPlugin.swift` v1）**：所有地图选点（地点位置、列表中心、日记、展会 / 场馆、聚餐、海报）在 iOS 上由全屏 SwiftUI 页完成，从最上层的页面弹出（可盖在原生聚餐页上），右上 ×、多选时左上「完成（N）」。网页每次下发完整页面状态（搜索条目、卡片、图钉条、已选、定位中、提示），原生回传 `search` / `clearSearch` / `selectResult` / `cardAction` / `dismissCard` / `useCenter` / `tipAction` / `locate` / `removePicked`，关闭与完成直接收起（`open` 返回）。
+- **底图 hosted 会话**：页面里的地图是第二个 `NativeMapController`，以 `map-picker-…` 的 sessionId 登记在 `NativeMapHostedRegistry`；`NativeMapPlugin.attach` 带 `host: 'picker'` 时绑到它，其余方法按 sessionId 分流，`setTouch` / `setInsets` 对 hosted 会话直接返回，`dispose` 只解绑。主地图会话不变，所以底图协议版本不变；旧安装包没有选点页插件时网页继续用高德网页选点器。
+- 网页：`platform/nativeMapPicker.js`、`map/nativeMapPicker.js`（控制器）、`map/NativeMapPickerHost.jsx`、`map/placeDetailLoader.js`。原生聚餐页的提案地点从地图选中站内地点时带上地点 id（`NativeDinnerPlugin.swift`、`dinners/nativeDinnerRefs.js`）。
+- `test:map` 的 `test-native-map-picker.mjs` 对照 Swift 的事件、条目类型、文案键、上限、工程登记与插件注册。未验证：Swift 未编译，画面与真实坐标需真机检查（[原生案例](../native/doc/README.md)）。

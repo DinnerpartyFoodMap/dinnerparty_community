@@ -10,6 +10,9 @@ import { OverseasTileLayer } from "./overseasTileLayer";
 import { NativeMapView, NativeMarkerOverlay, isNativeMap, nativeMapAppearance } from "./nativeMapView";
 import { NativeMarkerLayer } from "./nativeMarkerLayer";
 import { canUseNativeMap } from "../platform/nativeMap";
+import { canUseNativeMapPicker } from "../platform/nativeMapPicker";
+import NativeMapPickerHost from "./NativeMapPickerHost";
+import { pickerAllowsExternal, pickerModeFor } from "./nativeMapPicker";
 import { MarkerTileStore, markerTileSource, nextBandZoom, PREFETCH } from "./markerTiles";
 import { placeKey, isMappableCoordinate } from "./cluster/engine";
 import { filterInSlices } from "./cluster/cooperative.js";
@@ -17,6 +20,7 @@ import { createMapActionGate, focusExhibitionVenue } from "./mapActions.js";
 import { computeLogicalZoom } from "./cluster/snapshot";
 import { clusterZoomOutcome, nextClusterZoom } from "./clusterZoom";
 import { readMapViewport, getMapZoomRange, getMapSafeInsets, centerForScreenTarget } from "./viewport";
+import { createPlaceDetailLoader } from "./placeDetailLoader";
 import MapUI from "./MapUI";
 import { createLocationReporter } from "./locationReport";
 import MotionSurface from "../components/overlay/MotionSurface";
@@ -51,9 +55,6 @@ const DEFAULT_ZOOM = MapUtils.DEFAULT_ZOOM;
 const { normalizeLngLat, readSavedMapView, shouldPersistMapView, MAP_VIEW_STORAGE_KEY, MAP_VIEW_SAVE_DEBOUNCE_MS, LOCATE_ME_MIN_ZOOM, canUseLocationInCurrentContext, getLocationErrorMessage } = MapUtils;
 // 启动自动定位每个进程只做一次（地图页重新挂载时不再重复）
 let autoLocateAttempted = false;
-// 打开卡片时补全的地点详情（GET /places/:id）在这段时间内直接复用
-const PLACE_DETAIL_TTL_MS = 60 * 1000;
-const PLACE_DETAIL_CACHE_SIZE = 100;
 // 点聚合后的放大：发出后这么久相机还没动算“放大不了”；停下后再等这么久才判断（原生被手势打断时先报结束再报手势）；
 // 动起来后这么久还没停下就不再跟进
 const CLUSTER_ZOOM_IDLE_MS = 600;
@@ -106,6 +107,7 @@ export default function MapView({
     routeSearch = '',
     pickerMode = false,
     pickerContext = 'dinner',
+    pickerPlacesOnly = false,
     pickedPlaces = [],
     onPickPlace,
     onRemovePickedPlace,
@@ -150,7 +152,8 @@ export default function MapView({
     const nearbyFailureRef = useRef(0);
     const nearbyPublishRef = useRef(null);
     // 快照里的地点只有标记字段，打开卡片时再补全（ensurePlaceDetail）；换账号时清空
-    const placeDetailsRef = useRef({ cache: new Map(), pending: new Map() });
+    const placeDetailsRef = useRef(null);
+    if (!placeDetailsRef.current) placeDetailsRef.current = createPlaceDetailLoader();
     const userLocationMarkerRef = useRef(null);
     const locateAbortRef = useRef(null);
     const addModeRef = useRef(false);
@@ -1059,8 +1062,7 @@ export default function MapView({
     useEffect(() => {
         if (markerTokenRef.current !== token) {
             markerTokenRef.current = token;
-            placeDetailsRef.current.cache.clear();
-            placeDetailsRef.current.pending.clear();
+            placeDetailsRef.current.clear();
             if (markerStoreRef.current.resetPersonal()) publishNearbyFromCache();
             refreshUserFilterRef.current?.();
         }
@@ -1068,30 +1070,7 @@ export default function MapView({
     }, [token, backendUrl]);
 
     // 地点详情（GET /places/:id）：同一地点同时只请求一次，一分钟内复用。resolve 地点；已删除或看不到时为 null
-    const loadPlaceDetail = (id, { fresh = false } = {}) => {
-        const details = placeDetailsRef.current;
-        const key = String(id);
-        const cached = details.cache.get(key);
-        if (!fresh && cached && Date.now() - cached.at < PLACE_DETAIL_TTL_MS) return Promise.resolve(cached.place);
-        if (!fresh && details.pending.has(key)) return details.pending.get(key);
-        const request = Api.fetchPlace(backendUrl, id, { token, cache: fresh ? 'no-cache' : undefined })
-            .then(async (res) => {
-                if (res.status === 404) {
-                    details.cache.delete(key);
-                    return null;
-                }
-                if (res.status === 429) throw Object.assign(new Error('Place detail rate limited'), { code: 'rate_limited' });
-                if (!res.ok) throw new Error(`Failed to fetch place: ${res.status}`);
-                const place = await res.json();
-                details.cache.delete(key);
-                details.cache.set(key, { place, at: Date.now() });
-                if (details.cache.size > PLACE_DETAIL_CACHE_SIZE) details.cache.delete(details.cache.keys().next().value);
-                return place;
-            })
-            .finally(() => { if (details.pending.get(key) === request) details.pending.delete(key); });
-        details.pending.set(key, request);
-        return request;
-    };
+    const loadPlaceDetail = (id, options) => placeDetailsRef.current.load(backendUrl, token, id, options);
 
     /**
      * 快照里的地点（marker_only）只有标记字段：卡片、编辑、选点要描述、图片、创建者等时先补全。
@@ -2388,7 +2367,7 @@ export default function MapView({
             setManageMessage(t('common:status.deleted'));
             setManageOpen(false);
             markerStoreRef.current.remove(selectedPlace);
-            placeDetailsRef.current.cache.delete(String(selectedPlace.id));
+            placeDetailsRef.current.forget(selectedPlace.id);
             publishNearbyFromCache();
             closePopup();
             await refreshNearby();
@@ -2645,6 +2624,7 @@ export default function MapView({
                 onCloseExhibition={onCloseExhibition}
                 pickerMode={pickerMode}
                 pickerContext={pickerContext}
+                pickerPlacesOnly={pickerPlacesOnly}
                 pickedPlaces={pickedPlaces}
                 onPickPlace={onPickPlace}
                 onRemovePickedPlace={onRemovePickedPlace}
@@ -2702,11 +2682,38 @@ export default function MapView({
 }
 
 /**
- * 日记、地点编辑与展会设置共用的全屏地图选点：与地图首页相同的标记、聚合与搜索。可以选中站内标记或搜索结果，
- * 也可以移动地图，用中心图钉选择任意位置。
+ * 所有地图选点共用的全屏选点器（日记、地点位置、列表中心、展会 / 场馆、聚餐、海报）。
+ * iOS App 里用原生选点页（SwiftUI + MapKit，NativeMapPickerHost）；插件缺失、握手失败或住民改用高德时用下面的网页选点器：
+ * 与地图首页相同的标记、聚合与搜索，可以选中站内标记或搜索结果，也可以移动地图用中心图钉选位置（有 onPickPoint 时）。
+ * 聚餐（context dinner）只能选站内已有地点；海报（poster）多选，pickedPlaces / onRemovePickedPlace 由海报页给。
+ * onNativeFallback：原生选点页换成网页选点器时调用（盖在原生页上的宿主要先把自己藏起来，比如原生聚餐页）。
  */
-export function FullScreenMapPicker({ open, title, context = 'journey', center, backendUrl, token, isAuthenticated, onRequireAuth, onPickPlace, onPickPoint, onClose }) {
+export function FullScreenMapPicker({ open, title, context = 'journey', center, backendUrl, token, isAuthenticated, onRequireAuth, onPickPlace, onPickPoint, onClose, pickedPlaces, onRemovePickedPlace, onNativeFallback }) {
     const label = title || t('common:action.pickOnMap');
+    const [webFallback, setWebFallback] = useState(false);
+    useEffect(() => { if (!open) setWebFallback(false); }, [open]);
+    const allowExternal = pickerAllowsExternal(context);
+    if (!webFallback && canUseNativeMapPicker()) {
+        const nativeTitle = title || (context === 'dinner' ? t('map:nativePicker.dinnerTitle')
+            : context === 'poster' ? t('map:nativePicker.posterTitle') : label);
+        return (
+            <NativeMapPickerHost
+                open={open}
+                title={nativeTitle}
+                mode={pickerModeFor({ context, onPickPoint })}
+                allowExternal={allowExternal}
+                center={center}
+                backendUrl={backendUrl}
+                token={token}
+                pickedPlaces={pickedPlaces}
+                onPickPlace={onPickPlace}
+                onPickPoint={onPickPoint}
+                onRemovePickedPlace={onRemovePickedPlace}
+                onClose={onClose}
+                onFallback={() => { setWebFallback(true); onNativeFallback?.(); }}
+            />
+        );
+    }
     return (
         <MotionSurface
             show={open}
@@ -2725,9 +2732,12 @@ export function FullScreenMapPicker({ open, title, context = 'journey', center, 
                 onOpenDinners={() => { }}
                 pickerMode
                 pickerContext={context}
-                pickerTitle={label}
+                pickerPlacesOnly={!allowExternal}
+                pickerTitle={title}
                 initialCenter={center}
+                pickedPlaces={pickedPlaces}
                 onPickPlace={onPickPlace}
+                onRemovePickedPlace={onRemovePickedPlace}
                 onPickPoint={onPickPoint}
                 onPickerClose={onClose}
             />

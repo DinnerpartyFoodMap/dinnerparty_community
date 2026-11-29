@@ -1,6 +1,6 @@
 # 地图海报
 
-PosterExportPage.jsx 管理选择地点、文案和导出；rendering/posterCanvas.js 绘制图片。地图选择复用 MapView，保存/分享调用 platform。日记首图的 journey/cover 保留独立，因为数据和隐私约束不同。
+PosterExportPage.jsx 管理选择地点、文案和导出；rendering/posterCanvas.js 绘制图片。地图选择用共用的 `FullScreenMapPicker`（多选：`pickedPlaces` / `onRemovePickedPlace`；iOS App 里是原生选点页，2026-11-29 之前海报页自己内嵌一份 MapView），保存/分享调用 platform。日记首图的 journey/cover 保留独立，因为数据和隐私约束不同。
 
 ```mermaid
 flowchart TD

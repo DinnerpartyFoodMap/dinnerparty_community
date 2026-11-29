@@ -34,6 +34,14 @@ final class NativeMapController: NSObject {
     var onMarkerTap: ((String) -> Void)?
     var onClusterTap: ((String) -> Void)?
 
+    /// 解绑网页会话：之后的相机、点按事件不再回传（选点页收起、会话失效时）
+    func clearCallbacks() {
+        onCamera = nil
+        onTap = nil
+        onMarkerTap = nil
+        onClusterTap = nil
+    }
+
     private(set) var style = NativeMapMarkerStyle()
     private var nodes: [String: NativeMapNodeAnnotation] = [:]
     private var ghostsByTransition: [Int: [NativeMapNodeAnnotation]] = [:]

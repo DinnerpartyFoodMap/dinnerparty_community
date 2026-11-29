@@ -323,6 +323,7 @@ export default function MapUI(props) {
         onCloseExhibition,
         pickerMode,
         pickerContext,
+        pickerPlacesOnly,
         pickedPlaces,
         onPickPlace,
         onRemovePickedPlace,
@@ -715,6 +716,8 @@ export default function MapUI(props) {
     const isPosterPicker = pickerMode && pickerContext === 'poster';
     // 日记选点：除了标记与搜索结果，还可以用地图中心的图钉选择任意位置
     const canPickPoint = pickerMode && typeof onPickPoint === 'function';
+    // 聚餐选点只能选站内已有地点：不搜高德，高德结果不能选
+    const externalSearchAllowed = !(pickerMode && pickerPlacesOnly);
     const pickCenterPoint = () => {
         const center = mapRef?.current?.getCenter?.();
         if (!center) return;
@@ -1563,7 +1566,7 @@ export default function MapUI(props) {
     const visibleResults = showSearchResults && !addMode && Array.isArray(baseResults)
         ? baseResults.filter(place => !recommendedIds.has(String(place.id))) : [];
     const siteResults = visibleResults.filter(place => place.isMarked !== false);
-    const amapResults = showSearchResults ? unmarkedExternalPlaces(externalSearch.results, [...(places || []), ...siteResults], currentMapCenter(mapRef)) : [];
+    const amapResults = showSearchResults && externalSearchAllowed ? unmarkedExternalPlaces(externalSearch.results, [...(places || []), ...siteResults], currentMapCenter(mapRef)) : [];
     const previewLoading = !Array.isArray(baseResults) && spLoading && !searchFailed;
     const noAiResults = !aiThinking && aiRecommendations.length === 0;
     const siteSearchFailed = searchFailed || (!hasSubmittedSearch && spError);
@@ -2237,7 +2240,7 @@ export default function MapUI(props) {
 
             {pickerMode ? (
                 <div style={{ marginTop: 10, textAlign: 'right' }}>
-                    {!hideNonSearchButtons && (
+                    {!hideNonSearchButtons && (externalSearchAllowed || selectedPlace.isMarked !== false) && (
                         <Button
                             onClick={handlePickPlace}
                             aria-label={isPosterPicker && selectedPlaceAlreadyPicked ? t('map:ui.card.unpick') : t('map:ui.card.pick')}
@@ -2469,7 +2472,7 @@ export default function MapUI(props) {
                                     {compactSearch ? t('map:ui.search.aiHintMobile') : t('map:ui.search.aiHint')}
                                 </div>
                             )}
-                            <div style={{ padding: '10px 12px 12px', borderTop: '1px solid var(--color-border)' }}>
+                            {externalSearchAllowed && <div style={{ padding: '10px 12px 12px', borderTop: '1px solid var(--color-border)' }}>
                                 {externalSearch.error && <p role="alert" style={{ margin: '0 0 8px', fontSize: 13, color: 'var(--color-text-secondary)' }}>{externalSearch.error}</p>}
                                 {externalSearch.loaded && !amapResults.length && <p role="status" style={{ margin: '0 0 8px', fontSize: 13, color: 'var(--color-text-muted)' }}>{t('map:ui.search.externalEmpty')}</p>}
                                 <Button type="button" onClick={searchUnlistedPlaces}
@@ -2478,7 +2481,7 @@ export default function MapUI(props) {
                                     style={{ width: '100%', textAlign: 'center', padding: '10px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
                                     {externalSearchLabel}
                                 </Button>
-                            </div>
+                            </div>}
                         </>
                     );
                 })()}

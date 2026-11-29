@@ -2,9 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Button from "../components/primitives/Button";
 import TextArea from "../components/forms/TextArea";
 import TextInput from "../components/forms/TextInput";
-import MapView from "../map/MapView";
-import MotionSurface from "../components/overlay/MotionSurface";
-import FullScreenMapContent from "../components/layout/FullScreenMapContent";
+import { FullScreenMapPicker } from "../map/MapView";
 import { useTips } from "../components/feedback/Tips";
 import useDarkMode from "../theme/useDarkMode";
 import { createMapPoster } from "./rendering/posterCanvas";
@@ -434,32 +432,19 @@ export default function PosterExportPage({ backendUrl, token, isAuth, onRequireA
                 </div>
             </div>
 
-            {/* 全屏选点器：作为浮层从底部进入；返回键与 Escape 先关闭其中的弹层，再关闭选点器 */}
-            <MotionSurface
-                show={pickerOpen}
-                portal
-                preset="sheet"
-                overlay={{ onClose: () => setPickerOpen(false), modal: true, kind: 'map-picker', label: t('common:action.pickOnMap') }}
-                aria-label={t('common:action.pickOnMap')}
-                style={{ position: 'absolute', inset: 0, background: 'var(--color-bg-base)', overflow: 'hidden' }}
-            >
-                    <FullScreenMapContent onBack={() => setPickerOpen(false)}>
-                    <MapView
-                        backendUrl={backendUrl}
-                        token={token}
-                        isAuthenticated={isAuth}
-                        onRequireAuth={onRequireAuth}
-                        onOpenDinnerCreate={() => { }}
-                        onOpenDinners={() => { }}
-                        pickerMode
-                        pickerContext="poster"
-                        pickedPlaces={selectedPlaces}
-                        onPickPlace={addSelectedPlace}
-                        onRemovePickedPlace={removeSelectedPlace}
-                        onPickerClose={() => setPickerOpen(false)}
-                    />
-                    </FullScreenMapContent>
-            </MotionSurface>
+            {/* 全屏选点器（多选）：与其他选点入口共用 FullScreenMapPicker，iOS 上是原生选点页 */}
+            <FullScreenMapPicker
+                open={pickerOpen}
+                context="poster"
+                backendUrl={backendUrl}
+                token={token}
+                isAuthenticated={isAuth}
+                onRequireAuth={onRequireAuth}
+                pickedPlaces={selectedPlaces}
+                onPickPlace={addSelectedPlace}
+                onRemovePickedPlace={removeSelectedPlace}
+                onClose={() => setPickerOpen(false)}
+            />
         </ScrollableView>
     );
 }

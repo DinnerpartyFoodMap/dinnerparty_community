@@ -29,6 +29,9 @@ import Capacitor
 ///
 /// - 标记、聚合点与名称都是 MapKit 标注视图，拖动缩放时与底图同帧移动；网页只在缩放结束、数据变化时下发。
 /// - 旧会话的调用被拒绝（STALE_SESSION）；WebView 重新加载时由根控制器收起底图并清空（handleWebViewReload）。
+/// - hosted 会话（attach 带 host: 'picker'）：原生选点页（NativeMapPickerPlugin）里的第二个地图。选点页把自己的
+///   controller 以 sessionId 登记在 NativeMapHostedRegistry，网页 attach 时绑上；其余方法照常按 sessionId 分流。
+///   hosted 会话不碰主地图的 controller、WebView 透明度与触摸路由（setTouch / setInsets 直接返回），dispose 只解绑。
 @objc(NativeMapPlugin)
 public class NativeMapPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "NativeMapPlugin"
@@ -68,6 +71,15 @@ public class NativeMapPlugin: CAPPlugin, CAPBridgedPlugin {
     var onAttachedChange: ((Bool) -> Void)?
 
     private var sessionId: String?
+    /// 已绑定的 hosted 会话（选点页的地图）
+    private var hostedSessions = Set<String>()
+
+    public override func load() {
+        // 选点页收起时注销它的地图：之后这个会话的调用都按过期处理
+        NativeMapHostedRegistry.shared.onUnregister = { [weak self] session in
+            self?.hostedSessions.remove(session)
+        }
+    }
 
     // MARK: - 协议方法
 
@@ -86,6 +98,10 @@ public class NativeMapPlugin: CAPPlugin, CAPBridgedPlugin {
         let zoom = call.getDouble("zoom") ?? 16
         let dark = call.getBool("dark") ?? false
         let muted = call.getBool("muted") ?? false
+        if call.getString("host") == "picker" {
+            attachHosted(call, session: session, center: center, zoom: zoom, dark: dark, muted: muted)
+            return
+        }
         DispatchQueue.main.async {
             guard let controller = self.controllerProvider?() else {
                 call.reject("Native map unavailable", "UNAVAILABLE")
@@ -205,6 +221,7 @@ public class NativeMapPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func setInsets(_ call: CAPPluginCall) {
+        if isHostedCall(call) { call.resolve(); return }
         let insets = UIEdgeInsets(top: Self.length(call.getDouble("top")), left: Self.length(call.getDouble("left")),
                                   bottom: Self.length(call.getDouble("bottom")), right: Self.length(call.getDouble("right")))
         withController(call) { controller in
@@ -214,6 +231,7 @@ public class NativeMapPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func setTouch(_ call: CAPPluginCall) {
+        if isHostedCall(call) { call.resolve(); return }
         let active = call.getBool("active") ?? false
         let rect = Self.rect(call.getArray("rect")) ?? .zero
         let holes = (call.getArray("holes") ?? []).prefix(Self.holeLimit).compactMap { Self.rect($0) }
@@ -226,6 +244,13 @@ public class NativeMapPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func dispose(_ call: CAPPluginCall) {
         let session = call.getString("sessionId")
         DispatchQueue.main.async {
+            if let session, self.hostedSessions.contains(session) {
+                // 选点页的地图由选点页收起；这里只解绑，事件不再发给网页
+                self.hostedSessions.remove(session)
+                NativeMapHostedRegistry.shared.controller(for: session)?.clearCallbacks()
+                call.resolve(["disposed": true])
+                return
+            }
             guard session != nil, session == self.sessionId else {
                 call.resolve(["disposed": false])
                 return
@@ -237,6 +262,8 @@ public class NativeMapPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// WebView 重新加载：旧网页的会话作废，底图收起、触摸全部还给网页
     func handleWebViewReload() {
+        for session in hostedSessions { NativeMapHostedRegistry.shared.controller(for: session)?.clearCallbacks() }
+        hostedSessions.removeAll()
         guard sessionId != nil else { return }
         teardown()
     }
@@ -250,31 +277,71 @@ public class NativeMapPlugin: CAPPlugin, CAPBridgedPlugin {
         onAttachedChange?(false)
     }
 
+    private func isActive(_ session: String) -> Bool {
+        session == sessionId || hostedSessions.contains(session)
+    }
+
+    private func isHostedCall(_ call: CAPPluginCall) -> Bool {
+        guard let session = call.getString("sessionId") else { return false }
+        return session.hasPrefix(NativeMapHostedRegistry.sessionPrefix) || hostedSessions.contains(session)
+    }
+
     private func bind(_ controller: NativeMapController, session: String) {
         controller.onCamera = { [weak self] payload in
-            guard let self, self.sessionId == session else { return }
+            guard let self, self.isActive(session) else { return }
             var data = payload
             data["sessionId"] = session
             self.notifyListeners("camera", data: data)
         }
         controller.onTap = { [weak self] coordinate in
-            guard let self, self.sessionId == session else { return }
+            guard let self, self.isActive(session) else { return }
             self.notifyListeners("tap", data: ["sessionId": session, "lng": coordinate.longitude, "lat": coordinate.latitude])
         }
         controller.onMarkerTap = { [weak self] id in
-            guard let self, self.sessionId == session else { return }
+            guard let self, self.isActive(session) else { return }
             self.notifyListeners("markerTap", data: ["sessionId": session, "id": id])
         }
         controller.onClusterTap = { [weak self] id in
-            guard let self, self.sessionId == session else { return }
+            guard let self, self.isActive(session) else { return }
             self.notifyListeners("clusterTap", data: ["sessionId": session, "id": id])
         }
+    }
+
+    /// 绑定选点页的地图：选点页在发 ready 前已登记 controller；万一还没登记，最多等 2.5 秒
+    private func attachHosted(_ call: CAPPluginCall, session: String, center: CLLocationCoordinate2D?, zoom: Double, dark: Bool, muted: Bool) {
+        let deadline = Date().addingTimeInterval(2.5)
+        func attempt() {
+            if let controller = NativeMapHostedRegistry.shared.controller(for: session) {
+                hostedSessions.insert(session)
+                bind(controller, session: session)
+                controller.setAppearance(dark: dark, muted: muted)
+                controller.attach(center: center ?? CLLocationCoordinate2D(latitude: 23.016485, longitude: 113.394405), zoom: zoom)
+                call.resolve(["ready": true, "camera": controller.cameraPayload(phase: "end")])
+            } else if Date() < deadline {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { attempt() }
+            } else {
+                call.reject("Picker map unavailable", "UNAVAILABLE")
+            }
+        }
+        DispatchQueue.main.async { attempt() }
     }
 
     private func withController(_ call: CAPPluginCall, _ body: @escaping (NativeMapController) -> Void) {
         let session = call.getString("sessionId")
         DispatchQueue.main.async {
-            guard let session, session == self.sessionId, let controller = self.controllerProvider?(), controller.isAttached else {
+            guard let session else {
+                call.reject("Stale session", "STALE_SESSION")
+                return
+            }
+            if self.hostedSessions.contains(session) {
+                guard let controller = NativeMapHostedRegistry.shared.controller(for: session), controller.isAttached else {
+                    call.reject("Stale session", "STALE_SESSION")
+                    return
+                }
+                body(controller)
+                return
+            }
+            guard session == self.sessionId, let controller = self.controllerProvider?(), controller.isAttached else {
                 call.reject("Stale session", "STALE_SESSION")
                 return
             }
@@ -457,5 +524,30 @@ public class NativeMapPlugin: CAPPlugin, CAPBridgedPlugin {
             dashed: (raw["dashed"] as? Bool) ?? false,
             zIndex: number(raw["zIndex"]).map { Int(min(5000, max(0, $0))) } ?? 100
         )
+    }
+}
+
+/// 原生选点页的地图登记处（hosted 会话）：选点页打开时登记、收起时注销；NativeMapPlugin 按 sessionId 找到它。
+/// 只在主线程使用。
+final class NativeMapHostedRegistry {
+    static let shared = NativeMapHostedRegistry()
+    /// 网页给 hosted 会话的 id 前缀（platform/nativeMapPicker.js 的 mapSessionId）
+    static let sessionPrefix = "map-picker-"
+
+    private var controllers: [String: NativeMapController] = [:]
+    var onUnregister: ((String) -> Void)?
+
+    func register(_ controller: NativeMapController, session: String) {
+        controllers[session] = controller
+    }
+
+    func unregister(session: String) {
+        guard let controller = controllers.removeValue(forKey: session) else { return }
+        controller.clearCallbacks()
+        onUnregister?(session)
+    }
+
+    func controller(for session: String) -> NativeMapController? {
+        controllers[session]
     }
 }

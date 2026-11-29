@@ -184,3 +184,28 @@ export function readCachedFrames(now = Date.now(), storage = globalThis.localSto
 export function saveCachedFrames(frames, now = Date.now(), storage = globalThis.localStorage) {
     try { storage.setItem(FRAMES_STORAGE_KEY, JSON.stringify({ frames, at: now })); } catch (e) { /* 存不了就每次重新校准 */ }
 }
+
+// ---- 本次运行里各地区最近一次有结论的校准（选点页的图钉门槛用） ----
+// 6 小时缓存只用作显示的初值：手机过境（深圳 → 香港）后苹果换了底图版本，缓存的结论就错了。
+// 图钉选点会写库，只认本次运行里、不久前由校准得出的结论（主地图与选点页的地图共用这份记录）。
+export const PICK_FRAME_MAX_AGE_MS = 10 * 60 * 1000;
+const frameDecisions = new Map();
+
+/** 记下一次校准的结论（decideFrames 的结果；没结论的地区不记） */
+export function noteFrameDecisions(decided, now = Date.now()) {
+    for (const region of FRAME_REGIONS) {
+        if (decided?.[region] === 'gcj' || decided?.[region] === 'wgs') frameDecisions.set(region, { frame: decided[region], at: now });
+    }
+}
+
+/** 某地区不久前的校准结论；境外（abroad）两边都是 WGS-84，总是可用。没有或过期时为 null */
+export function recentFrameDecision(region, now = Date.now(), maxAgeMs = PICK_FRAME_MAX_AGE_MS) {
+    if (region === 'abroad') return 'wgs';
+    const decision = frameDecisions.get(region);
+    return decision && now - decision.at < maxAgeMs ? decision.frame : null;
+}
+
+/** 仅供测试 */
+export function resetFrameDecisions() {
+    frameDecisions.clear();
+}

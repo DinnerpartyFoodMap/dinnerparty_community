@@ -8,6 +8,8 @@ import { getPlatform, isPluginAvailable } from '../platform/env.js';
 import { nativeThemeColors } from '../theme/theme.js';
 import { resolveAvatarUrl } from '../auth/avatarUrl.js';
 import { FullScreenMapPicker } from '../map/MapView';
+import { canUseNativeMapPicker } from '../platform/nativeMapPicker.js';
+import { pickedPlacePayload, proposalPlaceRefs } from './nativeDinnerRefs.js';
 
 export function supportsNativeDinners() {
     return getPlatform() === 'ios' && isPluginAvailable('NativeDinner');
@@ -60,7 +62,11 @@ function nativeDinner(item, backendUrl, currentUserId, isAdmin) {
     const start = Date.parse(item.start_time);
     const toProposal = proposal => ({
         places: proposal.places,
-        times: proposal.times.map(value => Date.parse(value)).filter(Number.isFinite)
+        times: proposal.times.map(value => Date.parse(value)).filter(Number.isFinite),
+        // 地图选中的站内地点：index 是在 places 里的位置
+        placeRefs: (proposal.place_refs || []).filter(ref => validId(ref?.id) && typeof ref?.name === 'string')
+            .map(ref => ({ id: ref.id, name: ref.name, index: Number.isInteger(ref.index) ? ref.index : proposal.places.indexOf(ref.name) }))
+            .filter(ref => ref.index >= 0)
     });
     return {
         id: item.id, title: item.title, description: item.description, place: item.place_name,
@@ -128,7 +134,13 @@ async function dinnerAction({ type, values = {} }, backendUrl, token, signal, pr
     switch (type) {
         case 'join': return { item: present(await setDinnerParticipation(backendUrl, token, dinnerId, true)) };
         case 'leave': return { item: present(await setDinnerParticipation(backendUrl, token, dinnerId, false)) };
-        case 'proposal': return { item: present(await saveDinnerProposal(backendUrl, token, dinnerId, { places: values.places, times: values.times })) };
+        case 'proposal': {
+            const slots = Array.isArray(values.slots) ? values.slots : null;
+            const proposal = { places: values.places, times: values.times };
+            // 新版原生页带三格原文（slots）与关联（placeRefs）；旧版只带 places，不动已有关联
+            if (slots) proposal.place_refs = proposalPlaceRefs(values.placeRefs, slots);
+            return { item: present(await saveDinnerProposal(backendUrl, token, dinnerId, proposal)) };
+        }
         case 'schedule': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, schedule(values))) };
         case 'acceptProposals': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, { accept_proposals: values.acceptProposals })) };
         case 'delete': await deleteDinner(backendUrl, token, dinnerId); return {};
@@ -150,12 +162,12 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, 
         const pending = pickerPending.current;
         pickerPending.current = null;
         try {
-            await picker.plugin.update({ id: picker.id, mapPicker: false });
+            if (picker.hidden) await picker.plugin.update({ id: picker.id, mapPicker: false });
         } catch {
             if (nativeSession.current?.id === picker.id) callbacks.current.onUnavailable?.();
         } finally {
             setPicker(current => current?.id === picker.id ? null : current);
-            pending?.({ place: place?.name || place?.address || null });
+            pending?.(pickedPlacePayload(place));
         }
     };
 
@@ -181,11 +193,13 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, 
                     try {
                         let payload;
                         if (event.type === 'pickPlace') {
-                            await plugin.update({ id, mapPicker: true });
+                            // 原生选点页盖在聚餐页上，聚餐页不用隐藏；网页选点器在 WebView 里，要先把聚餐页藏起来
+                            const hidden = !canUseNativeMapPicker();
+                            if (hidden) await plugin.update({ id, mapPicker: true });
                             if (signal.aborted) return;
                             payload = await new Promise(resolve => {
                                 pickerPending.current = resolve;
-                                setPicker({ id, plugin });
+                                setPicker({ id, plugin, hidden });
                             });
                         } else {
                             payload = await dinnerAction(event, backendUrl, token, signal, item => nativeDinner(item, backendUrl, currentUserId, isAdmin));
@@ -235,6 +249,15 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, create, 
         if (active) void active.plugin.update({ id: active.id, theme: latestTheme.current }).catch(() => {});
     }, [dark, themeColor]);
 
+    // 原生选点页不可用、换成网页选点器时，先把聚餐页藏起来（网页选点器在 WebView 里）
+    const hideForWebPicker = () => {
+        const current = picker;
+        if (!current || current.hidden) return;
+        setPicker(value => (value?.id === current.id ? { ...value, hidden: true } : value));
+        void current.plugin.update({ id: current.id, mapPicker: true }).catch(() => {});
+    };
+
     return <MapPicker open={!!picker} context="dinner" backendUrl={backendUrl} token={token}
-        isAuthenticated={!!token} onPickPlace={place => void finishPicker(place)} onClose={() => void finishPicker(null)} />;
+        isAuthenticated={!!token} onPickPlace={place => void finishPicker(place)} onClose={() => void finishPicker(null)}
+        onNativeFallback={hideForWebPicker} />;
 }

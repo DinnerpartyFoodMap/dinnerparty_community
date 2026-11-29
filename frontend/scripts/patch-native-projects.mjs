@@ -344,7 +344,9 @@ const IOS_NATIVE_SOURCES = [
     // 原生底图（MapKit）：透明 WebView 的触摸分配、地图控制器与桥接插件
     ['FoodMapWebView.swift', 'A7F1C0DE0000000000000035', 'A7F1C0DE0000000000000036'],
     ['NativeMapController.swift', 'A7F1C0DE0000000000000037', 'A7F1C0DE0000000000000038'],
-    ['NativeMapPlugin.swift', 'A7F1C0DE0000000000000039', 'A7F1C0DE000000000000003A']
+    ['NativeMapPlugin.swift', 'A7F1C0DE0000000000000039', 'A7F1C0DE000000000000003A'],
+    // 原生地图选点页（第二个 MapKit 地图，hosted 会话）
+    ['NativeMapPickerPlugin.swift', 'A7F1C0DE000000000000003D', 'A7F1C0DE000000000000003E']
 ];
 
 function patchIosNativeChrome() {

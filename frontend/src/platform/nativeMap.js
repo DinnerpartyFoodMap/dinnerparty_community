@@ -201,12 +201,16 @@ export function sanitizeHoles(holes) {
 
 export class NativeMapSession {
     /**
-     * @param {{ onEvent: (name: string, data: object) => void, plugin?: object }} options  plugin 仅供测试注入
+     * @param {{ onEvent: (name: string, data: object) => void, plugin?: object, host?: 'picker', sessionId?: string }} options
+     *   plugin 仅供测试注入。host 为 'picker' 时绑定原生选点页里的地图（hosted 会话，sessionId 由选点页给出）：
+     *   不碰 WebView 透明度、触摸路由与主地图。
      */
-    constructor({ onEvent, plugin = null }) {
+    constructor({ onEvent, plugin = null, host = null, sessionId = null }) {
         this.onEvent = onEvent;
         this.injectedPlugin = plugin;
         this.plugin = null;
+        this.host = host === 'picker' ? 'picker' : null;
+        this.presetSessionId = this.host ? sessionId : null;
         this.sessionId = null;
         this.listeners = [];
         this.stopped = false;
@@ -222,7 +226,8 @@ export class NativeMapSession {
             throw new Error(`native map unavailable (protocol ${caps?.protocolVersion})`);
         }
         if (this.stopped) throw new Error('stopped');
-        const sessionId = randomId();
+        if (this.host && !this.presetSessionId) throw new Error('hosted session needs a sessionId');
+        const sessionId = this.presetSessionId || randomId();
         this.sessionId = sessionId;
         for (const name of NATIVE_MAP_EVENTS) {
             const handle = await plugin.addListener(name, (data) => {
@@ -231,7 +236,8 @@ export class NativeMapSession {
             });
             this.listeners.push(handle);
         }
-        const result = await withTimeout(plugin.attach({ sessionId, lng, lat, zoom, dark: !!dark, muted: !!muted }), CALL_TIMEOUT_MS);
+        const args = { sessionId, lng, lat, zoom, dark: !!dark, muted: !!muted, ...(this.host ? { host: this.host } : {}) };
+        const result = await withTimeout(plugin.attach(args), CALL_TIMEOUT_MS);
         if (!result || !result.ready) throw new Error('attach');
         if (this.stopped) throw new Error('stopped');
         return result.camera || null;
