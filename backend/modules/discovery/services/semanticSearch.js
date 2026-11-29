@@ -11,6 +11,7 @@ const service = require('../../../infrastructure/numericAlgorithmClient');
 
 const EARTH_RADIUS_KM = 6371.0088;
 const REVIEW_CANDIDATES = 8;
+const REVIEW_QUERY_LIMIT = 300;
 // 向量兜底的绝对下限和相对于最佳候选的分差。
 const configuredCandidateSemanticScore = Number.parseFloat(process.env.AI_CANDIDATE_MIN_SEMANTIC_SCORE);
 const CANDIDATE_MIN_SEMANTIC_SCORE = Number.isFinite(configuredCandidateSemanticScore)
@@ -236,13 +237,14 @@ function structuredPool(database, center, bounds) {
     return pool;
 }
 
-async function vectorCandidates(query, pool, candidates, vectorPlan, { database, center, bounds, embed, onVectorLookup }) {
+async function vectorCandidates(query, pool, candidates, vectorPlan, { database, center, bounds, embed, onVectorLookup, vectorText }) {
     const seen = new Set(candidates.map(({ place }) => place.id));
     const ids = vectorPlan.eligible_ids.filter((id) => !seen.has(id));
     if (!ids.length || !isVectorSearchAvailable() || !ai.hasEmbeddingConfiguration()) return [];
     try {
         onVectorLookup?.();
-        const vector = vectorBuffer(await embed(buildEmbeddingQuery(query).text));
+        const expansion = vectorText ? { needs_expansion: true, retrieval_text: vectorText } : null;
+        const vector = vectorBuffer(await embed(buildEmbeddingQuery(query, expansion).text));
         const distances = database.prepare(`SELECT place_id, vec_distance_cosine(embedding, ?) AS vector_distance
             FROM place_vectors WHERE place_id IN (SELECT value FROM json_each(?))`).all(vector, JSON.stringify(ids));
         const rows = distances.map(({ place_id, vector_distance }) => ({ ...pool.get(place_id).place, vector_distance }));
@@ -282,11 +284,12 @@ async function searchSemanticPlaces(query, {
             return structuredPool(database, safeCenter, safeBounds);
         })()
     ]);
-    const { core, soft, must_not, keywords, exclude_tags, min_cost, max_cost } = plan;
+    const { core, soft, must_not, keywords, exclude_tags, min_cost, max_cost,
+        prefer = [], intent = null, vector_text } = plan;
     const filter = { tags: [], exclude_tags, min_cost, max_cost };
     const response = (status, recommendations = [], matches = []) => ({
         status, recommendation: recommendations[0] ?? null, recommendations, matches, filter,
-        ...(includeDiagnostics && { conditions: { core, soft, must_not, keywords } })
+        ...(includeDiagnostics && { conditions: { core, soft, must_not, keywords, prefer, intent, vector_text: vector_text ?? null } })
     });
 
     const pool = new Map(rows.map((row) => [row.place.id, row]));
@@ -303,7 +306,7 @@ async function searchSemanticPlaces(query, {
     }));
     if (rank.vector.wanted) {
         candidates.push(...await vectorCandidates(query, pool, candidates, rank.vector,
-            { database, center: safeCenter, bounds: safeBounds, embed, onVectorLookup }));
+            { database, center: safeCenter, bounds: safeBounds, embed, onVectorLookup, vectorText: vector_text }));
     }
     if (!candidates.length) {
         if (!rank.counts.pool) return response(safeCenter ? 'no_nearby_match' : 'index_empty');
@@ -313,8 +316,10 @@ async function searchSemanticPlaces(query, {
 
     const batches = [];
     for (let i = 0; i < candidates.length; i += REVIEW_CANDIDATES) batches.push(candidates.slice(i, i + REVIEW_CANDIDATES));
+    const suffix = intent ? `（${intent}）` : '';
+    const reviewQuery = suffix ? query.slice(0, REVIEW_QUERY_LIMIT - suffix.length).replace(/[\uD800-\uDBFF]$/, '') + suffix : query;
     const checked = await Promise.allSettled(batches.map(async (batch) => {
-        const reviews = await review(query, batch);
+        const reviews = await review(reviewQuery, batch);
         if (!Array.isArray(reviews) || reviews.length !== batch.length) throw new Error('Invalid relevance review');
         return reviews;
     }));

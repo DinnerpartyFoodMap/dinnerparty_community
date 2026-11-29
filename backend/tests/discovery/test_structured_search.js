@@ -214,6 +214,61 @@ test('vector fallback uses only service-eligible IDs, does not duplicate ranked 
     assert.equal(embeds, 1);
 });
 
+test('compiled intent survives review truncation and vector fallback uses the supplied retrieval text', async (t) => {
+    assert.ok(isVectorSearchAvailable());
+    t.mock.method(ai, 'hasEmbeddingConfiguration', () => true);
+    const structured = add('结构化地点');
+    const fallback = add('向量补入');
+    database.prepare('INSERT INTO place_vectors (place_id, embedding) VALUES (?, ?)').run(BigInt(fallback), vectorBlob);
+    const query = '找家店' + '字'.repeat(174) + '😀' + '字'.repeat(121);
+    const intent = '宜选座位宽敞的馆子'.padEnd(120, '字');
+    const vectorText = '餐桌间距宽敞';
+    const prefer = [{ weight: 1, terms: [], texts: ['宽敞'] }];
+    const compiled = plan({ prefer, intent, vector_text: vectorText });
+    await useService(t, {
+        searchcompile: () => ({ profile_version: VERSION, plan: compiled }),
+        searchrank({ places, plan: sent }) {
+            assert.deepEqual(sent, compiled);
+            return rankReply(places, [rankRow(structured)], [structured, fallback]);
+        }
+    });
+    let embedded;
+    const reviewed = [];
+    const result = await searchSemanticPlaces(query, {
+        center, prepareRatings: async () => {}, includeDiagnostics: true,
+        embed: async (text) => { embedded = text; return vector; },
+        review: async (need, batch) => { reviewed.push(need); return accept(need, batch); }
+    });
+    assert.equal(query.length, 300);
+    assert.deepEqual(reviewed, [query.slice(0, 177) + `（${intent}）`]);
+    assert.ok(embedded.includes(query));
+    assert.ok(embedded.endsWith(vectorText));
+    assert.ok(!embedded.includes(intent));
+    assert.deepEqual(result.conditions, { core: [], soft: [], must_not: [], keywords: [], prefer, intent, vector_text: vectorText });
+    assert.deepEqual(result.matches.map(({ place, source }) => [place.id, source]), [[structured, 'structured'], [fallback, 'vector']]);
+    const { recommendationReason } = require('../../modules/discovery/services/recommendationReason');
+    assert.equal(result.recommendation.reason, recommendationReason(query, result.recommendation));
+});
+
+test('the numeric client validates optional compile preferences and text without requiring them', () => {
+    const group = { weight: 0.5, terms: ['聚餐'], texts: ['宽敞'] };
+    const validate = (extra) => {
+        const output = { profile_version: VERSION, plan: plan(extra) };
+        assert.equal(client.validate('searchcompile', output, { tags: [] }), output);
+    };
+    validate({});
+    validate({ prefer: [group], intent: '字'.repeat(120), vector_text: null });
+    validate({ prefer: [], intent: null, vector_text: '检索文字' });
+    for (const extra of [
+        { prefer: null }, { prefer: Array(9).fill(group) }, { prefer: Array(7).fill(group) },
+        { prefer: [{ ...group, weight: 0 }] }, { prefer: [{ ...group, weight: 1.1 }] },
+        { prefer: [{ ...group, terms: [null] }] }, { prefer: [{ ...group, texts: '宽敞' }] },
+        { intent: false }, { intent: '字'.repeat(121) }, { vector_text: '字'.repeat(121) }, { vector_text: [] }
+    ]) {
+        assert.throws(() => validate(extra), { code: 'invalid_response' });
+    }
+});
+
 test('remote card ordering is used, and an invalid response falls back to confidence then evidence', async (t) => {
     const ids = Array.from({ length: 4 }, (_, n) => add('卡片 ' + n, { description: '新鲜现做' }));
     let failOrder = false;
@@ -268,11 +323,15 @@ test('reviews run in batches of eight and partial failure keeps factual core mat
 test('HTTP omits diagnostics and returns 503 when compile or rank is unavailable', async (t) => {
     const id = add('接口地点');
     let failed;
+    const compiled = plan({ prefer: [{ weight: 1, terms: [], texts: ['宽敞'] }], intent: '能多人聚餐', vector_text: '有多人座位' });
     await useService(t, {
-        searchcompile: () => failed === 'compile' ? unavailable() : { profile_version: VERSION, plan: plan() },
+        searchcompile: () => failed === 'compile' ? unavailable() : { profile_version: VERSION, plan: compiled },
         searchrank: ({ places }) => failed === 'rank' ? unavailable() : rankReply(places, [rankRow(id)])
     });
-    t.mock.method(ai, 'reviewRecommendationRelevance', accept);
+    t.mock.method(ai, 'reviewRecommendationRelevance', (query, batch) => {
+        assert.equal(query, '找家店（能多人聚餐）');
+        return accept(query, batch);
+    });
     t.mock.method(require('../../modules/ratings/services/ratingSummaryAdapter'), 'ensureRatingSummaries', async () => {});
     const express = require('express');
     const app = express();
@@ -294,6 +353,7 @@ test('HTTP omits diagnostics and returns 503 when compile or rank is unavailable
         const body = await response.json();
         assert.equal(body.status, failed ? 'unavailable' : 'ok');
         assert.ok(!('conditions' in body));
+        assert.doesNotMatch(JSON.stringify(body), /"(?:prefer|intent|vector_text)"\s*:/);
         assert.deepEqual(body.filter, { tags: [], exclude_tags: [], min_cost: null, max_cost: null });
         if (!failed) {
             assert.ok(!('matched' in body.recommendation));

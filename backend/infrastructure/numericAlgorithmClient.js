@@ -56,6 +56,15 @@ const record = (value) => value !== null && typeof value === 'object' && !Array.
 const strings = (value) => Array.isArray(value) && value.every((entry) => typeof entry === 'string');
 const unit = (value) => Number.isFinite(value) && value >= 0 && value <= 1;
 const cost = (value) => value === null || Number.isFinite(value) && value >= 0;
+const optionalPlanText = (value) => value === undefined || value === null
+    || typeof value === 'string' && [...value].length <= 120;
+
+function validPreferences(groups) {
+    return groups === undefined || Array.isArray(groups) && groups.length <= 8
+        && groups.every((group) => record(group) && unit(group.weight) && group.weight > 0
+            && strings(group.terms) && strings(group.texts))
+        && groups.reduce((total, { terms, texts }) => total + terms.length + texts.length, 0) <= 12;
+}
 
 function validateSearch(operation, result, input) {
     if (!record(result)) invalid();
@@ -80,6 +89,7 @@ function validateSearch(operation, result, input) {
             || !plan.core.every((group) => strings(group) && group.length > 0)
             || !['soft', 'must_not', 'exclude_tags', 'keywords'].every((field) => strings(plan[field]))
             || !plan.exclude_tags.every((tag) => input.tags.includes(tag))
+            || !validPreferences(plan.prefer) || !optionalPlanText(plan.intent) || !optionalPlanText(plan.vector_text)
             || !cost(plan.min_cost) || !cost(plan.max_cost)
             || (plan.min_cost !== null && plan.max_cost !== null && plan.min_cost > plan.max_cost)) invalid();
     } else if (operation === 'searchrank') {
