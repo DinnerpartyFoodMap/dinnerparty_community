@@ -608,6 +608,8 @@ private struct NativeDinnerPlaceField: View {
                     }
                 }
             Button {
+                // 先收起键盘：输入框还在编辑时被程序改值，结束编辑会把旧文字写回去
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 picking = true
                 Task { @MainActor in
                     defer { picking = false }
@@ -703,6 +705,8 @@ private struct NativeDinnerDetail: View {
     @State private var actionError = ""
     @State private var saved = ""
     @State private var revision = 0
+    /// 已经按哪一次 revision 填过草稿：页面被盖住再回来时 .task 会重新读取，这时不能覆盖没保存的草稿
+    @State private var draftRevision: Int?
     @State private var busy = false
     @State private var confirmDelete = false
     @State private var confirmLeave = false
@@ -916,7 +920,11 @@ private struct NativeDinnerDetail: View {
         loadError = ""
         do {
             let payload = try await session.request("detail", values: ["dinnerId": id])
-            if !Task.isCancelled { try apply(payload) }
+            guard !Task.isCancelled else { return }
+            // 首次读取与点重试时填草稿；页面重新出现时的读取只更新详情，保留正在填的地点和时间
+            let loadRevision = revision
+            try apply(payload, resetDrafts: draftRevision != loadRevision)
+            draftRevision = loadRevision
         } catch {
             if !Task.isCancelled && !(error is CancellationError) { loadError = session.message(error, fallback: "loadError") }
         }

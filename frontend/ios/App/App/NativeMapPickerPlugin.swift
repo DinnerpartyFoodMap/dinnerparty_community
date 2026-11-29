@@ -91,7 +91,9 @@ public class NativeMapPickerPlugin: CAPPlugin, CAPBridgedPlugin {
                 .environment(\.chromeGlass, model.glass)
                 .nativeThemeColors(model.colors)
             let host = NativeMapPickerHostingController(rootView: AnyView(root))
-            host.modalPresentationStyle = .fullScreen
+            // 不用 .fullScreen：它会把下面的页面（聚餐页、WebView）移出窗口，回来时 SwiftUI 重跑 onAppear / .task
+            // （聚餐详情页会重新读取并覆盖刚选好的地点），WebView 移出窗口时网页的动画帧也会被节流
+            host.modalPresentationStyle = .overFullScreen
             host.isModalInPresentation = true
             host.overrideUserInterfaceStyle = model.dark ? .dark : .light
             host.view.backgroundColor = FM.UI.bgBase

@@ -438,5 +438,11 @@ const patch = readFileSync(new URL('../../../scripts/patch-native-projects.mjs',
 assert.ok(patch.includes('NativeMapPickerPlugin.swift'), 'Swift 文件登记在 patch-native-projects.mjs');
 const bridge = readFileSync(new URL('../../../ios/App/App/FoodMapBridgeViewController.swift', import.meta.url), 'utf8');
 assert.ok(bridge.includes('NativeMapPickerPlugin()'), '根控制器注册选点页插件');
+// 选点页不能用 .fullScreen：下面的页面被移出窗口，回来时聚餐详情页的 .task 重新读取并覆盖刚选好的地点
+assert.match(swift, /modalPresentationStyle = \.overFullScreen/);
+assert.doesNotMatch(swift, /modalPresentationStyle = \.fullScreen\b/);
+const dinnerSwift = readFileSync(new URL('../../../ios/App/App/NativeDinnerPlugin.swift', import.meta.url), 'utf8');
+assert.match(dinnerSwift, /try apply\(payload, resetDrafts: draftRevision != loadRevision\)/, '详情页重新出现时的读取不覆盖草稿');
+assert.match(dinnerSwift, /resignFirstResponder/, '选点前先收起键盘');
 
 console.log('Native map picker passed: bridge whitelist, session ready/close, hosted map session, controller modes (point gate, places only, multi), fallback, cluster members, dinner refs, Swift contract.');
