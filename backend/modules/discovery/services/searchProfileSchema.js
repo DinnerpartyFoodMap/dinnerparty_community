@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { searchMaterial } = require('./placeSearchMaterial');
 const { profileInput, searchProfileInputHash } = require('./searchProfiles');
 
 function initSearchProfileSchema(database) {
@@ -35,7 +36,7 @@ function initSearchProfileSchema(database) {
         const save = database.prepare('UPDATE PlaceSearchProfile SET input_hash = ?, profile_version = ? WHERE place_id = ?');
         const verified = [];
         for (const row of rows.iterate()) {
-            const input = profileInput(row);
+            const input = profileInput(row, undefined, searchMaterial(row, database));
             const oldHash = createHash('sha256')
                 .update(JSON.stringify([input.name, input.category, input.description, legacyVersion, legacyPromptVersion])).digest('hex');
             if (row.input_hash === oldHash) verified.push([row.id, searchProfileInputHash(input)]);

@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const { db, isVectorSearchAvailable } = require("../../../infrastructure/database");
-const { requireAuth, attachViewer } = require("../../accounts/middleware/auth");
+const { requireAuth, requireAuthWithCode, attachViewer } = require("../../accounts/middleware/auth");
 const { hasPermission } = require("../../admin/services/adminPermissions");
 const { queuePlaceVectorSync, deletePlaceVector } = require('../../preferences/services/placeVectorService');
 const { normalizeImageUrls } = require('../../media/services/imageUrls');
@@ -14,9 +14,10 @@ const {
     placeDescriptionChanged,
     normalizePlaceCoordinates,
     normalizePerPersonCost,
-    syncCategoryRegistry,
     createPlace
 } = require('../services/placeService');
+const { resolveTagInput, wakeTagConsumers } = require('../services/placeTags');
+const { searchMaterials } = require('../../discovery/services/placeSearchMaterial');
 const { createPlaceRequest } = require('../services/placeRequestService');
 const { drawRecommendation, personalizeCandidates, prepareNearbyRecommendation } = require('../../discovery/services/randomRecommendation');
 const { getUserPreference } = require('../../preferences/services/userPreferenceService');
@@ -229,6 +230,18 @@ router.get('/:id/edit-context',requireAuth,(req,res)=>{
     const mine=db._raw.prepare('SELECT score FROM PlaceRating WHERE place_id=? AND user_id=?').get(place.id,req.user.id)||null;
     res.json({place_id:place.id,mine});
 });
+router.get('/:id/tag-info', requireAuthWithCode, rateLimit('detail', { member: placeIdMember }), (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    const place = db._raw.prepare(`SELECT id, category, creator_id, moderation_status FROM Place p
+        WHERE p.id = ? AND ${notBlockedSql('p.creator_id')}`).get(req.params.id, req.user.id);
+    if (!place || !canViewPlace(place, req.user)) return res.status(404).json({ error: '地点不存在', code: 'PLACE_NOT_FOUND' });
+    const pending_tags = db._raw.prepare(`
+        SELECT c.name FROM PlaceTagSubmission s JOIN Category c ON c.id = s.category_id
+        WHERE s.place_id = ? AND s.user_id = ? AND c.status = 'pending' ORDER BY s.created_at, c.id
+    `).all(place.id, req.user.id).map(({ name }) => name);
+    res.json({ search_terms: searchMaterials(db._raw, [place]).get(place.id).terms, pending_tags });
+});
+
 // 获取单个地点（隐藏中的地点只给创建者和管理员）；按去重地点数限流
 router.get("/:id", attachViewer, rateLimit('detail', { member: placeIdMember }), (req, res) => {
     res.set('Cache-Control', 'private, no-store');
@@ -255,14 +268,26 @@ router.get("/:id", attachViewer, rateLimit('detail', { member: placeIdMember }),
     });
 });
 
+function withSavedTags(row, tags) {
+    if (!row || !tags) return row;
+    return {
+        ...row,
+        ...(tags.pending.length && { tag_pending: tags.pending }),
+        ...(tags.blocked.length && { tag_blocked: tags.blocked }),
+        ...(tags.terms.length && { tag_terms: tags.terms }),
+        ...(tags.overflow.length && { tag_overflow: tags.overflow })
+    };
+}
+
 // 添加地点（网页/App；校验、分类同步、创建者评价与新地点通知在 placeService 的同一事务内完成）
 router.post("/", requireAuth, async (req, res) => {
     const { name, description, latitude, longitude, category, exterior_images, menu_images, per_person_cost, address, rating } = req.body || {};
     try {
+        let tags;
         const row = await createPlace({
             name, description, latitude, longitude, category, exterior_images, menu_images, per_person_cost, address, rating,rating_input_kind:req.body?.rating_input_kind
-        }, req.user.id, { source: 'web' });
-        res.json(row);
+        }, req.user.id, { source: 'web', onTags: (result) => { tags = result; } });
+        res.json(withSavedTags(row, tags));
     } catch (error) {
         // own：已有的同名地点是本人添加的（多半是上一次提交其实已成功），前端按成功处理
         if (error && error.code === 'duplicate_place') {
@@ -325,7 +350,6 @@ router.put("/:id", requireAuth, (req, res) => {
             if (normalizedDescription.error) return res.status(400).json({ error: normalizedDescription.error });
             updates.description = normalizedDescription.value;
         }
-        let normalizedCategoryNames = null;
         if (category != null) {
             const normalizedCategory = normalizePlainTextField(category, {
                 fieldLabel: "分类",
@@ -334,7 +358,6 @@ router.put("/:id", requireAuth, (req, res) => {
             if (normalizedCategory.error) return res.status(400).json({ error: normalizedCategory.error });
             const normalizedCategoryList = normalizeCategoryList(normalizedCategory.value);
             if (normalizedCategoryList.error) return res.status(400).json({ error: normalizedCategoryList.error });
-            normalizedCategoryNames = normalizedCategoryList.names;
             updates.category = normalizedCategoryList.value;
         }
         const coordinates = normalizePlaceCoordinates({
@@ -402,18 +425,23 @@ router.put("/:id", requireAuth, (req, res) => {
         const sql = `UPDATE Place SET ${fields.join(', ')}, updated_time = CURRENT_TIMESTAMP, updated_by = ? WHERE id = ?`;
         values.push(req.user.id);
         values.push(id);
+        let tags;
         try {
             await require('../../ratings/services/ratingSummaryAdapter').ensureRatingSummaries();
             db._raw.transaction(()=>{
                 const current=checkCurrentEditor();
                 if(Object.keys(updates).some(key=>JSON.stringify(current[key]??null)!==JSON.stringify(place[key]??null)))throw Object.assign(new Error('地点已被修改，请重新打开'),{status:409});
+                if (updates.category !== undefined) {
+                    tags = resolveTagInput(db._raw, Number(id), updates.category, req.user.id);
+                    updates.category = tags.value;
+                    values[Object.keys(updates).indexOf('category')] = tags.value;
+                }
                 const intent=require('../services/placeEditRating').prepareEditRating(req.user.id,Number(id),{rating:req.body.rating,noExperience:req.body.no_experience});
                 if(Object.entries(updates).some(([key,value])=>current[key]!==value))require('../services/placeEditRating').commitEditRating(req.user.id,Number(id),intent);
-                syncCategoryRegistry(normalizedCategoryNames,req.user.id);
                 db._raw.prepare(sql).run(...values);
                 require('../services/placeRevisions').recordPlaceRevision({placeId:Number(id),authorId:req.user.id,path:isCreator?'owner_edit':'admin_edit',before:current,noExperience:intent.noExperience});
             }).immediate();
-        }catch(e){return res.status(e.status||500).json({error:e.publicMessage||e.message});}
+        }catch(e){return res.status(e.status||500).json({error:e.publicMessage||e.message,...(e.status && e.code && { code: e.code })});}
         {
             try{await require('../../ratings/services/ratingSummaryAdapter').ensureRatingSummaries();}catch{/* The edit is committed; following reads rebuild the projection. */}
             // 创建者改了复核中的地点：重新初筛；改了被驳回的地点：重新提交人工复核
@@ -427,7 +455,8 @@ router.put("/:id", requireAuth, (req, res) => {
                          WHERE p.id = ?`;
             db.get(sel, [id], (e2, row) => {
                 if (e2) return res.status(500).json({ error: e2.message });
-                res.json(row);
+                if (updates.category !== undefined) wakeTagConsumers(db._raw);
+                res.json(withSavedTags(row, tags));
                 if (semanticChanged) setImmediate(() => queuePlaceVectorSync(id));
             });
         }

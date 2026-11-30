@@ -85,6 +85,12 @@
 
 另：规则判断不了的店占住民证据的 19%；用岭回归在 90% 精度下能再给 790 家未知店里的 290 家打上类，可作为模型分类之外的补充。
 
+## 标签口味轴与分类运行状态
+
+规则逐个看公开标签和有效的 `tag`、`admin` 搜索词。某词的 `Category.axes` 为 NULL 时使用旧子串规则，为数组时使用配置的轴。空数组只清除该词贡献的轴，其他词和店名规则照常生效。标签状态、合并目标、口味轴变更及相关搜索词写入推进 `TasteAxisClock` 的原型和证据版本。菜单词进入模型输入的描述尾部。普通地点保留原来的描述截断和分类哈希。
+
+`GET /admin/taste-axes/places` 保持 `manage_places` 权限，返回未知地点的 `never_tried`、`model_empty`、`stale` 原因计数，以及持久化的 `classifier` 最近成功和失败信息。`npm run taste:retry-unknown -- --db <file>` 预览清除空模型结果的数量，加 `--apply` 后可让 worker 重新分类。人工分类保留。
+
 ## 返回字段
 
 `taste` 是六项数组，每项：`key`、`value`（显示用，null = 待了解）、`basis`（这一轴的依据）、`inferred`（直接证据推断）、`embedding`（夹角估算：`value`、`percentile`、`cosine`、`shop_count`，没有向量时为 null）、`self_level`、`store_count`（有效店铺数）、`positive_count` / `negative_count`（明确好评 / 差评次数）、`favorite_count`、`sources`（`self` / `rating` / `favorite`）、`places`（最多 3 家代表店铺，只有 id、店名、自己的评价和是否收藏，不带坐标）。

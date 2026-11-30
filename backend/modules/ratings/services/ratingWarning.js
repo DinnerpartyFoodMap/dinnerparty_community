@@ -1,6 +1,7 @@
 // Explicit community warnings are independent of model-generated categories.
+const AVOID_TAG='避雷';
 function hasAvoidTag(category){
-    return (Array.isArray(category)?category:[category]).some(value=>String(value||'').split(/[,，/、|]/).some(tag=>tag.trim()==='避雷'));
+    return (Array.isArray(category)?category:[category]).some(value=>String(value||'').split(/[,，/、|]/).some(tag=>tag.trim()===AVOID_TAG));
 }
 // “待探索”：还没去过、先标记的地点。创建时不写创建者评价；没人评价前地图上显示问号图标（与网页 places/rating.js 一致）
 const EXPLORE_TAG='待探索';
@@ -14,4 +15,4 @@ function isAvoidedPlace(place) {
             || Number(place.rating_negative_count) > Number(place.rating_count) / 2));
 }
 
-module.exports={hasAvoidTag,hasExploreTag,EXPLORE_TAG,AVOID_BELOW_AVERAGE,isAvoidedPlace};
+module.exports={hasAvoidTag,hasExploreTag,AVOID_TAG,EXPLORE_TAG,AVOID_BELOW_AVERAGE,isAvoidedPlace};

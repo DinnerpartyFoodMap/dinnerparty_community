@@ -33,7 +33,7 @@ function qualified(ids,database=db._raw){
   }
  }return result;
 }
-function features(viewerId,now=Date.now(),database=db._raw){const places=database.prepare("SELECT id,name,category,latitude,longitude FROM Place WHERE moderation_status='visible'").all(),ratings=qualified(places.map(p=>p.id),database);return createFeatures(places,ratings,viewerId,now);}
+function features(viewerId,now=Date.now(),database=db._raw){const places=database.prepare("SELECT id,name,category,latitude,longitude FROM Place WHERE moderation_status='visible'").all(),ratings=qualified(places.map(p=>p.id),database);return createFeatures(places,ratings,viewerId,now,database);}
 const featureCache=new Map(),builderCache=new Map(),qualityCache=new Map(),graphCache=new Map();
 let textShadow=null;
 function featureGraph(context,config,database){

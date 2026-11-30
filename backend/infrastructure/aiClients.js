@@ -257,7 +257,8 @@ function recommendedPlacePayload(match) {
     const { place, score, semantic_score, detail_completeness, distance_km, in_view, reviewCost = place.per_person_cost } = match;
     return {
         name: String(place.name || '').slice(0, 80),
-        category: String(place.category || '').slice(0, 120),
+        category: String(match.input?.category ?? require('../modules/discovery/services/placeSearchMaterial')
+            .searchMaterial(place).searchCategoryText).slice(0, 120),
         per_person_cost: reviewCost == null ? null : Number(reviewCost),
         description: descriptionForReview(place),
         combined_match_percent: Math.round(score * 100),
@@ -380,6 +381,7 @@ module.exports = {
     expandSearchIntent,
     parseIntentExpansionContent,
     descriptionForReview,
+    recommendedPlacePayload,
     reviewRecommendationRelevance,
     parseRecommendationReviewsContent,
     completeDeepseekJson,

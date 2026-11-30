@@ -35,7 +35,29 @@
 
 地区（`services/placeRegions.js`，表在 `placeRegionSchema.js`）：省 / 市 / 区存在单独的 `PlaceRegion` 表，不写 `Place`，因为 Place 的任何 UPDATE 都会推进评分算法时钟，补齐几千个地点不能让评分缓存全部失效。表里记下查询时的坐标，地点挪了位置后对不上就重新查。后端启动时开后台任务（`startPlaceRegionWorker`，需要 `AMAP_WEB_SERVICE_KEY`，`PLACE_REGION_WORKER=false` 关闭），每轮取最多 20 个没查过或坐标变了的地点，用高德 Web 服务批量逆地理编码；新地点创建后 `wakePlaceRegionWorker` 立即补一次；QQ 新地点推送发出前用 `ensurePlaceRegions(ids)` 给其中还没查过的地点同步补查（没有 key 时不查）。直辖市的市用省名，省直辖县级市的市用区县名；境外坐标记为已查、省市区为空，其中不在高德境内格子里的（`maps/services/chinaRegion.js`，与前端同一张表）不发请求直接记下，免得消耗高德“海外服务”日配额；高德因海外配额用完整批拒绝（`USER_ABROAD_DAILY_QUERY_OVER_LIMIT`，批里有它算作境外的点，如海参崴）时逐个重查，被拒的点记为没有省市区、其余照常保存，全部被拒时不记录；请求失败不记录、等下一轮（QPS 超限会退避重试）；高德整批 `INVALID_PARAMS` 时逐个重查，被拒绝的坐标记为没有省市区并打日志。`npm run places:regions` 一次补完（`-- --dry-run` 只统计）。`GET /places/regions` 返回有公开地点的地区树（省 → 市 → 区，每层按地点数降序，带 `bounds` 供地图移动到该范围，进程内缓存 5 分钟，走公共 CDN 缓存）；`/places`、`/places/nearby`、`/places/:id`、`/places/list` 带出 `province` / `city` / `district`，`/places/list` 可按这三个参数筛选（下层要有上层）。
 
-标签合并与“待探索”：相同或相近的标签由 `categoryMerges.json`（源标签 → 保留的标签）合并，`services/categoryMerges.js` 在 `placeService.normalizeCategoryList`（所有写入路径）、列表筛选和 `POST /categories` 里换成保留的标签；既有数据用 `npm run categories:merge` 一次性合并（默认预览，`--db <file>` 指定库，`--apply` 先备份；只改 `Place.category` 与待处理申请的 `proposed.category`，不改修改时间和修改人）。“待探索”标签（`ratings/services/ratingWarning.js` 的 `EXPLORE_TAG`，与前端 `places/rating.js` 保持一致；`seeds/categories.json` 里是常用标签）表示还没去过、先标记的地点：创建时不写创建者评分（`rating_input_kind = 'none'`），没人评价前地图上显示问号图标。
+## 地点标签与搜索词
+
+`Place.category` 保存公开标签，可以为空。卡片、地图瓦片、分享页和 QQ 推送都使用这个字段。`PlaceSearchTerm` 保存搜索词，来源依次为 `admin`、`tag`、`menu`。同词只升级来源，只有管理员手加能恢复软删除的词。每家店最多十个生效的 `tag` 词，与公开标签重名的词会在读取时忽略。
+
+网页、App、QQ 机器人、公开日记、连锁店识别和修改申请审核共用 `resolveTagInput`。公开标签直接保存，别名换成公开目标并可保留原词，搜索标签仅添加搜索词，屏蔽标签丢弃。新词和待审词写入标签待审记录，地点照常保存。修改申请保存原分类文本，批准时按最新标签状态处理。QQ 提交成功会提示待审、屏蔽和超限项。
+
+`POST /places` 和 `PUT /places/:id` 保存成功时沿用地点字段，可附带四个字符串数组。`tag_pending` 是送审的词，`tag_blocked` 是被屏蔽的词，`tag_terms` 是本次输入中用作搜索词的词，`tag_overflow` 是超限未写入的词。仅返回非空数组。编辑转入修改申请时，202 `pending_review` 响应沿用原格式。
+
+`GET /categories` 返回原有格式的公开标签数组。`GET /categories/aliases` 返回可公共缓存的 `[{name, target}]`。`POST /categories` 对公开、合并、搜索和待审词返回 200，合并词返回目标记录并附 `source_name`；屏蔽词回 400 `blocked_tag`，新词通过公开相似词检查后回 201 `pending`。`GET /places/:id/tag-info` 要求登录，复用地点详情的去重限流，给编辑表单返回有效的 `search_terms` 和当前住民提交的 `pending_tags`。
+
+初始化一次性导入 `categoryMerges.json` 的历史别名，把地点上的历史别名换成公开目标，保留原串供迁移草稿核对。之后从数据库读取别名，种子更新常用标记和顺序。系统标签「避雷」「待探索」「连锁店」始终公开。
+
+### 标签迁移
+
+在副本运行 `npm run tags:export -- --db <file> --out <draft.json>`。草稿逐词记录店数、名称或描述已含该词的店数、样本、当前口味轴和操作 `keep`、`merge`、`search` 或 `block`。历史别名默认 `merge`，其余词默认 `keep`。只需调整相应条目即可做部分迁移。菜单来源的词继续用于搜索和内部档案。
+
+`npm run tags:apply -- --db <file> --draft <draft.json>` 预览地点、搜索词、档案、口味轴和分类清空数。合并时每家相关店都加入目标标签。勾选保留原词时，只给店名和描述中都未出现原词的店写入该搜索词。加 `--apply` 后先备份，再在同一事务写地点、待审修改申请及 `TagMigrationLog`，并输出批次号。停用档案 worker（`SEARCH_PROFILE_WORKER=false`），先跑完菜单照片回填（`npm run search:menu-terms -- --apply`，见 [discovery 文档](../../discovery/doc/README.md#菜单照片搜索词)），再执行 `tags:apply`，最后恢复档案 worker 并重启后端以刷新缓存。
+
+`npm run tags:rollback -- --db <file> --batch <id>` 预览回滚。加 `--apply` 后仅恢复分类仍等于该批新值的地点，并撤销当前值仍与迁移记录匹配的词行。回滚报告列出后续有人改过的地点、标签及申请，避免覆盖新改动。
+
+### 待探索
+
+“待探索”标签（`ratings/services/ratingWarning.js` 的 `EXPLORE_TAG`，与前端 `places/rating.js` 保持一致；`seeds/categories.json` 里是常用标签）表示还没去过、先标记的地点：创建时不写创建者评分（`rating_input_kind = 'none'`），没人评价前地图上显示问号图标。
 
 入口：routes 下 places、placeRequests、categories、placeShare。新增地点和创建者修改自己的地点都先经 DeepSeek 初筛（文字和图片），明显不合规的新地点只给创建者看、修改先不生效，交管理员在地点申请页复核，流程、提示词与可见性规则见 [placeModeration.md](placeModeration.md)。公共业务入口 `services/placeService.js` 同时服务 Web/App 和 Bot；日记发布通过既有底层地图关联流程复用地点规则。`placeRequestService.js` 处理申请审核，`placeNotifications.js` 写持久通知并唤醒 Bot。`placeCard.js` 负责分享文本与图片规则，实际图像存储由 media 提供。地点描述支持 Markdown（规则见前端 [components 文档](../../../../frontend/src/components/doc/README.md)），后端只在不能显示格式的地方用 `markdownText.js`（marked，与前端锁定同一版本；marked 18 只有 ES 模块，需要 Node 22.12+ 才能 require，更旧的 Node 退回只去标签）转纯文本：分享页 `/p/:id` 的卡片与正文、QQ 机器人的搜索 / 随机 / 新地点推送与图文卡片。描述在所有写入路径上统一由 `normalizePlaceDescription()` 校验（去首尾空白、最多 1000 字、接受 HTML）：新增、编辑 `PUT /places/:id`、提交修改申请、批准修改申请（校验前提交的超长申请不能批准，可驳回）与 QQ 机器人草稿；店名、分类、地址、标签仍只接受纯文本。描述还至少要 15 个字（`PLACE_DESCRIPTION_MIN_LENGTH`，去掉所有空白后按字符数，emoji 算一个；`checkPlaceDescriptionMinLength()`）：新增地点（网页 / App、QQ 机器人）必须满足；编辑 `PUT /places/:id` 和提交修改申请只在描述有改动时检查（与现有描述去首尾空白后比较），老地点描述本来就短时改别的字段不受影响，太短的修改申请返回 `PLACE_DESCRIPTION_TOO_SHORT`；批准修改申请、打卡补充描述和公开日记建的标记不检查。前端同规则在 `frontend/src/places/placeDescription.js`。AI 初筛的「简略」规则仍在，管的是够字数但没内容的描述（如同一个字重复）。
 

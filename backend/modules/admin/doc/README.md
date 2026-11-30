@@ -30,6 +30,14 @@ flowchart TD
 
 `manage_feedback` 控制 `/admin/feedback`（反馈列表、截图、标记处理、删除），三个等级都有，见 [反馈模块](../../feedback/doc/README.md)。`view_audit` 独立控制日志读取，三个等级都有；`manage_bans` 控制 `/admin/users/ban`、`/unban`，YUYUKO、YOUMU 有。YOUMU 的目标只能是普通用户，检查与写入同处事务；YUYUKO 保留原有目标规则。`manage_places` 同时控制地点申请审核和他人地点编辑/删除。角色通过每次鉴权读取数据库，调整后下一次请求立即生效，无需迁移数据库。
 
+## 标签与搜索词管理
+
+幽幽子和妖梦拥有 `manage_tags`，小町访问返回 403。`GET /admin/tags` 支持状态、关键词和分页，返回各状态总数、标签店数与样本，待审词另含提交者。待审分栏按提交数降序，同数按名称排序。`POST /admin/tags` 新建公开标签，`PUT /admin/tags/:id` 修改口味轴、常用标志或顺序。
+
+`POST /admin/tags/:id/preview` 和 `/decision` 共用同一套事务逻辑。预览会回滚业务改动，两者返回变动店数、有效搜索词店数、超限数、口味轴变化数和公开地点档案重抽数。合并目标须公开，已有别名跟随新目标拍平。系统标签保持公开，有别名的目标转为搜索或屏蔽时返回 `has_aliases`。批准待审标签需要提交口味轴，空数组有效。决策保留地点修改人和修改时间，提交后刷新本地列表、别名及地图快照并唤醒档案、向量重试与口味分类 worker。
+
+`GET /admin/search-terms` 按词反查地点，`GET /admin/places/:id/search-terms` 包括所有来源和已删除记录。对后一条路由 POST 手加或恢复管理员词，`DELETE /admin/places/:id/search-terms/:term` 软删除。审计记录标签和搜索词的变更。
+
 文字测试案例：
 
 - ADM-01（部分已有）：`node tests/admin/test_admin_permissions.js` 覆盖游客、普通用户和三个管理员等级的列表权限、地点审核/编辑/删除、兑换码拒绝及封禁解封；仍非所有管理操作的完整矩阵。

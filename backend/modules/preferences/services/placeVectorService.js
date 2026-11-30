@@ -7,6 +7,8 @@ const {
     hasEmbeddingConfiguration
 } = require('../../../infrastructure/aiClients');
 
+const { searchMaterial, searchMaterials } = require('../../discovery/services/placeSearchMaterial');
+
 const DEFAULT_BATCH_SIZE = 20;
 const activeSyncs = new Map();
 
@@ -24,17 +26,17 @@ function priceDescription(cost) {
     return `约 ${Math.round(amount)} 元（较高）`;
 }
 
-function formulatePlaceText(place) {
+function formulatePlaceText(place, material = searchMaterial(place || {}, undefined, () => '')) {
     return [
         `[店名]: ${String(place?.name || '未命名').trim()}`,
-        `[分类]: ${String(place?.category || '未分类').trim()}`,
+        `[分类]: ${String(material.searchCategoryText || '未分类').trim()}`,
         `[人均消费]: ${priceDescription(place?.per_person_cost)}`,
         `[特色描述]: ${String(place?.description || '暂无描述').replace(/\s+/g, ' ').trim()}`
     ].join('\n');
 }
 
-function semanticFingerprint(place) {
-    return createHash('sha256').update(formulatePlaceText(place)).digest('hex');
+function semanticFingerprint(place, material) {
+    return createHash('sha256').update(formulatePlaceText(place, material)).digest('hex');
 }
 
 function vectorBuffer(embedding) {
@@ -61,8 +63,10 @@ function markVectorPending(placeId) {
     db._raw.prepare('UPDATE Place SET has_vector = 0 WHERE id = ?').run(placeId);
 }
 
-function persistVector(placeId, embedding) {
+function persistVector(placeId, embedding, fingerprint) {
     const transaction = db._raw.transaction(() => {
+        const current = getPlace(placeId);
+        if (!current || semanticFingerprint(current) !== fingerprint) return false;
         const id = vectorPlaceId(placeId);
         db._raw.prepare('DELETE FROM place_vectors WHERE place_id = ?').run(id);
         db._raw.prepare('INSERT INTO place_vectors(place_id, embedding) VALUES (?, ?)')
@@ -70,8 +74,9 @@ function persistVector(placeId, embedding) {
         db._raw.prepare(`UPDATE Place
                          SET has_vector = 1, vector_updated_at = CURRENT_TIMESTAMP
                          WHERE id = ?`).run(placeId);
+        return true;
     });
-    transaction();
+    return transaction.immediate();
 }
 
 async function syncPlaceVector(placeId) {
@@ -92,8 +97,7 @@ async function syncPlaceVector(placeId) {
             deletePlaceVector(placeId);
             return { status: 'deleted', placeId: Number(placeId) };
         }
-        if (semanticFingerprint(current) !== beforeFingerprint) continue;
-        persistVector(placeId, embedding);
+        if (!persistVector(placeId, embedding, beforeFingerprint)) continue;
         return { status: 'updated', placeId: Number(placeId) };
     }
 
@@ -134,14 +138,12 @@ async function backfillPendingBatch(limit = DEFAULT_BATCH_SIZE) {
     if (!places.length) return { attempted: 0, updated: 0 };
     if (!hasEmbeddingConfiguration()) throw new Error('SILICONFLOW_API_KEY is not configured');
 
-    const fingerprints = places.map(semanticFingerprint);
-    const embeddings = await createEmbeddings(places.map(formulatePlaceText));
+    const materials = searchMaterials(db._raw, places, () => '');
+    const fingerprints = places.map((place) => semanticFingerprint(place, materials.get(place.id)));
+    const embeddings = await createEmbeddings(places.map((place) => formulatePlaceText(place, materials.get(place.id))));
     let updated = 0;
     for (let index = 0; index < places.length; index += 1) {
-        const current = getPlace(places[index].id);
-        if (!current || semanticFingerprint(current) !== fingerprints[index]) continue;
-        persistVector(current.id, embeddings[index]);
-        updated += 1;
+        if (persistVector(places[index].id, embeddings[index], fingerprints[index])) updated += 1;
     }
     return { attempted: places.length, updated };
 }
@@ -159,23 +161,34 @@ async function backfillAllPending({ batchSize = DEFAULT_BATCH_SIZE } = {}) {
     return { attempted, updated };
 }
 
+let vectorRetryWake;
+
+function wakeVectorRetryWorker() {
+    vectorRetryWake?.();
+}
+
 function startVectorRetryWorker() {
     if (!isVectorSearchAvailable() || !hasEmbeddingConfiguration()) return null;
     if (String(process.env.VECTOR_AUTO_BACKFILL || 'true').toLowerCase() === 'false') return null;
     const intervalMs = clampInteger(process.env.VECTOR_RETRY_INTERVAL_MS, 10 * 60 * 1000, 60 * 1000, 24 * 60 * 60 * 1000);
     let running = false;
+    let pending = false;
     const run = async () => {
-        if (running) return;
+        if (running) { pending = true; return; }
         running = true;
         try {
-            const result = await backfillPendingBatch(clampInteger(process.env.VECTOR_BATCH_SIZE, DEFAULT_BATCH_SIZE, 1, 50));
+            const batchSize = clampInteger(process.env.VECTOR_BATCH_SIZE, DEFAULT_BATCH_SIZE, 1, 50);
+            const result = await backfillPendingBatch(batchSize);
+            if (result.updated > 0 && result.attempted === batchSize) pending = true;
             if (result.updated > 0) console.log(`Vector retry worker updated ${result.updated} place(s).`);
         } catch (error) {
             console.warn('Vector retry worker failed:', error.message);
         } finally {
             running = false;
+            if (pending) { pending = false; setImmediate(run).unref?.(); }
         }
     };
+    vectorRetryWake = () => { setImmediate(run).unref?.(); };
     const initialTimer = setTimeout(run, 5000);
     const interval = setInterval(run, intervalMs);
     initialTimer.unref?.();
@@ -185,6 +198,8 @@ function startVectorRetryWorker() {
 
 module.exports = {
     formulatePlaceText,
+    semanticFingerprint,
+    wakeVectorRetryWorker,
     syncPlaceVector,
     queuePlaceVectorSync,
     deletePlaceVector,

@@ -28,6 +28,8 @@ const chain = require('../../modules/places/services/placeChainTags');
 const { CHAIN_TAG, CHAIN_SYSTEM_PROMPT, chainNameKey, hasChainTag, stripChainTag,
     classifyPlaces, selectPendingPlaces, runPlaceChainRound, applyPendingTags } = chain;
 const ai = require('../../infrastructure/aiClients');
+const { parseCategoryNames } = require('../../modules/places/services/categoryMerges');
+const register = (category) => parseCategoryNames(category).forEach((name) => sql.prepare('INSERT OR IGNORE INTO Category(name) VALUES(?)').run(name));
 const now = Date.now();
 const old = new Date(now - 31 * 60_000).toISOString();
 const recent = new Date(now - 1000).toISOString();
@@ -41,6 +43,7 @@ const check = (id) => sql.prepare('SELECT * FROM PlaceChainCheck WHERE place_id 
 const setCategory = (id, category) => sql.prepare('UPDATE Place SET category = ? WHERE id = ?').run(category, id);
 
 function place(name, { category = '面馆', status = 'visible', date = old, description = '这里有真材实料的手工面条和每日现熬的浓郁牛肉汤。' } = {}) {
+    register(category);
     const insert = sql.prepare(`INSERT INTO Place(name, category, description, moderation_status, created_time,
         creator_id, updated_by, updated_time, has_vector, latitude, longitude)
         VALUES (?, ?, ?, ?, ?, 'owner', 'owner', '2026-01-01 00:00:00', 1, 23.1, 113.2)`);
@@ -210,7 +213,6 @@ test('observation backlog is applied atomically and preserves metadata and exist
     await round(async ({ user }) => ({ results: JSON.parse(user).map(({ id }) => chainResult(id, { confidence: id === low ? 0.79 : 0.8 })) }));
     sql.prepare("UPDATE Place SET name = '新店名' WHERE id = ?").run(renamed);
     sql.prepare("UPDATE Place SET moderation_status = 'pending' WHERE id = ?").run(hidden);
-    sql.prepare('DELETE FROM Category WHERE name = ?').run(CHAIN_TAG);
     const before = new Map([normal, empty, manual, long, low, renamed, hidden].map((id) => [id, row(id)]));
     const revision = clock();
     const history = sql.prepare('SELECT count(*) AS n FROM PlaceRevision').get().n;
@@ -229,8 +231,8 @@ test('observation backlog is applied atomically and preserves metadata and exist
     assert.equal(clock(), revision + 2);
     assert.equal(sql.prepare('SELECT count(*) AS n FROM PlaceRevision').get().n, history);
     assert.deepEqual(sql.prepare('SELECT name, created_by FROM Category WHERE name = ?').get(CHAIN_TAG), { name: CHAIN_TAG, created_by: null });
-    assert.deepEqual(row(normal), { ...before.get(normal), category: '粤菜, 早茶, 连锁店' });
-    assert.deepEqual(row(empty), { ...before.get(empty), category: CHAIN_TAG });
+    assert.deepEqual(row(normal), { ...before.get(normal), category: '粤菜, 早茶, 连锁店', has_vector: 0 });
+    assert.deepEqual(row(empty), { ...before.get(empty), category: CHAIN_TAG, has_vector: 0 });
     for (const id of [manual, long, low, renamed, hidden]) assert.deepEqual(row(id), before.get(id));
     assert.equal(check(normal).tag_applied, 1);
     assert.ok(check(normal).applied_at);
@@ -389,7 +391,7 @@ test('whole-batch failures back off the worker, preserve checks and reset after 
     } finally { stop(); }
 });
 
-test('owner and admin edits, request approval and the category merge script all suppress removal', async (t) => {
+test('owner and admin edits and request approval suppress removal, while migration protects the system tag', async (t) => {
     const summaries = require('../../modules/ratings/services/ratingSummaryAdapter');
     t.mock.method(summaries, 'ensureRatingSummaries', async () => clock());
     const vectorSync = require('../../modules/preferences/services/placeVectorService');
@@ -419,24 +421,20 @@ test('owner and admin edits, request approval and the category merge script all 
         await request(`/place-requests/${edit.id}/review`, 'POST', 'admin', { action: 'approve' }, 200);
     } finally { await server.close(); }
 
-    // Supply a temporary merge rule in the child process to exercise a merge that removes this tag.
-    const mergeRules = require.resolve('../../modules/places/categoryMerges.json');
-    const preload = path.join(temp, 'test-merge-rules.js');
-    // Drop rules that keep 连锁店 as a target first: a kept tag may not also be merged away.
-    fs.writeFileSync(preload, `const m = require(${JSON.stringify(mergeRules)}).merges;
-for (const key of Object.keys(m)) if (m[key] === '连锁店') delete m[key];
-m['连锁店'] = '独立经营';`);
+    const draft = path.join(temp, 'system-tag-migration.json');
+    fs.writeFileSync(draft, JSON.stringify({ version: 1, tags: [{ name: CHAIN_TAG, action: 'merge', target: '独立经营' }] }));
     const result = spawnSync(process.execPath,
-        ['--require', preload, require.resolve('../../scripts/places/merge_categories'), '--db', file, '--apply'],
+        [require.resolve('../../scripts/places/tag_migration'), 'apply', '--db', file, '--draft', draft, '--apply'],
         { encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(row(byMerge).category, '餐厅, 独立经营');
-    for (const id of [byOwner, byAdmin, byReview, byMerge]) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /系统标签必须保持公开/);
+    assert.equal(row(byMerge).category, '餐厅, 连锁店');
+    for (const id of [byOwner, byAdmin, byReview]) {
         assert.equal(check(id).suppressed, 1);
         assert.equal(check(id).verdict, null);
     }
     await round(allChain, { config: { mode: 'apply', minConfidence: 0.8 } });
-    for (const id of [byOwner, byAdmin, byReview, byMerge]) assert.equal(hasChainTag(row(id).category), false);
+    for (const id of [byOwner, byAdmin, byReview]) assert.equal(hasChainTag(row(id).category), false);
 });
 
 async function listen(app) {

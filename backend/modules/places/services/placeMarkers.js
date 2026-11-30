@@ -45,6 +45,7 @@ function buildSnapshotBody(database = db._raw, now = Date.now()) {
 
 let cached = null;
 let pending = null;
+let generation = 0;
 
 async function encode(body) {
     const json = Buffer.from(JSON.stringify(body), 'utf8');
@@ -67,21 +68,25 @@ async function encode(body) {
  */
 async function markerSnapshot({ now = Date.now() } = {}) {
     if (cached && now - cached.builtAt < ttlMs()) return cached;
-    if (pending) return pending;
-    pending = (async () => {
+    if (pending?.generation === generation) return pending.promise;
+    const build = { generation };
+    pending = build;
+    build.promise = (async () => {
         const body = buildSnapshotBody(db._raw, now);
         if (cached && cached.version === body.version) {
             cached = { ...cached, builtAt: now };
             return cached;
         }
-        cached = { ...(await encode(body)), builtAt: now };
-        return cached;
-    })().finally(() => { pending = null; });
-    return pending;
+        const result = { ...(await encode(body)), builtAt: now };
+        if (generation === build.generation) cached = result;
+        return result;
+    })().finally(() => { if (pending === build) pending = null; });
+    return build.promise;
 }
 
 /** 测试与写入后立即生效用：下一次请求重建快照 */
 function invalidateMarkerSnapshot() {
+    generation++;
     if (cached) cached = { ...cached, builtAt: -Infinity };
 }
 

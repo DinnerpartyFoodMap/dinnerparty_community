@@ -5,7 +5,11 @@ const Database = require('better-sqlite3');
 const { knownCategories } = require('../../modules/discovery/services/searchFilter');
 
 const sql = new Database(':memory:');
-sql.exec(`CREATE TABLE Place (id INTEGER PRIMARY KEY, category TEXT, moderation_status TEXT NOT NULL DEFAULT 'visible');`);
+sql.exec(`
+    CREATE TABLE Place (id INTEGER PRIMARY KEY, category TEXT, moderation_status TEXT NOT NULL DEFAULT 'visible');
+    CREATE TABLE Category (id INTEGER PRIMARY KEY, name TEXT, status TEXT, merge_target_id INTEGER);
+    INSERT INTO Category VALUES (1, '粤菜', 'public', NULL), (2, '广东菜(粤菜)', 'merged', 1);
+`);
 const insert = sql.prepare('INSERT INTO Place (category, moderation_status) VALUES (?, ?)');
 // 250 个只用一次的标签，排在“火锅店”前面也不能把它挤掉
 for (let i = 0; i < 250; i++) insert.run(`标签${String(i).padStart(3, '0')}`, 'visible');

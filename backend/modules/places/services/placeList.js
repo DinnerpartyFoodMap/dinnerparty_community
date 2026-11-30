@@ -103,7 +103,7 @@ function normalizeListFilter(query = {}) {
     return { tags, excludeTags, minCost, maxCost, distance: parseDistance(query), region: parseRegionFilter(query), offset, limit };
 }
 
-function matchesFilter(place, { tags = [], excludeTags = [], minCost = null, maxCost = null, distance = null, region = null }) {
+function matchesFilter(place, { tags = [], excludeTags = [], minCost = null, maxCost = null, distance = null, region = null }, terms = []) {
     if (!matchesRegion(place, region)) return false;
     if (distance) {
         const lat = Number(place.latitude);
@@ -111,9 +111,9 @@ function matchesFilter(place, { tags = [], excludeTags = [], minCost = null, max
         if (!Number.isFinite(lat) || !Number.isFinite(lng) || distanceKm(distance, { lat, lng }) > distance.radiusKm) return false;
     }
     if (tags.length || excludeTags.length) {
-        const names = parseCategoryNames(place.category);
-        if (tags.length && !tags.some((tag) => names.includes(tag))) return false;
-        if (excludeTags.some((tag) => names.includes(tag))) return false;
+        const names = new Set([...parseCategoryNames(place.category), ...terms].map((name) => name.toLowerCase()));
+        if (tags.length && !tags.some((tag) => names.has(tag.toLowerCase()))) return false;
+        if (excludeTags.some((tag) => names.has(tag.toLowerCase()))) return false;
     }
     if (minCost !== null || maxCost !== null) {
         const cost = Number(place.per_person_cost);
@@ -223,4 +223,9 @@ async function listPlaces(query = {}, viewerId = null, database = db._raw) {
     throw client.failure(409,'stale_input');
 }
 
-module.exports = { LIST_PAGE_LIMIT, RADIUS_OPTIONS_KM, normalizeListFilter, matchesFilter, listPlaces };
+function invalidateListSnapshots() {
+    listSnapshots.clear();
+    personalCache.clear();
+}
+
+module.exports = { invalidateListSnapshots, LIST_PAGE_LIMIT, RADIUS_OPTIONS_KM, normalizeListFilter, matchesFilter, listPlaces };

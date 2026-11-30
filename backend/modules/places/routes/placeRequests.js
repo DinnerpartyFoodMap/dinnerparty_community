@@ -7,6 +7,7 @@ const { insertAdminAction } = require("../../admin/services/adminAudit");
 const { queuePlaceVectorSync } = require('../../preferences/services/placeVectorService');
 const { normalizeImageUrls } = require('../../media/services/imageUrls');
 const { createPlaceRequest, PLACE_REQUEST_FIELDS } = require('../services/placeRequestService');
+const { resolveTagInput, wakeTagConsumers } = require('../services/placeTags');
 const { normalizePlaceCoordinates, normalizePlaceDescription } = require('../services/placeService');
 const { reviewCreationRequestSync } = require('../services/placeModeration');
 const { wakeNotificationWorker } = require('../services/placeNotifications');
@@ -101,14 +102,17 @@ const reviewPlaceRequestTransaction = db._raw.transaction(({ id, action, adminId
         'updated_time = CURRENT_TIMESTAMP',
         'updated_by = COALESCE(?, updated_by)'
     ].join(', ');
+    const beforePlace = db._raw.prepare('SELECT * FROM Place WHERE id = ?').get(reqRow.place_id);
+    if (!beforePlace) throw reviewFailure(409, 'PLACE_REQUEST_TARGET_MISSING', '申请对应的地点已不存在');
+    if(reqRow.edit_base_state){const base=JSON.parse(reqRow.edit_base_state);if(keys.some(key=>JSON.stringify(base[key]??null)!==JSON.stringify(beforePlace[key]??null)))throw reviewFailure(409,'PLACE_REQUEST_STALE','地点内容已变化，请重新提交修改');}
+    const tags = keys.includes('category') ? resolveTagInput(db._raw, beforePlace.id, proposed.category, reqRow.requester_id) : null;
+    if (tags) proposed.category = tags.value;
     const values = keys.map((key) => {
         if (['exterior_images', 'menu_images'].includes(key)) {
             return proposed[key] ? JSON.stringify(normalizeImageUrls(proposed[key])) : null;
         }
         return proposed[key];
     });
-    const beforePlace=db._raw.prepare('SELECT * FROM Place WHERE id=?').get(reqRow.place_id);
-    if(reqRow.edit_base_state){const base=JSON.parse(reqRow.edit_base_state);if(keys.some(key=>JSON.stringify(base[key]??null)!==JSON.stringify(beforePlace?.[key]??null)))throw reviewFailure(409,'PLACE_REQUEST_STALE','地点内容已变化，请重新提交修改');}
     const intent=reqRow.edit_rating?JSON.parse(reqRow.edit_rating):null;
     if(keys.some(key=>JSON.stringify(beforePlace?.[key]??null)!==JSON.stringify(proposed[key]??null)))require('../services/placeEditRating').commitEditRating(reqRow.requester_id,reqRow.place_id,intent);
     const placeUpdate = db._raw.prepare(`UPDATE Place SET ${sets} WHERE id = ?`)
@@ -132,7 +136,7 @@ const reviewPlaceRequestTransaction = db._raw.transaction(({ id, action, adminId
         reqRow.requester_id || null,
         JSON.stringify({ request_id: id, action: 'approve', applied: keys })
     );
-    return { action, placeId: reqRow.place_id, semanticChanged };
+    return { action, placeId: reqRow.place_id, semanticChanged, tags };
 });
 
 // 管理员获取所有申请（需 manage_places 权限）。新增复核申请（request_type = 'create'）
@@ -187,12 +191,12 @@ router.post("/:id/review", requireAuthWithCode, requireAdmin("manage_places", { 
         return res.status(500).json({ error: '审批失败，请稍后重试', code: 'PLACE_REQUEST_REVIEW_FAILED' });
     }
 
-    res.json({ success: true });
+    if (result.tags || result.becameVisible) wakeTagConsumers(db._raw);
+    res.json({ success: true, ...(result.tags?.overflow.length && { tag_overflow: result.tags.overflow }) });
     if (result.semanticChanged) setImmediate(() => queuePlaceVectorSync(result.placeId));
     if (result.notify) wakeNotificationWorker();
     if (result.becameVisible) {
         require('../services/placeChainTags').wakePlaceChainWorker();
-        require('../../discovery/services/searchProfiles').wakeSearchProfileWorker();
     }
 });
 

@@ -38,6 +38,8 @@ const PUBLIC_ROUTES = new Map([
     ['/exhibitions/current', POLICIES.short],
     ['/api/exhibitions/current', POLICIES.short],
     ['/api/amap/js-config', POLICIES.amapKey],
+    ['/categories/aliases', POLICIES.short],
+    ['/api/categories/aliases', POLICIES.short],
     ['/places/regions', POLICIES.regions],
     ['/places/markers', POLICIES.markers]
 ]);

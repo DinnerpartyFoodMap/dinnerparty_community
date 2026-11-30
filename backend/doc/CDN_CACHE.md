@@ -9,6 +9,7 @@
 | 接口 | Cache-Control（200 / 304） |
 | --- | --- |
 | `GET /notices/current`、`/exhibitions`、`/exhibitions/current`（及 `/api/...`） | `public, max-age=30, s-maxage=60, stale-while-revalidate=300` |
+| `GET /categories/aliases`、`/api/categories/aliases` | `public, max-age=30, s-maxage=60, stale-while-revalidate=300` |
 | `GET /api/amap/js-config` | `public, max-age=0, s-maxage=300, stale-while-revalidate=86400` |
 | `GET /places/regions` | `public, max-age=300, s-maxage=300, stale-while-revalidate=3600` |
 | `GET /places/markers`（旧快照，只留给旧版 App） | `public, max-age=30, s-maxage=60, stale-while-revalidate=600` |
@@ -77,7 +78,7 @@ nginx（apex）那条：`proxy_set_header X-Forwarded-For $remote_addr;`（覆�
 
 ```
 (http.host in {"www.dinnerparty.cc" "dinnerparty.cc" "dinner.cdn.mccolor.cc"} and (
-  http.request.uri.path in {"/backend/notices/current" "/backend/exhibitions" "/backend/exhibitions/current" "/backend/api/amap/js-config" "/backend/places/regions" "/backend/places/markers"}
+  http.request.uri.path in {"/backend/notices/current" "/backend/exhibitions" "/backend/exhibitions/current" "/backend/api/amap/js-config" "/backend/categories/aliases" "/backend/api/categories/aliases" "/backend/places/regions" "/backend/places/markers"}
   or starts_with(http.request.uri.path, "/backend/api/app/android/")
   or starts_with(http.request.uri.path, "/backend/places/tiles/")
 ))

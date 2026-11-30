@@ -3,8 +3,9 @@ const { normalizeImageUrls } = require('../../media/services/imageUrls');
 const { enqueuePlaceCreatedNotifications, wakeNotificationWorker } = require('./placeNotifications');
 const { RATING_COLUMNS_SQL, isValidScore, defaultCreationScore, insertCreationRating } = require('../../ratings/services/placeRatings');
 const { registerNewPlaceSync, scheduleModeration } = require('./placeModeration');
-const { parseCategoryNames, normalizeCategoryList, syncCategoryRegistry,
+const { parseCategoryNames, normalizeCategoryList,
     getCategoryNameLength, PLACE_CATEGORY_MAX_LENGTH, HTML_TAG_PATTERN } = require('./categoryMerges');
+const { publicTagNames, resolveTagInput } = require('./placeTags');
 const { hasExploreTag } = require('../../ratings/services/ratingWarning');
 
 // Shared validation and creation for every path that adds a marker (web/App,
@@ -151,11 +152,12 @@ function validateNewPlace(input = {}) {
     if (cost.error) return cost;
     // The creator's own rating; without one, 避雷 → 强烈拒绝 and anything else → 强烈推荐.
     // 待探索 places (not visited yet) get no creator rating at all.
-    const exploring = hasExploreTag(categoryList.names);
+    const ratingTags = publicTagNames(db._raw, categoryList.names);
+    const exploring = hasExploreTag(ratingTags);
     const rating = exploring
         ? null
         : input.rating === undefined || input.rating === null
-            ? defaultCreationScore(categoryList.names)
+            ? defaultCreationScore(ratingTags)
             : input.rating;
     if (!exploring && !isValidScore(rating)) return { error: '评价无效' };
     return {
@@ -202,10 +204,9 @@ function duplicatePlaceError(existing, creatorId) {
  * commit or roll back together. Performs no network work.
  * Throws a 409 `duplicate_place` error when the same name already exists at the same position.
  */
-function insertPlaceSync(place, creatorId, { source }) {
+function insertPlaceSync(place, creatorId, { source, onTags }) {
     const existing = findSamePositionPlace(place.name, place.latitude, place.longitude);
     if (existing) throw duplicatePlaceError(existing, creatorId);
-    syncCategoryRegistry(place.categoryNames, creatorId);
     const info = db._raw.prepare(`INSERT INTO Place (name, description, latitude, longitude, category, exterior_images, menu_images,
                                       per_person_cost, address, creator_id, updated_time, updated_by)
                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)`).run(
@@ -213,7 +214,7 @@ function insertPlaceSync(place, creatorId, { source }) {
         place.description,
         place.latitude,
         place.longitude,
-        place.category,
+        '',
         place.exterior_images || null,
         place.menu_images || null,
         place.per_person_cost,
@@ -222,10 +223,13 @@ function insertPlaceSync(place, creatorId, { source }) {
         creatorId
     );
     const placeId = Number(info.lastInsertRowid);
+    const tags = resolveTagInput(db._raw, placeId, place.category, creatorId);
+    if (tags.value) db._raw.prepare('UPDATE Place SET category = ? WHERE id = ?').run(tags.value, placeId);
+    onTags?.(tags);
     // Non-admin places start hidden from others until the moderation check passes.
     registerNewPlaceSync(placeId, creatorId, source);
-    if (!hasExploreTag(place.categoryNames || place.category)) {
-        insertCreationRating(placeId, creatorId, place.rating ?? defaultCreationScore(place.categoryNames),Date.now(),place.rating_input_kind==='explicit'?'creation_explicit':place.rating_input_kind==='default'?'creation_default':'unknown');
+    if (!hasExploreTag(tags.names)) {
+        insertCreationRating(placeId, creatorId, place.rating ?? defaultCreationScore(tags.names),Date.now(),place.rating_input_kind==='explicit'?'creation_explicit':place.rating_input_kind==='default'?'creation_default':'unknown');
     }
     const revisionId=require('./placeRevisions').recordPlaceRevision({placeId,authorId:creatorId,path:source||'create'});
     require('./creatorDescriptions').bindCreatorDescription(db._raw,placeId,{source:'creator_submission',revisionId});
@@ -246,7 +250,7 @@ function afterPlacesCreated(placeIds) {
         // 省 / 市 / 区（地区筛选）：后台批量逆地理编码
         try { require('./placeRegions').wakePlaceRegionWorker(); } catch (_) { /* the region worker picks it up later */ }
         try { require('./placeChainTags').wakePlaceChainWorker(); } catch (_) { /* the chain worker picks it up later */ }
-        try { require('../../discovery/services/searchProfiles').wakeSearchProfileWorker(); } catch (_) { /* the profile worker picks it up later */ }
+        try { require('./placeTags').wakeTagConsumers(db._raw); } catch (_) { /* the periodic workers pick it up later */ }
     });
     scheduleModeration(ids);
 }
@@ -256,8 +260,8 @@ function getPlaceWithNames(placeId) {
 }
 
 /** Validates and creates a place in its own transaction. Throws { status, publicMessage } on invalid input. */
-async function createPlace(input, creatorId, { source }) {
-    const validated = validateNewPlace(input);
+async function createPlace(input, creatorId, { source, onTags }) {
+    let validated = validateNewPlace(input);
     if (validated.error) {
         throw Object.assign(new Error(validated.error), { status: 400, publicMessage: validated.error });
     }
@@ -277,7 +281,13 @@ async function createPlace(input, creatorId, { source }) {
             const duplicate=findSamePositionPlace(validated.value.name,validated.value.latitude,validated.value.longitude);
             if(duplicate)throw duplicatePlaceError(duplicate,creatorId);
             if(!same(snapshot.input_revision))return null;
-            const id=insertPlaceSync(validated.value,creatorId,{source});
+            const current = validateNewPlace(input);
+            if (current.error) throw Object.assign(new Error(current.error), { status: 400, publicMessage: current.error });
+            if (current.value.rating !== score || current.value.rating_input_kind !== validated.value.rating_input_kind) {
+                validated = current;
+                return null;
+            }
+            const id=insertPlaceSync(current.value,creatorId,{source,onTags});
             require('../../ratings/services/ratingSummaryAdapter').writeSummary(id,result.summaries[0]);
             return id;
         }).immediate();
@@ -307,7 +317,6 @@ module.exports = {
     normalizePlaceCoordinates,
     normalizePerPersonCost,
     validateNewPlace,
-    syncCategoryRegistry,
     findSamePositionPlace,
     insertPlaceSync,
     afterPlacesCreated,

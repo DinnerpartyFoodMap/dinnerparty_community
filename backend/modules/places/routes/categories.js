@@ -1,16 +1,11 @@
 const express = require('express');
 const { db } = require('../../../infrastructure/database');
 const { requireAuth } = require('../../accounts/middleware/auth');
-const { canonicalCategoryName } = require('../services/categoryMerges');
+const { getCategoryAliases, normalizeTagName } = require('../services/categoryMerges');
+const { findTag } = require('../services/placeTags');
 
 const router = express.Router();
-const HTML_TAG_PATTERN = /<\/?[a-z][^>]*>/i;
-
-function getCategoryLength(value) {
-    return Array.from(value).reduce((length, character) => (
-        length + (character.codePointAt(0) > 0x7f ? 2 : 1)
-    ), 0);
-}
+const database = db._raw;
 
 function normalizeMatchValue(value) {
     return String(value || '')
@@ -54,82 +49,45 @@ function areSimilarCategories(leftName, rightName) {
     return Math.max(leftLength, rightLength) >= 2 && getEditDistance(left, right) <= 1;
 }
 
-function normalizeCategoryName(value) {
-    if (typeof value !== 'string') return { error: '分类名称必须是字符串' };
-    const name = value.trim().replace(/\s+/g, ' ');
-    if (!name) return { error: '分类名称不能为空' };
-    if (/[,，]/.test(name)) return { error: '分类名称不能包含逗号' };
-    if (HTML_TAG_PATTERN.test(name)) return { error: '分类名称仅支持纯文本' };
-    if (getCategoryLength(name) > 16) {
-        return { error: '分类名称不能超过8个汉字或16个英文字符' };
-    }
-    // 已合并的标签（categoryMerges.json）直接用保留的标签
-    return { name: canonicalCategoryName(name) };
-}
+const FIELDS = 'id, name, is_common, sort_order, created_by, created_time';
+const publicRows = () => database.prepare(`SELECT ${FIELDS} FROM Category WHERE status = 'public'
+    ORDER BY is_common DESC, sort_order ASC, name COLLATE NOCASE ASC`).all();
+const serialize = (row) => ({ ...row, is_common: Boolean(row.is_common) });
 
-router.get('/', (req, res) => {
-    db.all(
-        `SELECT id, name, is_common, sort_order, created_by, created_time
-         FROM Category
-         ORDER BY is_common DESC, sort_order ASC, name COLLATE NOCASE ASC`,
-        [],
-        (error, rows) => {
-            if (error) return res.status(500).json({ error: error.message });
-            res.json((rows || []).map((row) => ({ ...row, is_common: !!row.is_common })));
-        }
-    );
-});
+router.get('/', (req, res) => res.json(publicRows().map(serialize)));
+router.get('/aliases', (req, res) => res.json(getCategoryAliases(database)));
 
 router.post('/', requireAuth, (req, res) => {
-    const normalized = normalizeCategoryName(req.body && req.body.name);
-    if (normalized.error) return res.status(400).json({ error: normalized.error });
-    const allowSimilar = req.body && req.body.allow_similar === true;
-
-    db.all(
-        `SELECT id, name, is_common, sort_order, created_by, created_time FROM Category`,
-        [],
-        (listError, categories) => {
-            if (listError) return res.status(500).json({ error: listError.message });
-
-            const exactCategory = (categories || []).find((category) => (
-                normalizeMatchValue(category.name) === normalizeMatchValue(normalized.name)
-            ));
-            if (exactCategory) {
-                return res.json({ ...exactCategory, is_common: !!exactCategory.is_common, created: false });
+    const normalized = normalizeTagName(req.body?.name);
+    if (normalized.error) return res.status(400).json({ error: normalized.error, code: 'invalid_tag' });
+    const { name } = normalized;
+    try {
+        const outcome = database.transaction(() => {
+            const categories = publicRows();
+            const exact = findTag(database, name) || categories.find((row) => normalizeMatchValue(row.name) === normalizeMatchValue(name));
+            const status = exact?.status ?? 'public';
+            if (exact) {
+                if (status === 'blocked') return { http: 400, body: { code: 'blocked_tag', error: `「${exact.name}」暂不支持设为标签` } };
+                const row = database.prepare(`SELECT ${FIELDS} FROM Category WHERE id = ?`).get(status === 'merged' ? exact.merge_target_id : exact.id);
+                return { http: 200, body: {
+                    ...serialize(row), status, created: false,
+                    ...(status === 'merged' ? { source_name: exact.name } : {})
+                } };
             }
 
-            const similarCategories = (categories || [])
-                .filter((category) => areSimilarCategories(category.name, normalized.name))
-                .slice(0, 5)
-                .map((category) => ({ ...category, is_common: !!category.is_common }));
-            if (similarCategories.length > 0 && !allowSimilar) {
-                return res.status(409).json({
-                    error: '检测到相似分类，请确认后再创建',
-                    similar_categories: similarCategories
-                });
+            const similar = categories.filter((row) => areSimilarCategories(row.name, name)).slice(0, 5).map(serialize);
+            if (similar.length && req.body?.allow_similar !== true) {
+                return { http: 409, body: { code: 'similar_tag', error: '检测到相似分类，请确认后再创建', similar_categories: similar } };
             }
-
-            db.run(
-                `INSERT OR IGNORE INTO Category (name, is_common, sort_order, created_by)
-                 VALUES (?, 0, 1000, ?)`,
-                [normalized.name, req.user.id],
-                function (error) {
-                    if (error) return res.status(500).json({ error: error.message });
-                    const created = this.changes > 0;
-                    db.get(
-                        `SELECT id, name, is_common, sort_order, created_by, created_time
-                         FROM Category WHERE name = ? COLLATE NOCASE`,
-                        [normalized.name],
-                        (getError, category) => {
-                            if (getError) return res.status(500).json({ error: getError.message });
-                            if (!category) return res.status(500).json({ error: '分类创建失败' });
-                            res.status(created ? 201 : 200).json({ ...category, is_common: !!category.is_common, created });
-                        }
-                    );
-                }
-            );
-        }
-    );
+            const inserted = database.prepare("INSERT INTO Category (name, status, created_by) VALUES (?, 'pending', ?)").run(name, req.user.id);
+            const row = database.prepare(`SELECT ${FIELDS} FROM Category WHERE id = ?`).get(inserted.lastInsertRowid);
+            return { http: 201, body: { ...serialize(row), status: 'pending', created: true } };
+        }).immediate();
+        return res.status(outcome.http).json(outcome.body);
+    } catch (error) {
+        res.locals.unhandledError = error;
+        return res.status(500).json({ code: 'tag_operation_failed', error: '分类创建失败，请稍后重试' });
+    }
 });
 
 module.exports = router;

@@ -577,11 +577,12 @@ function submitDraft(draftId, requestId, now) {
         if (placeService.findSamePositionPlace(validated.value.name, validated.value.latitude, validated.value.longitude)) {
             throw new SubmitRejected('这个位置已经有同名地点了，无需重复添加。');
         }
-        const placeId = placeService.insertPlaceSync(validated.value, draft.user_id, { source: 'qq_bot' });
+        let tags;
+        const placeId = placeService.insertPlaceSync(validated.value, draft.user_id, { source: 'qq_bot', onTags: (result) => { tags = result; } });
         sql.prepare('INSERT INTO QQBotSubmission (request_id, draft_id, draft_version, user_id, place_id, created_at) VALUES (?, ?, ?, ?, ?, ?)')
             .run(requestId, draftId, draft.version, draft.user_id, placeId, iso(now));
         sql.prepare("UPDATE QQBotDraft SET status = 'submitted', place_id = ?, updated_at = ? WHERE id = ?").run(placeId, iso(now), draftId);
-        return { status: 'created', placeId, name: validated.value.name };
+        return { status: 'created', placeId, name: validated.value.name, tags };
     });
     try {
         const result = run.immediate();
@@ -597,13 +598,17 @@ function submitDraft(draftId, requestId, now) {
     }
 }
 
-function successReply(ctx, placeId, name, { replayed = false } = {}) {
+function successReply(ctx, placeId, name, { replayed = false, tags } = {}) {
+    const notes = [...(tags?.pending || []).map((tag) => `「${tag}」已提交审核，地点照常发布，通过后自动显示`),
+        ...(tags?.blocked || []).map((tag) => `「${tag}」暂不支持设为标签，本次没有使用`),
+        ...(tags?.overflow || []).map((tag) => `搜索词已满，本次没有添加「${tag}」`)];
+    const suffix = notes.length ? `\n${notes.join('\n')}` : '';
     const link = botConfig.placeUrl(placeId);
     const prefix = replayed ? '这份草稿已经提交过了' : '添加成功';
     if (ctx.isGroup) {
-        return { text: `${prefix}！「${name}」已加入地图${link ? `：${link}` : '。'}\n门面和菜单照片可在网页中补充。` };
+        return { text: `${prefix}！「${name}」已加入地图${link ? `：${link}` : '。'}\n门面和菜单照片可在网页中补充。${suffix}` };
     }
-    return { text: `${prefix}！${link ? `在地图中查看：${link}` : ''}\n门面和菜单照片可在网页中补充。` };
+    return { text: `${prefix}！${link ? `在地图中查看：${link}` : ''}\n门面和菜单照片可在网页中补充。${suffix}` };
 }
 
 function placeName(placeId) {
@@ -639,7 +644,7 @@ function confirmSubmission(ctx, { code = '', viaReply = false } = {}) {
     }
     const result = submitDraft(draft.id, draft.preview_request_id, ctx.now);
     if (result.status === 'rejected') return [withDraft({ text: result.reply }, draft)];
-    return [successReply(ctx, result.placeId, result.name || placeName(result.placeId), { replayed: result.status === 'replayed' })];
+    return [successReply(ctx, result.placeId, result.name || placeName(result.placeId), { replayed: result.status === 'replayed', tags: result.tags })];
 }
 
 // ---------- housekeeping ----------

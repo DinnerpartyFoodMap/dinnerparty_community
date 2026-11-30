@@ -25,12 +25,21 @@ router.get('/places', (req, res) => {
         const rows = db._raw.prepare(`SELECT id, name, category, description FROM Place p WHERE ${publicPlaceSql('p')}
             ${query ? 'AND (p.name LIKE ? OR p.category LIKE ?)' : ''} ORDER BY p.id DESC`)
             .all(...(query ? [`%${query}%`, `%${query}%`] : []));
+        const context = taste.tasteContext(db._raw, rows);
+        const reasons = { never_tried: 0, model_empty: 0, stale: 0 };
         const matched = [];
         for (const row of rows) {
-            const resolved = taste.resolvePlaceAxes(row, stored.get(row.id));
+            const entry = stored.get(row.id);
+            const resolved = taste.resolvePlaceAxes(row, entry, context);
+            if (resolved.source === 'unknown') {
+                if (!entry) reasons.never_tried++;
+                else if (entry.inputHash !== taste.classificationInputHash(row, context)) reasons.stale++;
+                else reasons.model_empty++;
+            }
             if (resolved.source === filter) matched.push({ place_id: row.id, name: row.name, category: row.category || '', ...resolved });
         }
-        res.json({ axes: taste.TASTE_AXES, total: matched.length, page, page_size: PAGE_SIZE, items: matched.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) });
+        const classifier = db._raw.prepare('SELECT last_success_at, last_error_at, last_error FROM TasteClassifierState WHERE id = 1').get();
+        res.json({ axes: taste.TASTE_AXES, reasons, classifier, total: matched.length, page, page_size: PAGE_SIZE, items: matched.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) });
     } catch (error) {
         res.locals.unhandledError = error;
         res.status(500).json({ error: '读取店铺分类失败，请稍后重试' });

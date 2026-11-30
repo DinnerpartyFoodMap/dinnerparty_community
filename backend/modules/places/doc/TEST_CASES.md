@@ -56,7 +56,9 @@
 
 ### PLC-C10 标签合并与待探索（待自动化）
 
-前置：`categoryMerges.json` 里一组源 → 保留标签，临时库含带源标签的地点与待处理申请。操作：网页 / Bot / 日记各新建一个带源标签的地点，`POST /categories` 新建源标签；对库运行 `categories:merge` 预览后 `--apply`；新建一个带“待探索”的地点。预期：新写入一律是保留的标签且去重、顺序不变；预览不改库，应用前有备份，只改 `Place.category` 与 pending 申请，不改 `updated_time` / `updated_by`；“待探索”地点没有创建者评分、不占配额，`rating_input_kind` 为 `none`。
+前置：临时库含公开、待审、搜索、合并和屏蔽标签。网页、Bot、日记建点、直接编辑、修改申请审核和连锁店 worker 都通过相同的分流服务。标签迁移预览、备份、重复运行、回滚跳过后改地点和系统标签保护见 `npm run test:place-tags` 与 `npm run test:chain-tags`。创建“待探索”地点仍不写创建者评分，`rating_input_kind` 为 `none`。
+
+`npm run test:place-tags` 对照改动前的档案哈希、结构化池、向量指纹和口味分类哈希，验证无搜索词的输入。另覆盖旧 App 标签接口、管理员权限、审计失败时回滚、别名拍平、隐藏词复活规则、单店十词上限、评论可见性和推荐语摘录。
 
 ### PLC-C12 修改申请的取代与最近修改（已有自动化：test:place-requests）
 

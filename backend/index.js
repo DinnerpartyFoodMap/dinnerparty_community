@@ -315,6 +315,7 @@ app.use(["/admin/exhibitions", "/api/admin/exhibitions"], requireAuth, require('
 app.use("/admin/skin-codes", requireAuth, require('./modules/admin/routes/adminSkinCodes'));
 app.use("/admin/feedback", requireAuth, require('./modules/admin/routes/adminFeedback'));
 app.use("/admin/taste-axes", requireAuth, require('./modules/admin/routes/adminTasteAxes'));
+app.use('/admin', require('./modules/admin/routes/adminTags'));
 
 
 init();
@@ -331,6 +332,8 @@ require('./modules/community/services/residentComments').resumeCommentModeration
 const stopPlaceRegionWorker = require('./modules/places/services/placeRegions').startPlaceRegionWorker();
 const stopPlaceChainWorker = require('./modules/places/services/placeChainTags').startPlaceChainWorker();
 const stopSearchProfileWorker = require('./modules/discovery/services/searchProfiles').startSearchProfileWorker();
+// 菜单照片抽菜名，写成隐藏搜索词（modules/discovery/doc/README.md）；MENU_TERM_WORKER=false 关闭
+const stopMenuTermWorker = require('./modules/discovery/services/menuSearchTerms').startMenuTermWorker();
 const stopUserVectorWorker = startUserVectorWorker();
 const stopRatingEvidenceWorker=require('./modules/ratings/services/ratingEvidence').startEvidenceWorker();
 const stopRatingTextWorker=require('./modules/ratings/services/ratingTextEvidence').startTextEvidenceWorker();
@@ -418,6 +421,7 @@ function gracefulShutdown(signal) {
     stopPlaceRegionWorker();
     stopPlaceChainWorker();
     stopSearchProfileWorker();
+    stopMenuTermWorker();
     if (qqBot) qqBot.stop();
     logger.notice('Backend shutdown started', { event: 'server.shutdown', signal });
     const forceExit = setTimeout(() => process.exit(1), 5000);

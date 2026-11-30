@@ -3,19 +3,15 @@
 const { createHash } = require('node:crypto');
 const service = require('../../../infrastructure/numericAlgorithmClient');
 const logger = require('../../../infrastructure/logger');
-const { markdownToPlainText } = require('../../places/services/markdownText');
+const { searchMaterials, searchMaterial, plainSearchDescription } = require('./placeSearchMaterial');
 const { publicPlaceSql } = require('../../places/services/placeVisibility');
 
 const BATCH_SIZE = 10;
 const RETRY_DELAYS = [60_000, 600_000, 3_600_000];
 const defaultDatabase = () => require('../../../infrastructure/database').db._raw;
 
-function plainSearchDescription(description) {
-    return markdownToPlainText(description).replace(/\s+/g, ' ').trim();
-}
-
-function profileInput(place, description = plainSearchDescription(place.description)) {
-    return { id: place.id, name: place.name ?? '', category: place.category ?? '', description };
+function profileInput(place, description, material = searchMaterial(place)) {
+    return { id: place.id, name: place.name ?? '', category: material.searchCategoryText, description: description === undefined ? material.profileDescription : description };
 }
 
 function searchProfileInputHash({ name, category, description }) {
@@ -33,17 +29,26 @@ function selectPendingSearchProfiles({
     const batch = [];
     if (limit <= 0) return batch;
     const restrictIds = ids === undefined ? '' : 'AND p.id IN (SELECT value FROM json_each(?))';
-    const bindings = ids === undefined ? [afterId] : [afterId, JSON.stringify(ids)];
-    for (const row of database.prepare(`${SELECT_PROFILES} AND p.id > ? ${restrictIds} ORDER BY p.id`).iterate(...bindings)) {
-        if (!inScope(row)) continue;
-        const input = profileInput(row);
-        const hash = searchProfileInputHash(input);
-        if (row.has_archive && hash === row.input_hash && profileVersion === row.profile_version) continue;
-        const sameAttempt = hash === row.attempt_hash && profileVersion === row.attempt_version;
-        const attempts = sameAttempt ? row.attempts : 0;
-        if (sameAttempt && (attempts >= RETRY_DELAYS.length || row.next_retry_at > now)) continue;
-        batch.push({ row, input, hash, attempts });
-        if (batch.length >= limit) break;
+    const select = database.prepare(`${SELECT_PROFILES} AND p.id > ? ${restrictIds} ORDER BY p.id LIMIT 128`);
+    const bindings = ids === undefined ? [] : [JSON.stringify(ids)];
+    let cursor = afterId;
+    while (batch.length < limit) {
+        const rows = select.all(cursor, ...bindings);
+        if (!rows.length) break;
+        cursor = rows.at(-1).id;
+        const scoped = rows.filter(inScope);
+        const materials = searchMaterials(database, scoped);
+        for (const row of scoped) {
+            const input = profileInput(row, undefined, materials.get(row.id));
+            const hash = searchProfileInputHash(input);
+            if (row.has_archive && hash === row.input_hash && profileVersion === row.profile_version) continue;
+            const sameAttempt = hash === row.attempt_hash && profileVersion === row.attempt_version;
+            const attempts = sameAttempt ? row.attempts : 0;
+            if (sameAttempt && (attempts >= RETRY_DELAYS.length || row.next_retry_at > now)) continue;
+            batch.push({ row, input, hash, attempts });
+            if (batch.length >= limit) break;
+        }
+        if (rows.length < 128) break;
     }
     return batch;
 }
@@ -114,7 +119,7 @@ async function runSearchProfileRound({
             const current = get.get(input.id);
             // A place edit or another backfill may have superseded this result.
             if (!current || stateFields.some((field) => current[field] !== row[field])
-                || searchProfileInputHash(profileInput(current)) !== hash) {
+                || searchProfileInputHash(profileInput(current, undefined, searchMaterial(current, database))) !== hash) {
                 stats.stale++;
                 continue;
             }

@@ -6,6 +6,7 @@ const { publicPlaceSql } = require('../../places/services/placeVisibility');
 const ai = require('../../../infrastructure/aiClients');
 const { recommendationReason, verifiedEvidence } = require('./recommendationReason');
 const { compileSearchQuery } = require('./searchFilter');
+const { searchMaterials } = require('./placeSearchMaterial');
 const { profileInput, searchProfileInputHash } = require('./searchProfiles');
 const service = require('../../../infrastructure/numericAlgorithmClient');
 
@@ -207,12 +208,14 @@ function structuredPool(database, center, bounds) {
         LEFT JOIN User uu ON p.updated_by = uu.id
         LEFT JOIN PlaceSearchProfile s ON s.place_id = p.id
         WHERE ${publicPlaceSql('p')} ${center ? 'AND p.latitude BETWEEN ? AND ?' : ''}
-        ${center ? 'ORDER BY p.id' : 'ORDER BY COALESCE(p.updated_time, p.created_time) DESC, p.id DESC LIMIT 3000'}`).iterate(...(center ? [center.lat - latitudeDelta, center.lat + latitudeDelta] : []));
+        ${center ? 'ORDER BY p.id' : 'ORDER BY COALESCE(p.updated_time, p.created_time) DESC, p.id DESC LIMIT 3000'}`).all(...(center ? [center.lat - latitudeDelta, center.lat + latitudeDelta] : []));
+    const materials = searchMaterials(database, rows);
     const pool = [];
     for (const { profile_hash, profile_version, profile_facts, profile_inferred, profile_closed, ...place } of rows) {
         const position = placePosition(place, center, bounds, viewRadius);
         if (center && (position.distance_km === null || position.distance_km > radius)) continue;
-        const input = profileInput(place);
+        const material = materials.get(place.id);
+        const input = profileInput(place, undefined, material);
         let profile = null;
         if (profile_hash && profile_facts && profile_inferred && profile_hash === searchProfileInputHash(input)) {
             profile = {
@@ -228,7 +231,8 @@ function structuredPool(database, center, bounds) {
             input: {
                 ...input,
                 description: [...input.description].slice(0, 600).join(''),
-                tags: canonicalCategoryNames(parseCategoryNames(place.category)),
+                tags: [...new Map([...canonicalCategoryNames(parseCategoryNames(place.category), database), ...material.terms]
+                    .map((name) => [name.toLowerCase(), name])).values()],
                 per_person_cost: Number.isFinite(perPersonCost) && perPersonCost >= 0 ? perPersonCost : null,
                 profile, avoided: isAvoidedPlace(place)
             }
@@ -374,6 +378,7 @@ async function searchSemanticPlaces(query, {
 }
 
 module.exports = {
+    structuredPool,
     searchSemanticPlaces,
     haversineDistanceKm,
     normalizeCenter,

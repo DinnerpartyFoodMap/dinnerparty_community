@@ -53,13 +53,6 @@ function loadInitialCategories() {
     }
 }
 
-function parseCategoryNames(value) {
-    return String(value || '')
-        .split(/[,，]/)
-        .map((item) => item.trim())
-        .filter(Boolean);
-}
-
 let rawDb;
 let vectorSearchAvailable = false;
 try {
@@ -604,10 +597,6 @@ function init() {
             created_time DATETIME DEFAULT CURRENT_TIMESTAMP
         );`);
 
-        const insertCategory = rawDb.prepare(
-            `INSERT OR IGNORE INTO Category (name, is_common, sort_order, created_by)
-             VALUES (?, ?, ?, ?)`
-        );
         const upsertSeedCategory = rawDb.prepare(
             `INSERT INTO Category (name, is_common, sort_order, created_by)
              VALUES (?, ?, ?, NULL)
@@ -626,15 +615,6 @@ function init() {
                 );
             });
 
-            const places = rawDb.prepare(
-                `SELECT category FROM Place
-                 WHERE category IS NOT NULL AND trim(category) <> ''`
-            ).all();
-            const existingNames = new Set();
-            places.forEach((place) => {
-                parseCategoryNames(place.category).forEach((name) => existingNames.add(name));
-            });
-            existingNames.forEach((name) => insertCategory.run(name, 0, 1000, null));
         });
         initializeCategories();
 
@@ -768,7 +748,9 @@ function init() {
         require('../modules/feedback/services/feedbackSchema').initFeedbackSchema(rawDb);
         require('../modules/places/services/placeRegionSchema').initPlaceRegionSchema(rawDb);
         require('../modules/places/services/placeChainTagSchema').initPlaceChainTagSchema(rawDb);
+        require('../modules/places/services/placeTagSchema').initPlaceTagSchema(rawDb);
         require('../modules/discovery/services/searchProfileSchema').initSearchProfileSchema(rawDb);
+        require('../modules/discovery/services/menuTermSchema').initMenuTermSchema(rawDb);
         require('../modules/venues/services/venueSchema').initVenueSchema(rawDb);
         require('../modules/rooms/services/roomSchema').initRoomSchema(rawDb);
         require('../modules/preferences/services/tasteAxes').initTasteAxesSchema(rawDb);

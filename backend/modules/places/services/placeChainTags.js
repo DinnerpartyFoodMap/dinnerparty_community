@@ -5,7 +5,8 @@ const logger = require('../../../infrastructure/logger');
 const { markdownToPlainText } = require('./markdownText');
 const { publicPlaceSql } = require('./placeVisibility');
 const { CHAIN_TAG, chainNameKey, hasChainTag, stripChainTag } = require('./chainTagText');
-const { normalizeCategoryList, syncCategoryRegistry, PLACE_CATEGORY_MAX_LENGTH } = require('./categoryMerges');
+const { resolveTagInput, wakeTagConsumers } = require('./placeTags');
+const { normalizeCategoryList, PLACE_CATEGORY_MAX_LENGTH } = require('./categoryMerges');
 const rules = require('../chainTagRules.json');
 
 const CHAIN_SYSTEM_PROMPT = `你是“东方饭联地图”的连锁店识别器，逐个判断地点是不是连锁品牌的门店。
@@ -218,21 +219,23 @@ function applyPendingTags({ database = defaultDatabase(), minConfidence = readCh
         WHERE c.verdict = 'chain' AND c.confidence >= ? AND c.tag_applied = 0 AND c.suppressed = 0 AND ${publicPlaceSql('p')}
         ORDER BY c.place_id`);
     const get = database.prepare(`${PLACE_CHECKS_SQL} WHERE p.id = ?`);
-    const update = database.prepare('UPDATE Place SET category = ? WHERE id = ?');
+    const update = database.prepare('UPDATE Place SET category = ?, has_vector = 0 WHERE id = ?');
     const applied = database.prepare('UPDATE PlaceChainCheck SET tag_applied = 1, applied_at = ?, updated_at = ? WHERE place_id = ?');
-    return database.transaction(() => {
+    const ids = database.transaction(() => {
         const now = Date.now();
-        let count = 0;
+        const changed = [];
         for (const { place_id } of select.all(minConfidence)) {
             const category = pendingTagCategory(get.get(place_id), minConfidence);
             if (category === null) continue;
-            update.run(category, place_id);
+            const tags = resolveTagInput(database, place_id, category, null);
+            update.run(tags.value, place_id);
             applied.run(now, now, place_id);
-            count++;
+            changed.push(place_id);
         }
-        if (count) syncCategoryRegistry([CHAIN_TAG], null, database);
-        return count;
+        return changed;
     }).immediate();
+    if (ids.length && database === defaultDatabase()) wakeTagConsumers(database);
+    return ids.length;
 }
 
 async function runPlaceChainRound({ database = defaultDatabase(), complete, config = readChainTagConfig(),

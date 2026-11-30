@@ -73,11 +73,14 @@ const check = (id) => sql.prepare('SELECT * FROM PlaceChainCheck WHERE place_id=
 const setCategory = (id, category) => sql.prepare('UPDATE Place SET category=? WHERE id=?').run(category, id);
 const pickIds = (options = {}) => selectPendingPlaces({ database: sql, now: NOW, ...options }).map(({ id }) => id);
 
+const { parseCategoryNames } = require('../../modules/places/services/categoryMerges');
+
 function place(name, {
     category = '面馆', status = 'visible', date = old,
     description = '这里有真材实料的手工面条和每日现熬的浓郁牛肉汤。',
     updatedBy = 'owner', updatedTime = '2026-01-01 00:00:00', hasVector = 1
 } = {}) {
+    for (const tag of parseCategoryNames(category)) sql.prepare('INSERT OR IGNORE INTO Category(name) VALUES(?)').run(tag);
     const insert = sql.prepare(`INSERT INTO Place(name, category, description, moderation_status, created_time,
         creator_id, updated_by, updated_time, has_vector, latitude, longitude)
         VALUES (?, ?, ?, ?, ?, 'owner', ?, ?, ?, 23.1, 113.2)`);
@@ -448,9 +451,9 @@ function categoryTags(prefix, count, width) {
 
         const applied = await round(noModel, { config: { mode: 'apply', minConfidence: 0.8 }, applyOnly: true });
         assert.equal(applied.applied, 3);
-        assert.deepEqual(row(normal), { ...before.get(normal), category: '面馆, 连锁店' });
-        assert.deepEqual(row(empty), { ...before.get(empty), category: CHAIN_TAG });
-        assert.deepEqual(row(threshold), { ...before.get(threshold), category: '小吃, 连锁店' });
+        assert.deepEqual(row(normal), { ...before.get(normal), category: '面馆, 连锁店', has_vector: 0 });
+        assert.deepEqual(row(empty), { ...before.get(empty), category: CHAIN_TAG, has_vector: 0 });
+        assert.deepEqual(row(threshold), { ...before.get(threshold), category: '小吃, 连锁店', has_vector: 0 });
         assert.deepEqual(row(low), before.get(low));
         assert.deepEqual(row(manual), before.get(manual));
         assert.equal(check(normal).tag_applied, 1);
@@ -651,7 +654,7 @@ function categoryTags(prefix, count, width) {
         assert.deepEqual([stats.selected, stats.applied], [0, 3]);
         assert.deepEqual(observed, [revision, revision, revision]);
         assert.equal(clock(), revision + 3);
-        assert.deepEqual(ids.map(row), before.map((item) => ({ ...item, category: `${item.category}, ${CHAIN_TAG}` })));
+        assert.deepEqual(ids.map(row), before.map((item) => ({ ...item, category: `${item.category}, ${CHAIN_TAG}`, has_vector: 0 })));
         assert.equal(check(backlogOnly), undefined);
         const again = await round(noModel, { config: { mode: 'apply', minConfidence: 0.8 }, applyOnly: true });
         assert.equal(again.applied, 0);

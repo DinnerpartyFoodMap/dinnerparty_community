@@ -93,8 +93,9 @@ async function main(){
     });
     await check('edit rechecks current admin permission after summary await',async()=>{
         const express=require('express');sql.prepare("UPDATE User SET admin_level='YUYUKO' WHERE id='editor'").run();
+        const authenticate=(req,_res,next)=>{req.user=sql.prepare("SELECT * FROM User WHERE id='editor'").get();next();};
         const route=load('../../modules/places/routes/places.js',{
-            '../../accounts/middleware/auth':{requireAuth:(req,_res,next)=>{req.user=sql.prepare("SELECT * FROM User WHERE id='editor'").get();next();},attachViewer:(_req,_res,next)=>next()},
+            '../../accounts/middleware/auth':{requireAuth:authenticate,requireAuthWithCode:authenticate,attachViewer:(_req,_res,next)=>next()},
             '../../ratings/services/ratingSummaryAdapter':{ensureRatingSummaries:async()=>{sql.prepare("UPDATE User SET admin_level=NULL WHERE id='editor'").run();}}
         });
         const app=express();app.use(express.json());app.use('/places',route);const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});

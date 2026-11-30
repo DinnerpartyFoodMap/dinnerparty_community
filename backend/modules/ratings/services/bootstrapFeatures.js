@@ -1,20 +1,25 @@
 // Portable features: no external identities, current GPS or assumed brands.
 const {stripChainTag}=require('../../places/services/chainTagText');
+const taste=require('../../preferences/services/tasteAxes');
+const defaultDatabase=()=>require('../../../infrastructure/database').db._raw;
 const AXES=['homestyle','noodles','hotpotBbq','dessert','drinks','foreign'];
 const ENGLISH={homestyle:['chinese'],noodles:['fast food','sandwich','pizza','hamburger','chicken','breakfast'],hotpotBbq:['barbecue','korean bbq','hot pot','hotpot'],dessert:['cake','bakery','ice cream','icecream','dessert'],drinks:['coffee','tea','cafe','café'],foreign:['japanese','korean','thai','italian','mexican','american','steak']};
-function axes(place){
- const category=stripChainTag(place.category);
- const result=new Set(require('../../preferences/services/tasteAxes').ruleAxes({...place,category}));
- const text=String(category||place.style||'').toLowerCase();
+function classifyAxes(place,context){
+ const result=new Set(taste.ruleAxes(place,context));
+ const text=String(place.category||place.style||'').toLowerCase();
  for(const axis of AXES)if(ENGLISH[axis].some(word=>text.includes(word)))result.add(axis);
  return AXES.map(axis=>result.has(axis)?1:0);
 }
+function axes(place){return classifyAxes({...place,category:stripChainTag(place.category)});}
 function fractional(vector){const n=vector.reduce((a,b)=>a+b,0);return n?vector.map(x=>x/n):vector;}
 function median(values){if(!values.length)return null;const x=values.slice().sort((a,b)=>a-b),m=Math.floor(x.length/2);return x.length%2?x[m]:(x[m-1]+x[m])/2;}
 function distanceKm(a,b){const rad=x=>x*Math.PI/180,dlat=rad(b[0]-a[0]),dlng=rad(b[1]-a[1]),h=Math.sin(dlat/2)**2+Math.cos(rad(a[0]))*Math.cos(rad(b[0]))*Math.sin(dlng/2)**2;return 12742*Math.asin(Math.min(1,Math.sqrt(h)));}
 function coordinate(place){const a=place.latitude,b=place.longitude;return a!=null&&b!=null&&Number.isFinite(Number(a))&&Number.isFinite(Number(b))&&Math.abs(a)<=90&&Math.abs(b)<=180?[Number(a),Number(b)]:null;}
-function createFeatures(places,ratings,viewerId=null,asOf=Date.now()){
- const byId=new Map(places.map(p=>[p.id,p])),vectors=new Map(places.map(p=>[p.id,axes(p)]));
+function createFeatures(places,ratings,viewerId=null,asOf=Date.now(),database=defaultDatabase()){
+ const byId=new Map(places.map(place=>[place.id,place]));
+ const axisPlaces=places.map(place=>({...place,category:stripChainTag(place.category)}));
+ const context=taste.tasteContext(database,axisPlaces);
+ const vectors=new Map(axisPlaces.map(place=>[place.id,classifyAxes(place,context)]));
  ratings=ratings.filter(r=>Number(r.created_at??r.updated_at??0)<=asOf);
  const global=AXES.map(()=>0);let globalCount=0;
  for(const rating of ratings){const vector=vectors.get(rating.place_id);if(!vector)continue;fractional(vector).forEach((v,k)=>global[k]+=v);globalCount++;}

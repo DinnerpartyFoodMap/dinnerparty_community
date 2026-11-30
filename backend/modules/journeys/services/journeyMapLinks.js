@@ -83,14 +83,17 @@ function createPlace(userId,stop,link) {
     // The same name at the same position exists only once: link it instead of adding a second marker.
     const samePosition=require('../../places/services/placeService').findSamePositionPlace(name,stop.lat,stop.lng);
     if(samePosition)return {place_id:samePosition.id,created:false};
-    const category=require('../../places/services/categoryMerges').canonicalCategoryName(string(stop.category,16).replace(/[<>,，]/g,''));
+    const input = string(stop.category, 240).replace(/<[^>]*>/g, '');
     const id=Number(sql.prepare(`INSERT INTO Place(name,description,latitude,longitude,category,creator_id,updated_time,updated_by,address)
-        VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP,?,?)`).run(name,'',stop.lat,stop.lng,category,userId,userId,string(stop.address,250)||null).lastInsertRowid);
+        VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP,?,?)`).run(name,'',stop.lat,stop.lng,'',userId,userId,string(stop.address,250)||null).lastInsertRowid);
     // The diary holds the description, so the moderation check skips the brief-description rule for these markers.
     registerNewPlaceSync(id,userId,'diary');
-    if(category)sql.prepare('INSERT OR IGNORE INTO Category(name,is_common,sort_order,created_by) VALUES(?,0,1000,?)').run(category,userId);
+    const { value: category } = require('../../places/services/placeTags').resolveTagInput(sql, id, input, userId);
+    if (category) sql.prepare('UPDATE Place SET category = ? WHERE id = ?').run(category, id);
     // Same creator rating as other creation paths; a duplicate below deletes the place and cascades it away.
-    insertCreationRating(id,userId,defaultCreationScore(category),Date.now(),'creation_default');
+    if (!require('../../ratings/services/ratingWarning').hasExploreTag(category)) {
+        insertCreationRating(id,userId,defaultCreationScore(category),Date.now(),'creation_default');
+    }
     require('../../places/services/placeRevisions').recordPlaceRevision({placeId:id,authorId:userId,path:'diary'});
     if(external){
         const inserted=sql.prepare('INSERT OR IGNORE INTO PlaceExternalIdentity(provider,external_id,place_id,created_at) VALUES(?,?,?,?)').run('amap',external,id,now());

@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const { decodeVector } = require('./vectorCodec');
 const { completeDeepseekJson, hasDeepseekConfiguration } = require('../../../infrastructure/aiClients');
+const { searchMaterials } = require('../../discovery/services/placeSearchMaterial');
 const { parseCategoryNames } = require('../../places/services/categoryMerges');
 const { publicPlaceSql } = require('../../places/services/placeVisibility');
 const { classifyRatingEvidence } = require('../../ratings/services/ratingSourcePolicy');
@@ -75,10 +76,32 @@ function containsAny(text, words) {
     return words.some((word) => value.includes(word.toLowerCase()));
 }
 
-/** 规则分类：返回轴数组（可能为空，表示规则判断不了） */
-function ruleAxes({ category, name } = {}) {
+const tasteDescription = (description) => String(description || '');
+const categoryAxesSupport = new WeakMap();
+
+function tasteContext(database, places) {
+    if (!categoryAxesSupport.has(database)) {
+        categoryAxesSupport.set(database, database.pragma('table_info(Category)').some(({ name }) => name === 'axes'));
+    }
+    const tagAxes = new Map();
+    if (categoryAxesSupport.get(database)) {
+        for (const { name, axes } of database.prepare('SELECT name, axes FROM Category WHERE axes IS NOT NULL').iterate()) {
+            tagAxes.set(name.toLowerCase(), normalizeAxes(JSON.parse(axes)));
+        }
+    }
+    return { materials: searchMaterials(database, places, tasteDescription), tagAxes };
+}
+
+/** 规则分类：返回轴数组，空数组表示规则判断不了。默认 context 只适合单店调用，批量调用必须传入共享 context。 */
+function ruleAxes(place = {}, context = tasteContext(defaultDatabase(), [place])) {
+    const { category, name, id } = place;
     const axes = new Set();
-    for (const tag of parseCategoryNames(category)) {
+    for (const tag of [...parseCategoryNames(category), ...context.materials.get(id).terms]) {
+        const override = context.tagAxes.get(tag.toLowerCase());
+        if (override) {
+            for (const axis of override) axes.add(axis);
+            continue;
+        }
         for (const axis of TASTE_AXES) {
             if (containsAny(tag, CATEGORY_RULES[axis]) && !containsAny(tag, CATEGORY_RULE_EXCLUDES[axis] || [])) axes.add(axis);
         }
@@ -95,9 +118,10 @@ function normalizeAxes(value) {
 }
 
 /** 交给模型的内容摘要：店名、分类、简介变了就重新判断 */
-function classificationInputHash(place) {
+function classificationInputHash(place, context = tasteContext(defaultDatabase(), [place])) {
+    const { searchCategoryText, profileDescription } = context.materials.get(place.id);
     return crypto.createHash('sha1')
-        .update(JSON.stringify([CLASSIFIER_VERSION, place.name || '', place.category || '', String(place.description || '').slice(0, 300)]))
+        .update(JSON.stringify([CLASSIFIER_VERSION, place.name || '', searchCategoryText, profileDescription.slice(0, 300)]))
         .digest('hex');
 }
 
@@ -115,11 +139,11 @@ function storedClasses(database = defaultDatabase()) {
  * 一家店属于哪几轴：人工纠正 > 规则 > 模型。
  * 返回 { axes, source }，source 为 manual / rule / llm / unknown（unknown 时 axes 为空）
  */
-function resolvePlaceAxes(place, stored) {
+function resolvePlaceAxes(place, stored, context = tasteContext(defaultDatabase(), [place])) {
     if (stored && stored.source === 'manual') return { axes: stored.axes, source: 'manual' };
-    const rules = ruleAxes(place);
+    const rules = ruleAxes(place, context);
     if (rules.length) return { axes: rules, source: 'rule' };
-    if (stored && stored.source === 'llm' && stored.inputHash === classificationInputHash(place) && stored.axes.length) {
+    if (stored && stored.source === 'llm' && stored.inputHash === classificationInputHash(place, context) && stored.axes.length) {
         return { axes: stored.axes, source: 'llm' };
     }
     return { axes: [], source: 'unknown' };
@@ -130,10 +154,9 @@ function placeAxesMap(placeIds, database = defaultDatabase()) {
     if (!placeIds.length) return result;
     const stored = storedClasses(database);
     const select = database.prepare('SELECT id, name, category, description FROM Place WHERE id = ?');
-    for (const id of placeIds) {
-        const place = select.get(id);
-        if (place) result.set(id, { place, ...resolvePlaceAxes(place, stored.get(id)) });
-    }
+    const places = placeIds.map((id) => select.get(id)).filter(Boolean);
+    const context = tasteContext(database, places);
+    for (const place of places) result.set(place.id, { place, ...resolvePlaceAxes(place, stored.get(place.id), context) });
     return result;
 }
 
@@ -273,6 +296,7 @@ async function buildAxisPrototypes(database, now) {
     for(const row of rows)for(let j=0;j<mean.length;j++)mean[j]+=row.vector[j];
     for(let j=0;j<mean.length;j++)mean[j]/=rows.length;
     const stored = storedClasses(database);
+    const context = tasteContext(database, rows);
     const sums = TASTE_AXES.map(() => new Float64Array(mean.length));
     const counts = TASTE_AXES.map(() => 0);
     const pool = [];
@@ -281,7 +305,7 @@ async function buildAxisPrototypes(database, now) {
         const vector = row.vector;
         const centered = Float64Array.from(vector, (value, index) => value - mean[index]);
         pool.push(centered);
-        const { axes } = resolvePlaceAxes(row, stored.get(row.id));
+        const { axes } = resolvePlaceAxes(row, stored.get(row.id), context);
         axes.forEach((axis) => {
             const k = TASTE_AXES.indexOf(axis);
             for (let index = 0; index < centered.length; index += 1) sums[k][index] += centered[index] / axes.length;
@@ -493,7 +517,8 @@ function placeTasteClass(placeId, database = defaultDatabase()) {
     const place = database.prepare('SELECT id, name, category, description FROM Place WHERE id = ?').get(placeId);
     if (!place) return null;
     const stored = storedClasses(database).get(place.id);
-    return { place_id: place.id, ...resolvePlaceAxes(place, stored), rule_axes: ruleAxes(place) };
+    const context = tasteContext(database, [place]);
+    return { place_id: place.id, ...resolvePlaceAxes(place, stored, context), rule_axes: ruleAxes(place, context) };
 }
 
 // ---- 模型辅助分类（后台） ----
@@ -515,11 +540,13 @@ function pendingLlmPlaces(limit, database = defaultDatabase()) {
     const stored = storedClasses(database);
     const pending = [];
     const cursor = classificationCursor.get(database) || 0;
-    for (const place of database.prepare(`SELECT id, name, category, description FROM Place p WHERE ${publicPlaceSql('p')} ORDER BY (id > ?) DESC, id ASC`).iterate(cursor)) {
+    const rows = database.prepare(`SELECT id, name, category, description FROM Place p WHERE ${publicPlaceSql('p')} ORDER BY (id > ?) DESC, id ASC`).all(cursor);
+    const context = tasteContext(database, rows);
+    for (const place of rows) {
         const entry = stored.get(place.id);
         if (entry && entry.source === 'manual') continue;
-        if (ruleAxes(place).length) continue;
-        if (entry && entry.source === 'llm' && entry.inputHash === classificationInputHash(place)) continue;
+        if (ruleAxes(place, context).length) continue;
+        if (entry && entry.source === 'llm' && entry.inputHash === classificationInputHash(place, context)) continue;
         pending.push(place);
         if (pending.length >= limit) break;
     }
@@ -527,15 +554,21 @@ function pendingLlmPlaces(limit, database = defaultDatabase()) {
 }
 
 async function classifyBatchWithLlm(places, database = defaultDatabase(), complete = completeDeepseekJson) {
-    const payload = places.map((place) => ({
-        id: place.id,
-        name: String(place.name || '').slice(0, 60),
-        category: String(place.category || '').slice(0, 80),
-        description: String(place.description || '').replace(/\s+/g, ' ').slice(0, 200)
-    }));
+    const context = tasteContext(database, places);
+    const hashes = new Map();
+    const payload = places.map((place) => {
+        const { searchCategoryText, profileDescription } = context.materials.get(place.id);
+        hashes.set(place.id, classificationInputHash(place, context));
+        return {
+            id: place.id,
+            name: String(place.name || '').slice(0, 60),
+            category: searchCategoryText.slice(0, 80),
+            description: profileDescription.replace(/\s+/g, ' ').slice(0, 200)
+        };
+    });
     const answer = await complete({ system: LLM_SYSTEM, user: JSON.stringify({ places: payload }), maxTokens: 1200 });
     const results = Array.isArray(answer?.results) ? answer.results : null;
-    if (!results) return 0;
+    if (!results) throw new Error('口味分类模型返回格式无效');
     const byId = new Map(results.filter((item) => item && Number.isSafeInteger(item.id) && Array.isArray(item.axes) && item.axes.every(axis => typeof axis === 'string') && (item.axes.length === 0 || normalizeAxes(item.axes).length > 0)).map((item) => [item.id, normalizeAxes(item.axes)]));
     const write = database.prepare(`INSERT INTO PlaceTasteClass (place_id, axes, source, input_hash, updated_at) VALUES (?, ?, 'llm', ?, ?)
         ON CONFLICT(place_id) DO UPDATE SET axes = excluded.axes, source = 'llm', input_hash = excluded.input_hash, updated_at = excluded.updated_at
@@ -547,11 +580,14 @@ async function classifyBatchWithLlm(places, database = defaultDatabase(), comple
             // 模型没回这家店时不写，下次再试；回了空数组就记为“未知”，内容不变就不再问
             if (!byId.has(place.id)) continue;
             const current = database.prepare(`SELECT * FROM Place p WHERE id=? AND ${publicPlaceSql('p')}`).get(place.id);
-            if (!current || classificationInputHash(current) !== classificationInputHash(place)) continue;
-            write.run(place.id, JSON.stringify(byId.get(place.id)), classificationInputHash(place), now);
+            if (!current) continue;
+            const latest = tasteContext(database, [current]);
+            const hash = hashes.get(place.id);
+            if (classificationInputHash(current, latest) !== hash || ruleAxes(current, latest).length) continue;
+            write.run(place.id, JSON.stringify(byId.get(place.id)), hash, now);
             written += 1;
         }
-    })();
+    }).immediate();
     if (written) {
         populationCache = null;
         prototypeCache = null;
@@ -559,15 +595,18 @@ async function classifyBatchWithLlm(places, database = defaultDatabase(), comple
     return written;
 }
 
-async function runLlmClassification(database = defaultDatabase()) {
-    if (!hasDeepseekConfiguration()) return 0;
+async function runLlmClassification(database = defaultDatabase(), complete) {
+    if (!complete && !hasDeepseekConfiguration()) return 0;
     const places = pendingLlmPlaces(LLM_PER_RUN, database);
     if (places.length) classificationCursor.set(database, places[places.length - 1].id);
     let written = 0;
     for (let index = 0; index < places.length; index += LLM_BATCH) {
         try {
-            written += await classifyBatchWithLlm(places.slice(index, index + LLM_BATCH), database);
+            written += await classifyBatchWithLlm(places.slice(index, index + LLM_BATCH), database, complete);
+            database.prepare('UPDATE TasteClassifierState SET last_success_at = CURRENT_TIMESTAMP WHERE id = 1').run();
         } catch (error) {
+            database.prepare('UPDATE TasteClassifierState SET last_error_at = CURRENT_TIMESTAMP, last_error = ? WHERE id = 1')
+                .run(String(error.message || error).slice(0, 500));
             console.warn('Taste axis classification failed:', error.message);
             // A failed batch must not prevent later pending shops from being classified.
         }
@@ -575,22 +614,41 @@ async function runLlmClassification(database = defaultDatabase()) {
     return written;
 }
 
+let wakeClassification;
+
+function wakeTasteClassificationWorker() {
+    wakeClassification?.();
+}
+
 function startTasteClassificationWorker() {
     let running = false;
+    let pending = false;
+    let stopped = false;
     const tick = () => {
-        if (running) return;
+        if (stopped) return;
+        if (running) { pending = true; return; }
         running = true;
-        runLlmClassification().catch(() => { }).finally(() => { running = false; });
+        runLlmClassification().catch(() => { }).finally(() => {
+            running = false;
+            if (pending) { pending = false; tick(); }
+        });
     };
+    wakeClassification = () => { setImmediate(tick).unref?.(); };
     const first = setTimeout(tick, 30 * 1000);
     const interval = setInterval(tick, LLM_INTERVAL_MS);
     first.unref?.();
     interval.unref?.();
-    return () => { clearTimeout(first); clearInterval(interval); };
+    return () => { stopped = true; wakeClassification = undefined; clearTimeout(first); clearInterval(interval); };
 }
 
 function initTasteAxesSchema(database) {
+    // The tag schema may have added the column since a pre-init read on this connection.
+    if (categoryAxesSupport.get(database) === false) categoryAxesSupport.delete(database);
     database.exec(`
+      CREATE TABLE IF NOT EXISTS TasteClassifierState (
+        id INTEGER PRIMARY KEY CHECK(id=1), last_success_at TEXT, last_error_at TEXT, last_error TEXT
+      );
+      INSERT OR IGNORE INTO TasteClassifierState(id) VALUES (1);
       CREATE TABLE IF NOT EXISTS PlaceTasteClass (
         place_id INTEGER PRIMARY KEY REFERENCES Place(id) ON DELETE CASCADE,
         axes TEXT NOT NULL,
@@ -613,6 +671,21 @@ function initTasteAxesSchema(database) {
     triggers('Place',[['insert','INSERT'],['update','UPDATE OF name,category,description,moderation_status,has_vector,vector_updated_at'],['delete','DELETE']],true);
     for(const table of ['PlaceRating','RatingRevision','Favorite','UserTastePreference','UserBehaviorEvent'])triggers(table,[['insert','INSERT'],['update','UPDATE'],['delete','DELETE']],false);
     triggers('User',[['ban','UPDATE OF is_banned'],['delete','DELETE']],false);
+    database.exec(`
+        CREATE TRIGGER IF NOT EXISTS taste_clock_category_axes AFTER UPDATE OF axes, status, merge_target_id ON Category
+        WHEN OLD.axes IS NOT NEW.axes OR OLD.status IS NOT NEW.status OR OLD.merge_target_id IS NOT NEW.merge_target_id
+        BEGIN UPDATE TasteAxisClock SET evidence_revision=evidence_revision+1, prototype_revision=prototype_revision+1 WHERE id=1; END;
+        CREATE TRIGGER IF NOT EXISTS taste_clock_category_insert AFTER INSERT ON Category WHEN NEW.axes IS NOT NULL
+        BEGIN UPDATE TasteAxisClock SET evidence_revision=evidence_revision+1, prototype_revision=prototype_revision+1 WHERE id=1; END;
+        CREATE TRIGGER IF NOT EXISTS taste_clock_category_delete AFTER DELETE ON Category WHEN OLD.axes IS NOT NULL
+        BEGIN UPDATE TasteAxisClock SET evidence_revision=evidence_revision+1, prototype_revision=prototype_revision+1 WHERE id=1; END;
+    `);
+    const relevant = (row) => `${row}.source IN ('tag','admin')`;
+    for (const [event, when] of [['INSERT', relevant('NEW')], ['DELETE', relevant('OLD')],
+        ['UPDATE', `(${relevant('OLD')}) OR (${relevant('NEW')})`]]) {
+        database.exec(`CREATE TRIGGER IF NOT EXISTS taste_clock_search_term_${event} AFTER ${event} ON PlaceSearchTerm WHEN ${when}
+            BEGIN UPDATE TasteAxisClock SET evidence_revision=evidence_revision+1, prototype_revision=prototype_revision+1 WHERE id=1; END`);
+    }
 }
 
 module.exports = {
@@ -621,6 +694,8 @@ module.exports = {
     FAVORITE_WEIGHT,
     PRIOR_WEIGHT,
     initTasteAxesSchema,
+    tasteContext,
+    wakeTasteClassificationWorker,
     ruleAxes,
     resolvePlaceAxes,
     hasVectorSearch,

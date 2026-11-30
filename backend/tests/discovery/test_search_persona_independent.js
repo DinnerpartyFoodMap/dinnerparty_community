@@ -158,9 +158,11 @@ function placeRow(id, overrides = {}) {
 
 function fakeDatabase(rows, distances = {}) {
     return {
+        pragma: () => [],
         prepare(sql) {
+            if (sql.includes('sqlite_master')) return { get: () => undefined };
             if (sql.includes('FROM Place p')) {
-                return { iterate: () => rows[Symbol.iterator]() };
+                return { all: () => rows };
             }
             if (sql.includes('FROM place_vectors')) {
                 return {

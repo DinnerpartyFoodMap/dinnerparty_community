@@ -1,6 +1,8 @@
 const service = require('../../../infrastructure/numericAlgorithmClient');
 const { parseCategoryNames, canonicalCategoryNames } = require('../../places/services/categoryMerges');
 
+const { searchMaterials, searchMaterial } = require('./placeSearchMaterial');
+
 const MAX_TAGS = 5;
 const MAX_COST = 100000;
 const defaultDatabase = () => require('../../../infrastructure/database').db._raw;
@@ -12,8 +14,17 @@ let categoryCache = null;
 function knownCategories(database = defaultDatabase(), now = Date.now()) {
     if (categoryCache && categoryCache.database === database && now - categoryCache.at < CATEGORY_TTL_MS) return categoryCache.names;
     const counts = new Map();
-    for (const { category } of database.prepare(`SELECT category FROM Place WHERE moderation_status = 'visible'`).iterate()) {
-        for (const name of canonicalCategoryNames(parseCategoryNames(category))) counts.set(name, (counts.get(name) || 0) + 1);
+    const rows = database.prepare("SELECT id, category FROM Place WHERE moderation_status = 'visible'").all();
+    const materials = searchMaterials(database, rows);
+    const spellings = new Map();
+    for (const { id, category } of rows) {
+        const names = new Set([...canonicalCategoryNames(parseCategoryNames(category), database),
+            ...materials.get(id).terms].map((name) => {
+            const key = name.toLowerCase();
+            if (!spellings.has(key)) spellings.set(key, name);
+            return spellings.get(key);
+        }));
+        for (const name of names) counts.set(name, (counts.get(name) || 0) + 1);
     }
     const names = [...counts.entries()]
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'))
@@ -47,7 +58,7 @@ function searchFilterPredicate(filter) {
     if (!filter) return null;
     const { matchesFilter } = require('../../places/services/placeList');
     const rule = { tags: filter.tags || [], excludeTags: filter.exclude_tags || [], minCost: filter.min_cost ?? null, maxCost: filter.max_cost ?? null };
-    return (place) => matchesFilter(place, rule);
+    return (place) => matchesFilter(place, rule, searchMaterial(place).terms);
 }
 
 async function compileSearchQuery(query, { database = defaultDatabase(), useCache = true } = {}) {
@@ -57,4 +68,8 @@ async function compileSearchQuery(query, { database = defaultDatabase(), useCach
     return plan;
 }
 
-module.exports = { normalizeSearchFilter, searchFilterPredicate, knownCategories, compileSearchQuery };
+function invalidateKnownCategories(database) {
+    if (categoryCache?.database === database) categoryCache = null;
+}
+
+module.exports = { invalidateKnownCategories, normalizeSearchFilter, searchFilterPredicate, knownCategories, compileSearchQuery };

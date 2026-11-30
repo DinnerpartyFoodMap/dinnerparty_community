@@ -2,6 +2,7 @@ const { db } = require('../../../infrastructure/database');
 const { insertAdminAction } = require('../../admin/services/adminAudit');
 const { normalizeImageUrls } = require('../../media/services/imageUrls');
 const { normalizePlaceCoordinates, normalizePlaceDescription, checkPlaceDescriptionMinLength, placeDescriptionChanged } = require('./placeService');
+const { normalizeCategoryList, PLACE_CATEGORY_MAX_LENGTH } = require('./categoryMerges');
 const { isPublicPlace } = require('./placeVisibility');
 
 function placeRequestFailure(status, code, message) {
@@ -36,6 +37,13 @@ const createTransaction = db._raw.transaction(({ placeId, requesterId, proposed,
         const tooShort = placeDescriptionChanged(normalized.value, place.description) && checkPlaceDescriptionMinLength(normalized.value);
         if (tooShort) throw placeRequestFailure(400, 'PLACE_DESCRIPTION_TOO_SHORT', tooShort.error);
         description = { description: normalized.value };
+    }
+    if (proposed.category != null) {
+        if (typeof proposed.category !== 'string' || proposed.category.trim().length > PLACE_CATEGORY_MAX_LENGTH) {
+            throw placeRequestFailure(400, 'invalid_tag', '分类必须是 240 个字符以内的文本');
+        }
+        const category = normalizeCategoryList(proposed.category);
+        if (category.error) throw placeRequestFailure(400, 'invalid_tag', category.error);
     }
     const content = Object.fromEntries(Object.entries(proposed).filter(([key]) => PLACE_REQUEST_FIELDS.includes(key)));
     if (!Object.keys(content).length) throw placeRequestFailure(400, 'EMPTY_PLACE_REQUEST', '没有可修改的内容');
