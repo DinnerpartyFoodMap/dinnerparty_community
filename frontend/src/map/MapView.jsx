@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
 import * as MapUtils from "./utils";
 import * as Api from "../api/client";
-import { EMPTY_PLACE_FILTER, matchesPlaceFilter, placeFilterFromAi, placeFilterSnapshot } from "../places/placeFilter";
+import { EMPTY_PLACE_FILTER, matchesPlaceFilter, placeFilterSnapshot } from "../places/placeFilter";
+import { normalizeAiRecommendations } from "../discovery/aiRecommendations.js";
 import { loadPlaceRegions, regionBounds } from "../places/placeRegions";
 import { MarkerLayerController } from "./MarkerLayerController";
 import { installPinchGuard } from "./pinchGuard";
@@ -1840,11 +1841,7 @@ export default function MapView({
             ?.then((result) => {
                 if (requestId !== searchRequestIdRef.current) return;
                 // AI 从原话里读出的筛选（标签 / 人均）已由后端套用在推荐上；这里只带上它，好在推荐上方说明，地图筛选不变
-                const appliedFilter = placeFilterFromAi(result?.filter);
-                resolvedRecommendations = (Array.isArray(result?.recommendations)
-                    ? result.recommendations.filter((recommendation) => recommendation?.place).slice(0, 3)
-                    : (result?.recommendation?.place ? [result.recommendation] : []))
-                    .map((recommendation) => ({ ...recommendation, applied_filter: appliedFilter }));
+                resolvedRecommendations = normalizeAiRecommendations(result);
                 setAiRecommendations(resolvedRecommendations);
                 if (fastSettled && resolvedRecommendations.length) publishResults(baseData, resolvedRecommendations);
             })

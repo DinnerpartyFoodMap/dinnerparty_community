@@ -6,7 +6,7 @@ hooks/useSearchPanel 控制搜索面板；components/RandomFoodPanel 与 AlongRo
 
 中心选择放在地点详情与查看/换一家按钮之间：网页和 Android 复用列表的 `map/MapCenterMenu.jsx`（我的位置、地图中心、已选位置、在地图上选），iOS 由 `random-center` section 在同一位置渲染系统 Menu，回传 `center:<选项>`。选择中心后开启新轮次；「再换一家」沿用当前中心。不再显示独立的「按当前地图中心重新抽取」。iOS 地点信息卡用 `FM.scrim` 深底和 `FM.onScrim` 白字，简介用 body、自然换行，候选说明单独呈现，底部操作并排。关闭 X 在右上并复用搜索关闭按钮样式。`test:web-layout-browser` 覆盖两种宽度的中心菜单位置、自选点和新轮次请求。
 
-输入预览和回车只查询站内地点，回车保留 AI 推荐。网页和 iOS 原生输入共用这一规则；点击“没找到？查找未收录地点”才经后端查询高德。`useExternalSearch` 管理本次结果、错误、重复点击及过期响应；自有标记更新会刷新本地结果，但不会触发外部查询。额度与上线步骤见[外部搜索配置](../../../../backend/modules/maps/doc/search-budget.md)。
+输入预览和回车只查询站内地点，回车保留 AI 推荐。AI 推荐的整理与展示文字（最多 3 条、AI 读出的筛选说明、标题 / 匹配度 / 分类 · 人均 · 距离）在 `aiRecommendations.js`，首页搜索与 iOS 原生聚餐选点页共用。网页和 iOS 原生输入共用这一规则；点击“没找到？查找未收录地点”才经后端查询高德。`useExternalSearch` 管理本次结果、错误、重复点击及过期响应；自有标记更新会刷新本地结果，但不会触发外部查询。额度与上线步骤见[外部搜索配置](../../../../backend/modules/maps/doc/search-budget.md)。
 
 ```mermaid
 flowchart TD

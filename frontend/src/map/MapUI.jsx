@@ -90,7 +90,7 @@ import useNativePlaceForm from '../places/hooks/useNativePlaceForm';
 import { emptyPlaceContent, placeDraftSource, openPlaceDraft, persistPlaceDraft, discardPlaceDraft } from '../places/addPlaceDraft';
 import { EMPTY_PLACE_FILTER, isPlaceFilterActive } from '../places/placeFilter';
 import { loadPlaceRegions, peekPlaceRegions } from '../places/placeRegions';
-import { describePlaceFilter } from '../places/components/PlaceFilterPanel';
+import { aiRecommendationDisplay, aiRecommendationFilterText } from '../discovery/aiRecommendations.js';
 import { applyFilterSheetRow, filterChromeSheet } from '../places/filterChromeSheet';
 import { loadCategoryDirectory } from '../places/categoryDirectory';
 import { materialIcon, sfSymbol } from '../platform/iconRegistry.js';
@@ -1560,8 +1560,7 @@ export default function MapUI(props) {
         addMode || aiThinking || aiRecommendations.length > 0 || hasSubmittedSearch || searchFailed || spLoading || spError || Array.isArray(spResults)
     );
     const recommendations = addMode ? [] : aiRecommendations.filter(recommendation => recommendation?.place).slice(0, 3);
-    const appliedFilter = recommendations[0]?.applied_filter;
-    const filterNote = appliedFilter && describePlaceFilter(appliedFilter);
+    const filterNote = aiRecommendationFilterText(recommendations);
     const recommendedIds = new Set(aiRecommendations.map(recommendation => String(recommendation?.place?.id)));
     const visibleResults = showSearchResults && !addMode && Array.isArray(baseResults)
         ? baseResults.filter(place => !recommendedIds.has(String(place.id))) : [];
@@ -1580,18 +1579,7 @@ export default function MapUI(props) {
         distance: item.dist < 1000 ? t('map:ui.metersShort', { dist: Math.round(item.dist) }) : t('map:ui.kilometersShort', { dist: (item.dist / 1000).toFixed(1) })
     }) : '';
     const resultSubtitle = item => item.address || item.category || markdownToPlainText(item.description) || '';
-    const recommendationDisplay = ({ place, match_percent, score, distance_km }, index) => {
-        const matchPercent = Number.isFinite(Number(match_percent)) ? Math.round(Number(match_percent)) : Math.round((Number(score) || 0) * 100);
-        const distanceKm = distance_km == null ? Number.NaN : Number(distance_km);
-        const distanceText = !Number.isFinite(distanceKm) ? '' : distanceKm < 1
-            ? t('map:ui.fromCenterMeters', { distance: Math.round(distanceKm * 1000) })
-            : t('map:ui.fromCenterKilometers', { distance: distanceKm.toFixed(1) });
-        return {
-            heading: tx('map:ui.recommendTitle', { counter: recommendations.length > 1 ? ` ${index + 1}/${recommendations.length}` : '' }),
-            badge: tx('map:ui.matchPercent', { matchPercent }),
-            subtitle: [place.category, place.per_person_cost ? t('map:ui.perPersonAbout', { per_person_cost: place.per_person_cost }) : '', distanceText].filter(Boolean).join(' · ')
-        };
-    };
+    const recommendationDisplay = (recommendation, index) => aiRecommendationDisplay(recommendation, index, recommendations.length);
 
     const previewMatchesSearch = addMode || hasSubmittedSearch || !Array.isArray(spResults) || spResultTerm === searchTerm;
     const nativeSearchEntries = [];

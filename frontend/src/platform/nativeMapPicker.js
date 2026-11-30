@@ -12,11 +12,13 @@ import { canUseNativeMap, nativeColor } from './nativeMap.js';
 
 export const NATIVE_MAP_PICKER_PROTOCOL = 1;
 export const NATIVE_MAP_PICKER_MODES = Object.freeze(['point', 'place', 'multi']);
-// 搜索结果里的按钮（重试、查高德）也走 selectResult（itemId 为按钮 id）；关闭、完成由原生直接收起页面（open 返回）
+// 搜索结果里的按钮（重试、查高德）也走 selectResult（itemId 为按钮 id）；关闭、完成由原生直接收起页面（open 返回）。
+// submitSearch：键盘上的「搜索」（聚餐选点由此发起 AI 推荐；旧安装包不发，只是没有推荐）
 export const NATIVE_MAP_PICKER_EVENTS = Object.freeze([
-    'ready', 'search', 'clearSearch', 'selectResult', 'cardAction', 'dismissCard', 'useCenter', 'tipAction', 'locate', 'removePicked'
+    'ready', 'search', 'submitSearch', 'clearSearch', 'selectResult', 'cardAction', 'dismissCard', 'useCenter', 'tipAction', 'locate', 'removePicked'
 ]);
-export const NATIVE_MAP_PICKER_ENTRY_KINDS = Object.freeze(['heading', 'place', 'loading', 'message', 'error', 'button']);
+// recommendation：AI 推荐卡片（detail 为「幽幽子特别推荐」标题、badge 为匹配度、reason 为推荐语）；旧安装包不认这种条目，直接略过
+export const NATIVE_MAP_PICKER_ENTRY_KINDS = Object.freeze(['heading', 'place', 'recommendation', 'loading', 'message', 'error', 'button']);
 export const NATIVE_MAP_PICKER_TONES = Object.freeze(['primary', 'danger']);
 export const NATIVE_MAP_PICKER_LABEL_KEYS = Object.freeze([
     'close', 'searchPlaceholder', 'clearSearch', 'locate', 'locating', 'pickedTitle', 'pickedEmpty', 'remove', 'pinLabel'
@@ -67,6 +69,7 @@ function entry(raw) {
     if (raw.subtitle) out.subtitle = text(raw.subtitle);
     if (raw.detail) out.detail = text(raw.detail, L.title);
     if (raw.badge) out.badge = text(raw.badge, 16);
+    if (raw.kind === 'recommendation' && raw.reason) out.reason = text(raw.reason, L.detail);
     if (raw.disabled === true) out.disabled = true;
     return out;
 }
@@ -142,7 +145,7 @@ export function sanitizePickerLabels(labels) {
 export function sanitizePickerEvent(event) {
     if (!event || typeof event !== 'object' || !NATIVE_MAP_PICKER_EVENTS.includes(event.type)) return null;
     const out = { type: event.type };
-    if (event.type === 'search') out.query = text(event.query, L.query);
+    if (event.type === 'search' || event.type === 'submitSearch') out.query = text(event.query, L.query);
     if (event.type === 'selectResult' || event.type === 'removePicked') {
         out.itemId = text(event.itemId, L.id);
         if (!out.itemId) return null;

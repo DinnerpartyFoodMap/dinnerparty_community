@@ -18,7 +18,8 @@ import { readMapViewport, getMapZoomRange } from './viewport.js';
 import { frameRegion, recentFrameDecision } from './nativeMapFrames.js';
 import { createPlaceDetailLoader } from './placeDetailLoader.js';
 import { clusterMembersTitle } from './clusterMembers.js';
-import { searchPlacesFast, fetchPlaceOverlay } from '../api/client.js';
+import { searchPlacesFast, searchPlacesAi, fetchPlaceOverlay } from '../api/client.js';
+import { aiRecommendationDisplay, aiRecommendationFilterText, normalizeAiRecommendations } from '../discovery/aiRecommendations.js';
 import { searchExternalPlaces, unmarkedExternalPlaces, distanceMeters } from '../discovery/externalSearch.js';
 import { getCurrentLocation, describeLocationError } from '../platform/geolocation.js';
 import { summaryFromPlace, summaryText } from '../places/rating.js';
@@ -72,28 +73,50 @@ function resultSubtitle(place) {
     return place.address || place.category || oneLine(markdownToPlainText(place.description), DETAIL_PREVIEW_CHARS) || '';
 }
 
+/** AI 推荐的状态：query 是发起推荐时的搜索词（与当前搜索词不同时视为还没推荐） */
+export const EMPTY_AI_STATE = Object.freeze({ query: '', loading: false, loaded: false, results: [] });
+
 /**
- * 搜索结果列表（与首页原生搜索同一种条目：heading / place / loading / message / error / button）。
- * 条目 id：s:<序号> 站内、e:<序号> 高德、m:<序号> 聚合成员；按钮 retry、external。
+ * 搜索结果列表（与首页原生搜索同一种条目：heading / place / recommendation / loading / message / error / button）。
+ * 条目 id：a:<序号> AI 推荐、s:<序号> 站内、e:<序号> 高德、m:<序号> 聚合成员；按钮 retry、external。
+ * ai 为 null 时不提供 AI 推荐（不是聚餐选点，或没登录）；否则推荐排在最前，站内结果里去掉已推荐的店，
+ * 还没按「搜索」键时在结果后面提示一句。
  */
-export function buildSearchEntries({ query, site, external, members, allowExternal }) {
+export function buildSearchEntries({ query, site, external, members, allowExternal, ai = null }) {
     const entries = [];
     const add = (id, kind, title, fields = {}) => entries.push({ id, kind, title, ...fields });
-    const addPlaces = (prefix, items, badge = '') => items.forEach((place, index) => add(`${prefix}:${index}`, 'place',
-        place.name || t('common:label.unnamedPlace'), { subtitle: resultSubtitle(place), detail: distanceText(place.dist), ...(badge ? { badge } : {}) }));
+    const addPlaces = (prefix, items, badge = '', skip = null) => items.forEach((place, index) => {
+        if (skip?.(place)) return;
+        add(`${prefix}:${index}`, 'place', place.name || t('common:label.unnamedPlace'),
+            { subtitle: resultSubtitle(place), detail: distanceText(place.dist), ...(badge ? { badge } : {}) });
+    });
     if (members) {
         add('members-heading', 'heading', clusterMembersTitle(members));
         addPlaces('m', members);
         return entries;
     }
-    if (!String(query || '').trim()) return entries;
+    const trimmed = String(query || '').trim();
+    if (!trimmed) return entries;
+    const aiCurrent = !!ai && ai.query === trimmed;
+    const recommendations = aiCurrent ? ai.results : [];
+    if (aiCurrent && ai.loading) add('ai-loading', 'loading', t('map:ui.search.loadingFun'));
+    const filterText = aiRecommendationFilterText(recommendations);
+    if (filterText) add('ai-filter', 'message', t('places:filter.aiAppliedTo', { filter: filterText }));
+    recommendations.forEach((recommendation, index) => {
+        const { heading, badge, subtitle } = aiRecommendationDisplay(recommendation, index, recommendations.length);
+        add(`a:${index}`, 'recommendation', recommendation.place.name || t('common:label.unnamedPlace'),
+            { detail: heading, badge, subtitle, ...(recommendation.reason ? { reason: String(recommendation.reason) } : {}) });
+    });
+    const recommended = new Set(recommendations.map((recommendation) => String(recommendation.place.id)));
+    const isRecommended = recommended.size ? (place) => recommended.has(String(place.id)) : null;
+    const siteVisible = site.results.filter((place) => !isRecommended?.(place));
     if (site.loading) add('site-loading', 'loading', t('map:ui.search.loading'));
     else if (site.error) {
         add('site-error', 'error', t('map:ui.search.failed'));
         add('retry', 'button', t('map:ui.search.retry'));
-    } else if (site.results.length) {
+    } else if (siteVisible.length) {
         add('site-heading', 'heading', t('map:ui.search.sitePlaces'));
-        addPlaces('s', site.results);
+        addPlaces('s', site.results, '', isRecommended);
     }
     if (allowExternal) {
         if (external.results.length) {
@@ -103,10 +126,11 @@ export function buildSearchEntries({ query, site, external, members, allowExtern
         if (external.error) add('external-error', 'error', external.error);
         if (external.loaded && !external.results.length) add('external-empty', 'message', t('map:ui.search.externalEmpty'));
     }
-    const siteEmpty = !site.loading && !site.error && site.loaded && !site.results.length;
+    const siteEmpty = !site.loading && !site.error && site.loaded && !siteVisible.length && !recommendations.length && !(aiCurrent && ai.loading);
     if (siteEmpty && !(allowExternal && (external.results.length || external.loading || external.loaded))) {
         add('site-empty', 'message', t('map:ui.search.noResults'));
     }
+    if (ai && !aiCurrent && !site.loading) add('ai-hint', 'message', t('map:ui.search.aiHintMobile'));
     if (allowExternal) {
         const label = external.loading ? t('map:ui.search.externalLoading') : external.loaded ? t('map:ui.search.externalLoaded')
             : external.error ? t('map:ui.search.externalRetry') : t('map:ui.search.findUnlisted');
@@ -160,6 +184,8 @@ export class NativeMapPickerController {
         this.options = options;
         this.mode = options.mode;
         this.allowExternal = options.allowExternal !== false && this.mode !== 'place';
+        // 聚餐选点（只选站内地点）提供 AI 推荐，与首页搜索一样按键盘上的「搜索」才发起；推荐需要登录
+        this.aiSearch = this.mode === 'place' && !!options.token;
         this.callbacks = options.callbacks || {};
         const deps = options.deps || {};
         this.deps = {
@@ -170,6 +196,7 @@ export class NativeMapPickerController {
             tileSource: () => markerTileSource(options.backendUrl),
             createStore: (source) => new MarkerTileStore(source),
             searchSite: searchPlacesFast,
+            searchAi: searchPlacesAi,
             searchExternal: searchExternalPlaces,
             fetchOverlay: fetchPlaceOverlay,
             locate: getCurrentLocation,
@@ -201,6 +228,8 @@ export class NativeMapPickerController {
         this.searchVisible = true;
         this.site = { loading: false, loaded: false, error: false, results: [] };
         this.external = { loading: false, loaded: false, error: '', results: [] };
+        this.ai = EMPTY_AI_STATE;
+        this.aiAbort = null;
         this.searchVersion = 0;
         this.timers = { search: 0, view: 0, tip: 0 };
         this.tip = null;
@@ -316,6 +345,7 @@ export class NativeMapPickerController {
             this.timers[key] = 0;
         }
         this.searchVersion += 1;
+        this.aiAbort?.abort();
         this.publishAbort?.abort();
         this.overlayAbort?.abort();
         this.locateAbort?.abort();
@@ -619,6 +649,7 @@ export class NativeMapPickerController {
         if (!changed) { this._push(); return; }
         this.searchVersion += 1;
         this.external = { loading: false, loaded: false, error: '', results: [] };
+        this._resetAi();
         if (this.timers.search) this.deps.clearTimeout(this.timers.search);
         if (!next.trim()) {
             this.site = { loading: false, loaded: false, error: false, results: [] };
@@ -628,6 +659,62 @@ export class NativeMapPickerController {
         this.site = { loading: true, loaded: false, error: false, results: [] };
         this._push();
         this.timers.search = this.deps.setTimeout(() => { this.timers.search = 0; void this._runSiteSearch(); }, PICKER_SEARCH_DEBOUNCE_MS);
+    }
+
+    /** 键盘上的「搜索」：站内搜索不等防抖立刻开始，并发起 AI 推荐（同一个词只发一次） */
+    _submitSearch(query) {
+        const next = String(query ?? this.query);
+        if (next.trim() !== this.query.trim()) this._setQuery(next);
+        if (!this.query.trim()) return;
+        if (this.timers.search) {
+            this.deps.clearTimeout(this.timers.search);
+            this.timers.search = 0;
+            void this._runSiteSearch();
+        }
+        void this._runAiSearch();
+    }
+
+    _resetAi() {
+        this.aiAbort?.abort();
+        this.aiAbort = null;
+        this.ai = EMPTY_AI_STATE;
+    }
+
+    async _runAiSearch() {
+        if (!this.aiSearch) return;
+        const query = this.query.trim();
+        if (!query || (this.ai.query === query && (this.ai.loading || this.ai.loaded))) return;
+        const { options, deps } = this;
+        const version = this.searchVersion;
+        this.aiAbort?.abort();
+        const abort = this.aiAbort = new AbortController();
+        this.ai = { query, loading: true, loaded: false, results: [] };
+        this._push();
+        let results = [];
+        try {
+            const data = await deps.searchAi(options.backendUrl, {
+                q: query, limit: 5, center: this._center(), bounds: this._bounds(), token: options.token, signal: abort.signal
+            });
+            results = normalizeAiRecommendations(data);
+        } catch (error) {
+            // 推荐失败只是少了推荐，站内结果照常（与首页搜索相同，不提示）
+            if (error?.name !== 'AbortError') console.warn('选点页 AI 推荐不可用', error?.message || error);
+        }
+        if (abort.signal.aborted || version !== this.searchVersion || this.disposed) return;
+        this.ai = { query, loading: false, loaded: true, results };
+        this._push();
+    }
+
+    _bounds() {
+        const bounds = this.map?.getBounds?.();
+        const read = (point) => {
+            const lng = Number(typeof point?.getLng === 'function' ? point.getLng() : point?.lng);
+            const lat = Number(typeof point?.getLat === 'function' ? point.getLat() : point?.lat);
+            return Number.isFinite(lng) && Number.isFinite(lat) ? { lng, lat } : null;
+        };
+        const sw = read(bounds?.getSouthWest?.());
+        const ne = read(bounds?.getNorthEast?.());
+        return sw && ne ? { minLng: sw.lng, minLat: sw.lat, maxLng: ne.lng, maxLat: ne.lat } : undefined;
     }
 
     _center() {
@@ -687,6 +774,13 @@ export class NativeMapPickerController {
         if (itemId === 'external') { void this._runExternalSearch(); return; }
         const [prefix, raw] = String(itemId).split(':');
         const index = Number(raw);
+        if (prefix === 'a') {
+            const place = Number.isInteger(index) ? this.ai.results[index]?.place : null;
+            if (!place) return;
+            this.searchVisible = false;
+            void this._select({ ...place, isMarked: true }, { moveCamera: true });
+            return;
+        }
         const list = prefix === 's' ? this.site.results : prefix === 'e' ? this.external.results : prefix === 'm' ? this.members : null;
         const place = Array.isArray(list) && Number.isInteger(index) ? list[index] : null;
         if (!place) return;
@@ -703,6 +797,7 @@ export class NativeMapPickerController {
         this.members = null;
         this.site = { loading: false, loaded: false, error: false, results: [] };
         this.external = { loading: false, loaded: false, error: '', results: [] };
+        this._resetAi();
         this._push();
     }
 
@@ -770,6 +865,7 @@ export class NativeMapPickerController {
         if (this.disposed || !this.ready) return;
         switch (event.type) {
             case 'search': this._setQuery(event.query); break;
+            case 'submitSearch': this._submitSearch(event.query); break;
             case 'clearSearch': this._clearSearch(); break;
             case 'selectResult': this._selectResult(event.itemId); break;
             case 'cardAction': void this._cardAction(); break;
@@ -805,7 +901,10 @@ export class NativeMapPickerController {
             search: {
                 query: this.query,
                 visible: this.searchVisible,
-                entries: buildSearchEntries({ query: this.query, site: this.site, external: this.external, members: this.members, allowExternal: this.allowExternal })
+                entries: buildSearchEntries({
+                    query: this.query, site: this.site, external: this.external, members: this.members, allowExternal: this.allowExternal,
+                    ai: this.aiSearch ? this.ai : null
+                })
             },
             card: buildPlaceCard(this.selected, { picked, allowExternal: this.allowExternal, busy: this.pickBusy, loading: this.detailLoading }),
             point: this._pointState(),

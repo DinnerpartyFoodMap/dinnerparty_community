@@ -6,27 +6,10 @@ import RangeSlider from '../../components/forms/RangeSlider';
 import SelectInput from '../../components/forms/SelectInput';
 import { loadCategoryDirectory } from '../categoryDirectory';
 import { loadPlaceRegions, peekPlaceRegions, regionPath } from '../placeRegions';
-import { COST_SLIDER, EMPTY_PLACE_FILTER, cyclePlaceFilterTag, isPlaceFilterActive, normalizePlaceFilter, placeFilterTagState, setPlaceFilterRegion, placeFilterRegionText } from '../placeFilter';
+import { COST_SLIDER, EMPTY_PLACE_FILTER, cyclePlaceFilterTag, isPlaceFilterActive, normalizePlaceFilter, placeFilterTagState, setPlaceFilterRegion } from '../placeFilter';
 import { getThemeColor, DEFAULT_PRIMARY } from '../../theme/theme';
 import { t } from '../../i18n/index.js';
-
-const costText = (value, bound) => {
-    if (value !== null) return t('places:filter.costValue', { cost: value });
-    return bound === 'min' ? t('places:filter.costNoMin') : t('places:filter.costNoMax');
-};
-
-/** 一句话说明筛选（AI 推荐上方用）：包含的标签、排除的标签、人均范围；没有内容时为空串 */
-export function describePlaceFilter(raw) {
-    const filter = normalizePlaceFilter(raw);
-    const parts = [];
-    if (filter.province) parts.push(t('places:filter.regionSummary', { region: placeFilterRegionText(filter) }));
-    if (filter.tags.length) parts.push(filter.tags.join(t('places:filter.tagJoiner')));
-    if (filter.excludeTags.length) parts.push(t('places:filter.excludeSummary', { tags: filter.excludeTags.join(t('places:filter.tagJoiner')) }));
-    if (filter.minCost !== null || filter.maxCost !== null) {
-        parts.push(t('places:filter.costSummary', { range: t('places:filter.costRange', { min: costText(filter.minCost, 'min'), max: costText(filter.maxCost, 'max') }) }));
-    }
-    return parts.join(' · ');
-}
+import { placeFilterCostText as costText } from '../placeFilterText.js';
 
 // 标签的三种状态：未选 / 包含（绿）/ 排除（红）
 // 包含为成功色、排除为危险色（iOS 原生筛选面板相同）

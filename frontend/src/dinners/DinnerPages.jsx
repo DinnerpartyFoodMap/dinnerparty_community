@@ -529,11 +529,11 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
                         {selectedMember.proposal.places.map((place, index) => {
                             // 地图选中的站内地点：店名本身就是链接，回地图打开这家店
                             const ref = selectedMember.proposal.place_refs?.find(entry => entry.index === index);
-                            return <div className="dinner-actions" key={index}>
+                            return <div className="dinner-proposal-row" key={index}>
                             {ref && onOpenPlace ? <Button variant="plain" className="dinner-place-link"
                                 aria-label={t('dinner:proposal.openPlace', { name: place })}
                                 onClick={() => { setSelectedMemberId(null); onOpenPlace(ref.id, { dinnerId: item.id, proposal: selectedMember.id }); }}>{place}</Button> : <p>{place}</p>}
-                            {item.is_organizer && !item.is_ended && <Button variant="secondary" onClick={() => {
+                            {item.is_organizer && !item.is_ended && <Button onClick={() => {
                                 setScheduleSelection({ place }); setSelectedMemberId(null); showTip(t('dinner:proposal.adopted'));
                             }}>{t('dinner:proposal.usePlace')}</Button>}
                         </div>;
@@ -541,9 +541,9 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
                     </div>}
                     {!!selectedMember?.proposal?.times.length && <div className="dinner-stack">
                         <h4>{t('dinner:proposal.times')}</h4>
-                        {selectedMember.proposal.times.map(time => <div className="dinner-actions" key={time}>
+                        {selectedMember.proposal.times.map(time => <div className="dinner-proposal-row" key={time}>
                             <p>{formatDateTime(time)}</p>
-                            {item.is_organizer && !item.is_ended && <Button variant="secondary" onClick={() => {
+                            {item.is_organizer && !item.is_ended && <Button onClick={() => {
                                 setScheduleSelection({ time }); setSelectedMemberId(null); showTip(t('dinner:proposal.adopted'));
                             }}>{t('dinner:proposal.useTime')}</Button>}
                         </div>)}

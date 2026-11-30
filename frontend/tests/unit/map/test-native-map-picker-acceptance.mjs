@@ -75,9 +75,10 @@ async function test(name, fn) {
 await test('A 导出协议常量', () => {
     assert.equal(NATIVE_MAP_PICKER_PROTOCOL, 1);
     assert.deepEqual([...NATIVE_MAP_PICKER_MODES], ['point', 'place', 'multi']);
-    assert.deepEqual([...NATIVE_MAP_PICKER_ENTRY_KINDS], ['heading', 'place', 'loading', 'message', 'error', 'button']);
+    // 2026-11-30：加了 AI 推荐卡片（recommendation）与键盘「搜索」（submitSearch）
+    assert.deepEqual([...NATIVE_MAP_PICKER_ENTRY_KINDS], ['heading', 'place', 'recommendation', 'loading', 'message', 'error', 'button']);
     assert.deepEqual([...NATIVE_MAP_PICKER_EVENTS].sort(), [
-        'ready', 'search', 'clearSearch', 'selectResult', 'cardAction', 'dismissCard',
+        'ready', 'search', 'submitSearch', 'clearSearch', 'selectResult', 'cardAction', 'dismissCard',
         'useCenter', 'tipAction', 'locate', 'removePicked'
     ].sort());
     assert.deepEqual([...NATIVE_MAP_PICKER_LABEL_KEYS].sort(), [

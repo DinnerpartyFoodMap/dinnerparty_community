@@ -134,6 +134,22 @@ async function main() {
     await page.getByRole('button', { name: '保存安排' }).waitFor();
     assert.equal(await page.getByText('候选店2', { exact: true }).count(), 0);
     await page.getByRole('button', { name: '查看提案' }).click();
+    // 采用地点 / 采用时间：主题色底，靠这一行的右边
+    const themePrimary = await page.evaluate(() => {
+        const probe = document.createElement('span');
+        probe.style.color = 'var(--theme-primary)';
+        document.body.append(probe);
+        const color = getComputedStyle(probe).color;
+        probe.remove();
+        return color;
+    });
+    for (const name of ['采用地点', '采用时间']) {
+        const adopt = page.getByRole('dialog').getByRole('button', { name, exact: true }).first();
+        assert.equal(await adopt.evaluate(element => getComputedStyle(element).backgroundColor), themePrimary, `${name}用主题色底`);
+        const [button, line] = await Promise.all([adopt.boundingBox(), adopt.locator('xpath=..').boundingBox()]);
+        assert.ok(Math.abs(button.x + button.width - line.x - line.width) < 1, `${name}靠右 ${JSON.stringify({ button, line })}`);
+        assert.ok(button.x - line.x > line.width / 2, `${name}在这一行的右半边`);
+    }
     await page.getByRole('button', { name: '采用地点' }).nth(1).click();
     const adoptionNotice = page.getByRole('status').filter({ hasText: '已采用，请保存安排' });
     await adoptionNotice.waitFor();

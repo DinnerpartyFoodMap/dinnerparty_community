@@ -82,6 +82,17 @@ assert.equal(sanitizePickerState({ tip: null }).tip, null);
 assert.equal(sanitizePickerEvent({ type: 'evil' }), null);
 assert.equal(sanitizePickerEvent({ type: 'selectResult' }), null);
 assert.deepEqual(sanitizePickerEvent({ type: 'search', query: long }), { type: 'search', query: long.slice(0, NATIVE_MAP_PICKER_LIMITS.query) });
+assert.deepEqual(sanitizePickerEvent({ type: 'submitSearch', query: long }), { type: 'submitSearch', query: long.slice(0, NATIVE_MAP_PICKER_LIMITS.query) });
+{
+    // 推荐语只给 recommendation 条目，截到 detail 上限
+    const [recommendation, place] = sanitizePickerState({ search: { query: 'q', visible: true, entries: [
+        { id: 'a:0', kind: 'recommendation', title: 'A', detail: '幽幽子特别推荐', badge: '匹配度 80%', reason: long },
+        { id: 's:0', kind: 'place', title: 'B', reason: 'x' }
+    ] } }).search.entries;
+    assert.equal(recommendation.reason.length, NATIVE_MAP_PICKER_LIMITS.detail);
+    assert.equal(recommendation.detail, '幽幽子特别推荐');
+    assert.equal('reason' in place, false);
+}
 assert.deepEqual(Object.keys(sanitizePickerLabels({ close: '关闭', evil: 'x' })), ['close']);
 
 // ---- 图钉门槛：只认本次运行里不久前的校准结论，境外总是可用 ----
@@ -237,7 +248,17 @@ function fakeMap(center = guangzhou) {
     };
 }
 
-function makeController({ mode = 'point', allowExternal = true, token = 'tok', map = fakeMap(), picked = [], openFails = false, details = {} } = {}) {
+// AI 推荐替身：鸡排店（站内结果里也有）与十一号店，带 AI 读出的筛选
+const aiResult = () => ({
+    filter: { tags: ['炸鸡'] },
+    recommendations: [
+        { place: { id: 9, name: '鸡排店', longitude: 113.31, latitude: 23.11, category: '小吃', per_person_cost: 25 }, match_percent: 87, distance_km: 0.5, reason: '外皮酥脆，排队的人多' },
+        { place: { id: 11, name: '十一号店', longitude: 113.35, latitude: 23.15 }, score: 0.6, distance_km: 2.4, reason: '离地图中心不远' },
+        { place: null, reason: '没有地点的推荐不显示' }
+    ]
+});
+
+function makeController({ mode = 'point', allowExternal = true, token = 'tok', map = fakeMap(), picked = [], openFails = false, details = {}, ai = aiResult } = {}) {
     const plugin = new FakePickerPlugin({ ready: !openFails });
     const calls = { pickPlace: [], pickPoint: [], remove: [], close: 0, fallback: 0 };
     const layer = fakeLayer();
@@ -259,6 +280,7 @@ function makeController({ mode = 'point', allowExternal = true, token = 'tok', m
             createStore: () => store,
             searchSite: async (base, args) => { searches.push(['site', args]); return [{ id: 9, name: '鸡排店', longitude: 113.31, latitude: 23.11, distance_km: 0.5 }]; },
             searchExternal: async (base, args) => { searches.push(['external', args]); return [{ id: 'B1', name: '高德鸡排', longitude: 113.32, latitude: 23.12 }]; },
+            searchAi: async (base, args) => { searches.push(['ai', args]); return ai(args); },
             fetchOverlay: async () => ({ places: [] }),
             locate: async () => ({ lng: 113.4, lat: 23.2 }),
             detailLoader: { load: async (base, tok, id) => (id in details ? details[id] : { id, name: `店${id}`, longitude: 113.3, latitude: 23.1, description: '描述' }) },
@@ -353,6 +375,106 @@ const send = (plugin, event) => plugin.emit({ id: plugin.snapshot.id, ...event }
     await controller.close();
 }
 
+// place（聚餐）+ 登录：打字只有站内结果和一句提示；键盘「搜索」才发起 AI 推荐（同一个词一次），
+// 推荐排在最前、站内结果去掉已推荐的店，点推荐选中这家店；换词后旧推荐作废
+{
+    resetFrameDecisions();
+    noteFrameDecisions({ mainland: 'gcj' });
+    const { controller, plugin, calls, searches } = makeController({ mode: 'place', allowExternal: false });
+    await controller.start();
+    await flush();
+    send(plugin, { type: 'search', query: '鸡排' });
+    await tick(10); await flush();
+    let ui = lastState(plugin);
+    assert.ok(!searches.some((call) => call[0] === 'ai'), '打字不发起 AI 推荐');
+    assert.deepEqual(ui.search.entries.map((entry) => entry.id), ['site-heading', 's:0', 'ai-hint']);
+    assert.equal(ui.search.entries.at(-1).title, '点键盘上的“搜索”，幽幽子帮你挑几家');
+    send(plugin, { type: 'submitSearch', query: '鸡排' });
+    ui = lastState(plugin);
+    assert.equal(ui.search.entries[0].id, 'ai-loading');
+    assert.equal(ui.search.entries[0].title, '少女觅食中');
+    assert.ok(!ui.search.entries.some((entry) => entry.id === 'ai-hint'), '推荐进行中不再提示');
+    await flush();
+    const aiCalls = searches.filter((call) => call[0] === 'ai');
+    assert.equal(aiCalls.length, 1);
+    assert.equal(aiCalls[0][1].q, '鸡排');
+    assert.equal(aiCalls[0][1].token, 'tok');
+    assert.equal(aiCalls[0][1].limit, 5);
+    assert.deepEqual(aiCalls[0][1].center, guangzhou);
+    assert.deepEqual(aiCalls[0][1].bounds, { minLng: 113, minLat: 23, maxLng: 114, maxLat: 24 });
+    ui = lastState(plugin);
+    // 鸡排店已在推荐里：站内结果只剩它一家，整段不显示；也不显示「没有结果」
+    assert.deepEqual(ui.search.entries.map((entry) => entry.id), ['ai-filter', 'a:0', 'a:1']);
+    assert.equal(ui.search.entries[0].title, '推荐已按你的要求筛选：炸鸡');
+    const [, first, second] = ui.search.entries;
+    assert.equal(first.kind, 'recommendation');
+    assert.equal(first.title, '鸡排店');
+    assert.equal(first.detail, '幽幽子特别推荐 1/2');
+    assert.equal(first.badge, '匹配度 87%');
+    assert.equal(first.subtitle, '小吃 · 人均约 25 元 · 距地图中心 500 米');
+    assert.equal(first.reason, '外皮酥脆，排队的人多');
+    assert.equal(second.badge, '匹配度 60%');
+    assert.equal(second.subtitle, '距地图中心 2.4 公里');
+    send(plugin, { type: 'submitSearch', query: '鸡排' });
+    await flush();
+    assert.equal(searches.filter((call) => call[0] === 'ai').length, 1, '同一个词不重复推荐');
+    send(plugin, { type: 'selectResult', itemId: 'a:1' });
+    await flush();
+    ui = lastState(plugin);
+    assert.equal(ui.card.title, '十一号店');
+    assert.equal(ui.search.visible, false, '选了推荐后收起列表');
+    send(plugin, { type: 'cardAction' });
+    await flush();
+    assert.equal(calls.pickPlace.at(-1).id, 11);
+    // 换词：旧推荐作废，回到提示
+    send(plugin, { type: 'search', query: '火锅' });
+    await tick(10); await flush();
+    ui = lastState(plugin);
+    assert.ok(!ui.search.entries.some((entry) => entry.kind === 'recommendation'));
+    assert.equal(ui.search.entries.at(-1).id, 'ai-hint');
+    // 直接按「搜索」：站内搜索不等防抖，与推荐同时开始；推荐慢于换词时作废
+    let release;
+    const { controller: slow, plugin: slowPlugin, searches: slowSearches } = makeController({
+        mode: 'place', allowExternal: false, ai: () => new Promise((resolve) => { release = resolve; })
+    });
+    await slow.start();
+    await flush();
+    send(slowPlugin, { type: 'submitSearch', query: '烧烤' });
+    assert.deepEqual(slowSearches.map((call) => [call[0], call[1].q]), [['site', '烧烤'], ['ai', '烧烤']]);
+    send(slowPlugin, { type: 'search', query: '烧烤店' });
+    release(aiResult());
+    await tick(10); await flush();
+    assert.ok(!lastState(slowPlugin).search.entries.some((entry) => entry.kind === 'recommendation'), '换词后旧推荐不显示');
+    assert.ok(slowSearches.find((call) => call[0] === 'ai')[1].signal.aborted, '换词时取消推荐请求');
+    // 推荐失败：只是没有推荐，站内结果照常
+    const { controller: failing, plugin: failingPlugin } = makeController({ mode: 'place', allowExternal: false, ai: async () => { throw new Error('503'); } });
+    await failing.start();
+    await flush();
+    const warn = console.warn;
+    console.warn = () => { };
+    send(failingPlugin, { type: 'submitSearch', query: '鸡排' });
+    await tick(10); await flush();
+    console.warn = warn;
+    assert.deepEqual(lastState(failingPlugin).search.entries.map((entry) => entry.id), ['site-heading', 's:0']);
+    await controller.close();
+    await slow.close();
+    await failing.close();
+}
+
+// 没登录的聚餐选点、海报多选、选位置：没有 AI 推荐，也不提示
+for (const options of [{ mode: 'place', allowExternal: false, token: '' }, { mode: 'multi' }, { mode: 'point' }]) {
+    resetFrameDecisions();
+    noteFrameDecisions({ mainland: 'gcj' });
+    const { controller, plugin, searches } = makeController(options);
+    await controller.start();
+    await flush();
+    send(plugin, { type: 'submitSearch', query: '鸡排' });
+    await tick(10); await flush();
+    assert.ok(!searches.some((call) => call[0] === 'ai'), `${options.mode} 不发起推荐`);
+    assert.ok(!lastState(plugin).search.entries.some((entry) => entry.id.startsWith('ai')), `${options.mode} 没有推荐条目`);
+    await controller.close();
+}
+
 // multi（海报）：已选地点切换成取消选择；完成后由原生收起，回调一次 onClose
 {
     resetFrameDecisions();
@@ -444,5 +566,9 @@ assert.doesNotMatch(swift, /modalPresentationStyle = \.fullScreen\b/);
 const dinnerSwift = readFileSync(new URL('../../../ios/App/App/NativeDinnerPlugin.swift', import.meta.url), 'utf8');
 assert.match(dinnerSwift, /try apply\(payload, resetDrafts: draftRevision != loadRevision\)/, '详情页重新出现时的读取不覆盖草稿');
 assert.match(dinnerSwift, /resignFirstResponder/, '选点前先收起键盘');
+// 键盘「搜索」发 submitSearch；推荐卡片画出推荐语
+assert.match(swift, /model\.send\("submitSearch"/);
+assert.match(swift, /case "recommendation":/);
+assert.match(swift, /entry\.reason/);
 
 console.log('Native map picker passed: bridge whitelist, session ready/close, hosted map session, controller modes (point gate, places only, multi), fallback, cluster members, dinner refs, Swift contract.');

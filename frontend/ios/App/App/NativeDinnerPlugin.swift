@@ -624,11 +624,12 @@ private struct NativeDinnerList: View {
 }
 
 private struct NativeDinnerPrimaryButton: ViewModifier {
+    var size: ControlSize = .large
     @Environment(\.nativeOnPrimary) private var onPrimary
 
     func body(content: Content) -> some View {
         content.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
-            .controlSize(.large).foregroundStyle(onPrimary)
+            .controlSize(size).foregroundStyle(onPrimary)
     }
 }
 
@@ -899,7 +900,7 @@ private struct NativeDinnerDetail: View {
                                         if item?.isOrganizer == true && item?.isEnded == false {
                                             Spacer()
                                             Button(session.text("usePlace")) { schedulePlace = place; adoptionPending = true; selectedMember = nil }
-                                                .buttonStyle(.borderless)
+                                                .modifier(NativeDinnerPrimaryButton(size: .small)).fixedSize()
                                         }
                                     }
                                 }
@@ -913,7 +914,7 @@ private struct NativeDinnerDetail: View {
                                         if item?.isOrganizer == true && item?.isEnded == false {
                                             Spacer()
                                             Button(session.text("useTime")) { scheduleTime = time; adoptionPending = true; selectedMember = nil }
-                                                .buttonStyle(.borderless)
+                                                .modifier(NativeDinnerPrimaryButton(size: .small)).fixedSize()
                                         }
                                     }
                                 }

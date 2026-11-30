@@ -30,8 +30,8 @@ public class NativeMapPickerPlugin: CAPPlugin, CAPBridgedPlugin {
 
     static let protocolVersion = 1
     static let modes: Set<String> = ["point", "place", "multi"]
-    static let events: Set<String> = ["ready", "search", "clearSearch", "selectResult", "cardAction", "dismissCard", "useCenter", "tipAction", "locate", "removePicked"]
-    static let entryKinds: Set<String> = ["heading", "place", "loading", "message", "error", "button"]
+    static let events: Set<String> = ["ready", "search", "submitSearch", "clearSearch", "selectResult", "cardAction", "dismissCard", "useCenter", "tipAction", "locate", "removePicked"]
+    static let entryKinds: Set<String> = ["heading", "place", "recommendation", "loading", "message", "error", "button"]
     static let labelKeys: [String] = ["close", "searchPlaceholder", "clearSearch", "locate", "locating", "pickedTitle", "pickedEmpty", "remove", "pinLabel"]
     static let idLimit = 64
     static let titleLimit = 80
@@ -204,6 +204,8 @@ struct NativeMapPickerEntry: Identifiable, Equatable {
     let subtitle: String
     let detail: String
     let badge: String
+    /// AI 推荐的推荐语（只有 recommendation 条目有）
+    let reason: String
     let disabled: Bool
 
     init?(_ raw: JSObject) {
@@ -215,6 +217,7 @@ struct NativeMapPickerEntry: Identifiable, Equatable {
         subtitle = String((raw["subtitle"] as? String ?? "").prefix(NativeMapPickerPlugin.textLimit))
         detail = String((raw["detail"] as? String ?? "").prefix(NativeMapPickerPlugin.titleLimit))
         badge = String((raw["badge"] as? String ?? "").prefix(16))
+        reason = String((raw["reason"] as? String ?? "").prefix(NativeMapPickerPlugin.detailLimit))
         disabled = raw["disabled"] as? Bool ?? false
     }
 }
@@ -518,7 +521,12 @@ struct NativeMapPickerView: View {
                 .submitLabel(.search)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .onSubmit { resultsHidden = false }
+                .onSubmit {
+                    resultsHidden = false
+                    // 键盘上的「搜索」：聚餐选点由此发起 AI 推荐（网页决定要不要推荐）
+                    let submitted = String(query.prefix(NativeMapPickerPlugin.queryLimit))
+                    if !submitted.trimmingCharacters(in: .whitespaces).isEmpty { model.send("submitSearch", ["query": submitted]) }
+                }
             if !query.isEmpty {
                 Button {
                     query = ""
@@ -582,6 +590,13 @@ struct NativeMapPickerView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+        case "recommendation":
+            Button {
+                searchFocused = false
+                model.send("selectResult", ["itemId": entry.id])
+            } label: { recommendationCard(entry) }
+            .buttonStyle(.plain)
+            .padding(.horizontal, FM.Space.s3).padding(.vertical, FM.Space.s1)
         case "loading":
             HStack(spacing: FM.Space.s2) {
                 ProgressView()
@@ -606,6 +621,36 @@ struct NativeMapPickerView: View {
             Text(entry.title).font(.footnote).foregroundStyle(.secondary)
                 .padding(.horizontal, FM.Space.s4).padding(.vertical, FM.Space.s2)
         }
+    }
+
+    /// AI 推荐卡片：与首页原生搜索的推荐同样的样子（MapChromeView 的 recommendation）
+    private func recommendationCard(_ entry: NativeMapPickerEntry) -> some View {
+        let shape = RoundedRectangle(cornerRadius: FM.Radius.md, style: .continuous)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: FM.Space.s2) {
+                Label(entry.detail, systemImage: "fork.knife").font(.caption.weight(.semibold))
+                Spacer(minLength: 0)
+                if !entry.badge.isEmpty {
+                    Text(entry.badge)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(primary.opacity(0.16), in: Capsule())
+                }
+            }
+            Text(entry.title).font(.headline)
+            if !entry.subtitle.isEmpty {
+                Text(entry.subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+            if !entry.reason.isEmpty {
+                Text(entry.reason).font(.footnote).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .foregroundStyle(.primary)
+        .padding(FM.Space.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(primary.opacity(0.06), in: shape)
+        .overlay(shape.strokeBorder(primary.opacity(0.5), lineWidth: 1))
+        .contentShape(shape)
     }
 
     // MARK: 图钉、定位
