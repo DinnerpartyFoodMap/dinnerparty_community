@@ -209,6 +209,30 @@ async function testPrivateDinners(call, { organizer, member, outsider, moderator
         { dinner_id: second.data.id, title: '私密删除测试' });
 }
 
+/** 列表里自己发起或加入的聚餐排在最前，其余按开始时间；未登录只按时间 */
+async function testJoinedFirst(call, { organizer, member, outsider }) {
+    const at = days => new Date(Date.now() + days * 86_400_000).toISOString();
+    const create = async (token, title, days) => {
+        const result = await call('POST', '', token, { title, start_time: at(days) });
+        assert.equal(result.status, 201, JSON.stringify(result.data));
+        return result.data.id;
+    };
+    const late = await create(organizer, '排序测试甲', 3);
+    const soon = await create(organizer, '排序测试乙', 1);
+    const middle = await create(organizer, '排序测试丙', 2);
+    const other = await create(outsider, '排序测试丁', 4);
+    assert.equal((await call('PUT', `/${late}/participants/me`, member)).status, 200);
+    const order = async token => (await call('GET', `?q=${encodeURIComponent('排序测试')}`, token)).data.map(item => item.id);
+    assert.deepEqual(await order(), [soon, middle, late, other], '未登录按开始时间');
+    assert.deepEqual(await order(member), [late, soon, middle, other], '已加入的排最前');
+    assert.deepEqual(await order(outsider), [other, soon, middle, late], '自己发起的排最前');
+    assert.deepEqual(await order(organizer), [soon, middle, late, other], '多场都加入时组内仍按时间');
+    assert.equal((await call('DELETE', `/${late}/participants/me`, member)).status, 200);
+    assert.deepEqual(await order(member), [soon, middle, late, other], '退出后回到原位');
+    for (const id of [late, soon, middle]) assert.equal((await call('DELETE', `/${id}`, organizer)).status, 200);
+    assert.equal((await call('DELETE', `/${other}`, outsider)).status, 200);
+}
+
 async function main() {
     testQqGroupValidation();
     const organizerId = randomUUID();
@@ -342,7 +366,8 @@ async function main() {
         assert.equal((await call('POST', '', organizer, { title: '不收提案', accept_proposals: false })).data.accept_proposals, false);
         assert.equal((await call('POST', '', organizer, { title: '非法开关', accept_proposals: 'false' })).status, 400);
         await testPrivateDinners(call, { organizer, member, outsider, moderator, banned, organizerId });
-        console.log('聚餐迁移、列表筛选、参与、提案、私密访问、QQ 群校验与分享通过');
+        await testJoinedFirst(call, { organizer, member, outsider });
+        console.log('聚餐迁移、列表筛选与排序、参与、提案、私密访问、QQ 群校验与分享通过');
     } finally {
         await new Promise(resolve => server.close(resolve));
     }

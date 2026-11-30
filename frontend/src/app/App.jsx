@@ -51,6 +51,7 @@ import { reportAuthStage } from "../auth/services/authDiagnostics";
 import { preserveJourneyBeforeLeave } from "../journey/navigation";
 import { getApiBaseUrl } from "../platform/runtimeConfig";
 import { getCurrentPath, navigate, canGoBack, currentNavigationIndex, getQueryParams, shareParamValue } from "../platform/navigation";
+import { dinnerReturnPath, readDinnerProposalParam } from "../dinners/dinnerReturn.js";
 import { useBackHandler, refreshBackTarget, BACK_PRIORITY } from "../platform/backButton";
 import { onAppStateChange } from "../platform/lifecycle";
 import { startPublicPolling, freshUrl, PUBLIC_UPDATE_EVENTS } from "../platform/polling";
@@ -627,6 +628,8 @@ export default function App() {
     // 私密聚餐的分享密钥：/dinners/:id?key=，分享页跳过来的是 /#/dinners/:id?key=（getQueryParams 两种都读）；
     // QQ / 微信会在后面追加 ?qq_aio_chat_type=2 之类的参数，shareParamValue 截掉
     const dinnerKey = showDinnerDetail ? shareParamValue(getQueryParams().get('key') || '').slice(0, 64) : '';
+    // 从提案里的地点回来：重新打开这位住民的提案（见 openPlaceFromDinner）
+    const dinnerProposal = showDinnerDetail ? readDinnerProposalParam(getQueryParams()) : '';
     const nativeDinnerMode = showAnyDinnerPage && !nativeDinnerFailed && supportsNativeDinners();
     const nativeDinnerActive = nativeDinnerMode && !showAuth && !credentialsRestoring;
     const showPosterExport = pathname === '/posters/new';
@@ -648,6 +651,14 @@ export default function App() {
     const showMapPage = (!showAdminPage || nativeAdminActive) && !showSettingsAny && (!showAnyDinnerPage || nativeDinnerMode) && !showPosterExport && !showPlaceList
         && (!profileUserId || nativeProfileActive) && !showOtherRoom;
     const openPlaceOnMap = useCallback((placeId) => goPath(`/?place=${encodeURIComponent(placeId)}`), [goPath]);
+    // 聚餐提案里的站内地点：先把当前这条历史记录改成这场聚餐的详情（带上要重新打开的提案），再去地图，
+    // 返回时回到点链接前的提案，而不是聚餐列表（原生聚餐页在列表里点进详情时网页地址还是 /dinners）。
+    // 只改地址、不更新路由状态，聚餐页不会在跳走前重新渲染
+    const openPlaceFromDinner = useCallback((placeId, origin) => {
+        const path = dinnerReturnPath(origin, { dinnerId, dinnerKey });
+        if (path) navigate(path, { replace: true });
+        return openPlaceOnMap(placeId);
+    }, [dinnerId, dinnerKey, openPlaceOnMap]);
     const openProfile = useCallback((userId) => { if (userId) goPath(`/users/${encodeURIComponent(userId)}`); }, [goPath]);
     // room：iOS 原生小伙伴页的“起名”“编辑”带过来，网页小伙伴页打开后直接弹出对应表单
     const openCompanion = useCallback((room = null) => {
@@ -912,7 +923,8 @@ export default function App() {
                 backendUrl={BACKEND_URL}
                 dinnerId={dinnerId}
                 dinnerKey={dinnerKey}
-                onOpenPlace={openPlaceOnMap}
+                initialProposal={dinnerProposal}
+                onOpenPlace={openPlaceFromDinner}
                 token={token}
                 currentUserId={user && user.id}
                 isAdmin={isAdmin}
@@ -1248,7 +1260,7 @@ export default function App() {
 
                         {nativeDinnerActive && <NativeDinnerHost
                             backendUrl={BACKEND_URL} token={token} dinnerId={dinnerId} dinnerKey={dinnerKey} create={showDinnerCreate}
-                            onOpenPlace={openPlaceOnMap}
+                            proposal={dinnerProposal} onOpenPlace={openPlaceFromDinner}
                             currentUserId={user?.id} isAdmin={isAdmin} dark={dark} themeColor={getThemeColor()}
                             onBack={backFromProfile} onAuth={authFromDinner} onUnavailable={() => setNativeDinnerFailed(true)}
                         />}

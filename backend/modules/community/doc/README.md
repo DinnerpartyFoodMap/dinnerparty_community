@@ -10,7 +10,7 @@
 
 ## 聚餐活动
 
-- `/dinners` 与 `/api/dinners` 提供等价接口。`GET /dinners` 可选登录，返回公开活动和自己发起或已加入的私密活动。搜索 `q` 遵循同一可见范围，匹配标题、说明、地点和发起人。`offset` 用于翻页，每页最多 50 条。默认仅返回开放中活动，含开始时间待定的活动。`include_ended=1` 也返回已关闭或开始时间已到的活动。每项带 `visibility`，列表省略 `share_key`，响应使用 `Cache-Control: private, no-store`。
+- `/dinners` 与 `/api/dinners` 提供等价接口。`GET /dinners` 可选登录，返回公开活动和自己发起或已加入的私密活动。搜索 `q` 遵循同一可见范围，匹配标题、说明、地点和发起人。`offset` 用于翻页，每页最多 50 条。默认仅返回开放中活动，含开始时间待定的活动。`include_ended=1` 也返回已关闭或开始时间已到的活动。开放中的排在已结束前；同一组里当前住民发起或已加入的排最前，其余开放中的按开始时间（待定的在后），已结束的按开始时间倒序。每项带 `visibility`，列表省略 `share_key`，响应使用 `Cache-Control: private, no-store`。
 - `POST /dinners` 创建活动，返回发起人视角的详情。`place_name` 和 `start_time` 可分别留空，`accept_proposals` 为布尔值，默认 `true`。`visibility` 接受 `public`（默认）或 `private`，其他值返回 400。私密活动创建时生成唯一随机 `share_key`。旧库在启动时自动补列，旧活动继续公开并保留 ID、原有提案设置和旧联系方式。
 - 私密活动的详情、退出、提案、安排和删除允许发起人、已加入成员、有 `manage_comments` 权限的管理员或持正确 key 的请求访问。key 可置于查询参数 `key` 或 JSON 请求体的 `key`，比较前截掉第一个 `?`、`&` 或 `#` 及其后的内容，兼容 QQ、微信追加的参数。无访问权与活动不存在均返回 404 `{ error: '聚餐活动不存在' }`，先于业务权限与状态检查。写入需要登录，原有成员、发起人、状态与容量限制仍适用。发起人及有 `manage_comments` 权限的管理员可删除活动，管理删除记审计。
 - `GET /dinners/:id` 返回 `visibility`、`qq_group`、`qq_group_link`。私密活动仅对发起人和已加入成员返回 `share_key`。活动结束后，有访问权的住民仍可查看详情。详情中的 `members` 由发起人置顶，其余按名字与 ID 稳定排序，仅含用户 ID、名字、标准头像字段、发起人标识和提案。兼容保留发起人的 `proposals` 与成员的 `my_proposal` 字段。前端通过加入者列表中的弹窗展示提案。

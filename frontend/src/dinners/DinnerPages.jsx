@@ -15,7 +15,8 @@ import defaultAvatar from '../img/default.png';
 import { DinnerDateField, DinnerPlaceField, DinnerPrivateSwitch, DinnerProposalSwitch, DinnerQqFields } from './DinnerFields';
 import Markdown from '../components/markdown/Markdown';
 import { markdownToPlainText } from '../components/markdown/markdownText';
-import { openExternal } from '../platform/navigation';
+import { openExternal, removeQueryParams } from '../platform/navigation';
+import { DINNER_PROPOSAL_PARAM } from './dinnerReturn.js';
 import { validateQqGroupFields } from './qqGroup.js';
 import { dinnerInputDateTime, formatDinnerDateTime } from './dinnerDateTime.js';
 import './dinner.css';
@@ -367,7 +368,7 @@ function DinnerOrganizerSettings({ item, busy, onSave }) {
     </form>;
 }
 
-export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', token, currentUserId, isAdmin, onBackList, onGoHome, onRequireAuth, onOpenPlace, mapPicker }) {
+export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initialProposal = '', token, currentUserId, isAdmin, onBackList, onGoHome, onRequireAuth, onOpenPlace, mapPicker }) {
     const confirm = useConfirm();
     const showTip = useTips();
     const session = useRef(null);
@@ -379,6 +380,8 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', token, 
     const [scheduleSelection, setScheduleSelection] = useState(null);
     const [retry, setRetry] = useState(0);
     const [busy, setBusy] = useState(false);
+    // 从提案里的地点回来时，详情读完后重新打开那份提案；只用一次
+    const pendingProposal = useRef(initialProposal);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -391,7 +394,13 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', token, 
         setSelectedMemberId(null);
         setScheduleSelection(null);
         fetchDinnerById(backendUrl, dinnerId, { token, signal, key: dinnerKey }).then(data => {
-            if (!signal.aborted) setItem(data);
+            if (signal.aborted) return;
+            setItem(data);
+            if (pendingProposal.current) {
+                setSelectedMemberId(pendingProposal.current);
+                pendingProposal.current = '';
+                removeQueryParams([DINNER_PROPOSAL_PARAM]);
+            }
         }).catch(e => {
             // 私密聚餐没有密钥时后端也回 404：提示可能需要分享链接
             if (!signal.aborted) setError(e.status === 404 ? t('dinner:detail.notFound') : (e.message || t('dinner:loadFailed')));
@@ -523,7 +532,7 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', token, 
                             return <div className="dinner-actions" key={index}>
                             {ref && onOpenPlace ? <Button variant="plain" className="dinner-place-link"
                                 aria-label={t('dinner:proposal.openPlace', { name: place })}
-                                onClick={() => { setSelectedMemberId(null); onOpenPlace(ref.id); }}>{place}</Button> : <p>{place}</p>}
+                                onClick={() => { setSelectedMemberId(null); onOpenPlace(ref.id, { dinnerId: item.id, proposal: selectedMember.id }); }}>{place}</Button> : <p>{place}</p>}
                             {item.is_organizer && !item.is_ended && <Button variant="secondary" onClick={() => {
                                 setScheduleSelection({ place }); setSelectedMemberId(null); showTip(t('dinner:proposal.adopted'));
                             }}>{t('dinner:proposal.usePlace')}</Button>}

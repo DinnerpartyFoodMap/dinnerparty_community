@@ -12,6 +12,8 @@ import { canUseNativeMapPicker } from '../platform/nativeMapPicker.js';
 import { pickedPlacePayload, proposalPlaceRefs } from './nativeDinnerRefs.js';
 import { QQ_GROUP_TOOL_URL, validateQqGroupFields } from './qqGroup.js';
 import { markdownToNativeInline, markdownToPlainText } from '../components/markdown/markdownText.js';
+import { removeQueryParams } from '../platform/navigation.js';
+import { DINNER_PROPOSAL_PARAM } from './dinnerReturn.js';
 
 export function supportsNativeDinners() {
     return getPlatform() === 'ios' && isPluginAvailable('NativeDinner');
@@ -202,12 +204,15 @@ async function dinnerAction({ type, values = {} }, backendUrl, token, signal, pr
     }
 }
 
-export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKey = '', create, dark, themeColor, currentUserId, isAdmin, onBack, onAuth, onUnavailable, onOpenPlace, mapPicker: MapPicker = FullScreenMapPicker }) {
+export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKey = '', proposal = '', create, dark, themeColor, currentUserId, isAdmin, onBack, onAuth, onUnavailable, onOpenPlace, mapPicker: MapPicker = FullScreenMapPicker }) {
     const callbacks = useRef({ onBack, onAuth, onUnavailable, onOpenPlace });
     callbacks.current = { onBack, onAuth, onUnavailable, onOpenPlace };
     const latestTheme = useRef(null);
     latestTheme.current = { ...nativeThemeColors(), primary: themeColor, dark };
     const nativeSession = useRef(null);
+    // 从提案里的地点回来时要重新打开的提案（住民 id）；不进依赖，地址里的参数用掉后不会重开聚餐页
+    const latestProposal = useRef(proposal);
+    latestProposal.current = proposal;
     const [picker, setPicker] = useState(null);
     const pickerPending = useRef(null);
 
@@ -228,6 +233,8 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKe
     useEffect(() => {
         const id = `dinner-${Date.now()}-${++nextSession}`;
         const controller = new AbortController();
+        const reopenProposal = !create && dinnerId ? latestProposal.current : '';
+        if (reopenProposal) removeQueryParams([DINNER_PROPOSAL_PARAM]);
         const { signal } = controller;
         let plugin;
         let listener;
@@ -268,6 +275,7 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKe
                 if (signal.aborted) return;
 
                 const options = { id, labels: dinnerLabels(), canWrite: Boolean(token), create, dinnerId, qqToolUrl: QQ_GROUP_TOOL_URL };
+                if (reopenProposal) options.proposal = reopenProposal;
                 nativeSession.current = { id, plugin };
                 let result;
                 for (let attempt = 0; !signal.aborted; attempt += 1) {
@@ -282,8 +290,10 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKe
                 const resultDinnerId = validId(result.dinnerId) ? result.dinnerId : null;
                 // 登录回来仍带着分享密钥（只对从链接打开的那一场）
                 if (result.action === 'login') callbacks.current.onAuth(result.create === true, resultDinnerId, resultDinnerId === dinnerId ? dinnerKey : '');
-                // 提案里的站内地点：回地图打开这家店
-                else if (result.action === 'openPlace' && validId(result.placeId) && callbacks.current.onOpenPlace) callbacks.current.onOpenPlace(result.placeId);
+                // 提案里的站内地点：回地图打开这家店；新版带上是哪场聚餐、谁的提案，返回时回到这份提案
+                else if (result.action === 'openPlace' && validId(result.placeId) && callbacks.current.onOpenPlace) {
+                    callbacks.current.onOpenPlace(result.placeId, { dinnerId: resultDinnerId, proposal: result.proposal });
+                }
                 else callbacks.current.onBack();
             } catch {
                 if (!signal.aborted) callbacks.current.onUnavailable();

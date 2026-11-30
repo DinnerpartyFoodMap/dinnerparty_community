@@ -56,15 +56,20 @@ function serialize(row) {
     };
 }
 
+// 当前住民发起或已加入；未登录时 @userId 为 NULL，结果为 NULL（既不算加入，也不放行私密活动）
+const joinedByViewer = `(d.creator_id = @userId OR EXISTS (
+              SELECT 1 FROM DinnerParticipant WHERE dinner_id = d.id AND user_id = @userId
+          ))`;
+
 function listDinners(sql, { query, includeEnded, offset, userId = null }) {
+    // 开放中的排在已结束前；同一组里自己发起或加入的排最前，其余按开始时间
     return sql.prepare(`${selection}
         WHERE (? OR NOT ${ended})
-          AND (d.visibility = 'public' OR d.creator_id = @userId OR EXISTS (
-              SELECT 1 FROM DinnerParticipant WHERE dinner_id = d.id AND user_id = @userId
-          ))
+          AND (d.visibility = 'public' OR ${joinedByViewer})
           AND (? = '' OR instr(lower(d.title), ?) OR instr(lower(d.description), ?)
                       OR instr(lower(d.place_name), ?) OR instr(lower(u.username), ?))
-        ORDER BY is_ended, CASE WHEN NOT is_ended THEN julianday(d.start_time) IS NULL END,
+        ORDER BY is_ended, COALESCE(${joinedByViewer}, 0) DESC,
+            CASE WHEN NOT is_ended THEN julianday(d.start_time) IS NULL END,
             CASE WHEN NOT is_ended THEN julianday(d.start_time) END,
             CASE WHEN is_ended THEN julianday(d.start_time) END DESC, d.id DESC
         LIMIT 50 OFFSET ?`).all(Number(includeEnded), query, query, query, query, query, offset, { userId }).map(serialize);

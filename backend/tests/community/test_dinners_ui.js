@@ -122,7 +122,13 @@ async function main() {
     assert.equal(await page.getByRole('dialog').getByRole('button', { name: '候选店2' }).count(), 0);
     await page.getByRole('dialog').getByRole('button', { name: '在地图上打开地图标记面馆' }).click();
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
-    assert.deepEqual(await page.evaluate(() => window.__DINNER_OPENED_PLACES), [42]);
+    assert.deepEqual(await page.evaluate(() => window.__DINNER_OPENED_PLACES), [[42, { dinnerId: id, proposal: users.member.id }]]);
+    // 从地图返回（App 把这条历史记录改成了 /dinners/<id>?proposal=<住民 id>）：详情读完后重新打开那份提案
+    await open('list');
+    await page.evaluate(value => window.__DINNER_OPEN(value), { screen: 'detail', user: 'organizer', id, proposal: users.member.id });
+    await page.getByRole('dialog', { name: '提案住民的提案' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
 
     await open('detail');
     await page.getByRole('button', { name: '保存安排' }).waitFor();

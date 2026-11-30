@@ -50,7 +50,13 @@ public class NativeDinnerPlugin: CAPPlugin, CAPBridgedPlugin {
             session.onClose = { [weak self] result in self?.finish(result: result) }
             var path: [NativeDinnerRoute] = []
             if call.getBool("create", false) { path = [.create] }
-            else if let dinnerID = call.getInt("dinnerId"), dinnerID > 0 { path = [.detail(dinnerID)] }
+            else if let dinnerID = call.getInt("dinnerId"), dinnerID > 0 {
+                path = [.detail(dinnerID)]
+                // 从提案里的地点回来：详情读完后重新打开这位住民的提案
+                if let memberID = call.getString("proposal"), !memberID.isEmpty, memberID.count <= 64 {
+                    session.reopenProposal(memberID, dinnerID: dinnerID)
+                }
+            }
             let root = NativeDinnerRoot(session: session, initialPath: path) { [weak self] isRoot in
                 self?.presenter.edgeEnabled = isRoot
             }
@@ -72,6 +78,7 @@ public class NativeDinnerPlugin: CAPPlugin, CAPBridgedPlugin {
             self.presenter.present(host, from: parent) { [weak self] in
                 guard let self else { return }
                 self.presenting = false
+                self.session?.markPresented()
                 if self.queuedClose {
                     self.queuedClose = false
                     self.finish(animated: false)
@@ -153,6 +160,11 @@ private final class NativeDinnerSession: ObservableObject {
     private let send: ([String: Any]) -> Void
     private var pending: [String: (timeout: DispatchWorkItem, continuation: CheckedContinuation<JSObject, Error>)] = [:]
     private var closed = false
+    /// 从提案里的地点回来时要重新打开的提案（哪场聚餐、谁的提案），只用一次
+    private var pendingProposal: (dinnerID: Int, memberID: String)?
+    /// 整页弹出动画结束：之前弹不出提案面板
+    private var presented = false
+    private var presentedWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(call: CAPPluginCall, send: @escaping ([String: Any]) -> Void) {
         let theme = call.getObject("theme") ?? [:]
@@ -173,8 +185,32 @@ private final class NativeDinnerSession: ObservableObject {
 
     func close() { onClose?(["action": "back"]) }
 
-    /// 提案里的站内地点：结束聚餐页，网页回地图打开这家店
-    func openPlace(_ placeID: Int) { onClose?(["action": "openPlace", "placeId": placeID]) }
+    /// 提案里的站内地点：结束聚餐页，网页回地图打开这家店；带上聚餐和提案人，返回时网页带着它们重开这份提案
+    func openPlace(_ placeID: Int, dinnerID: Int, memberID: String) {
+        onClose?(["action": "openPlace", "placeId": placeID, "dinnerId": dinnerID, "proposal": memberID])
+    }
+
+    func reopenProposal(_ memberID: String, dinnerID: Int) { pendingProposal = (dinnerID, memberID) }
+
+    func hasPendingProposal(for dinnerID: Int) -> Bool { pendingProposal?.dinnerID == dinnerID }
+
+    func takePendingProposal(for dinnerID: Int) -> String? {
+        guard let proposal = pendingProposal, proposal.dinnerID == dinnerID else { return nil }
+        pendingProposal = nil
+        return proposal.memberID
+    }
+
+    func markPresented() {
+        presented = true
+        let waiters = presentedWaiters
+        presentedWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+
+    func waitUntilPresented() async {
+        guard !presented, !closed else { return }
+        await withCheckedContinuation { presentedWaiters.append($0) }
+    }
 
     func login(create: Bool = false, dinnerID: Int? = nil) {
         var result: [String: Any] = ["action": "login", "create": create]
@@ -202,6 +238,10 @@ private final class NativeDinnerSession: ObservableObject {
 
     func cancelAll() {
         closed = true
+        pendingProposal = nil
+        let waiters = presentedWaiters
+        presentedWaiters.removeAll()
+        waiters.forEach { $0.resume() }
         let requests = Array(pending.values)
         pending.removeAll()
         for request in requests {
@@ -849,7 +889,7 @@ private struct NativeDinnerDetail: View {
                                     HStack {
                                         // 地图选中的站内地点：店名本身是链接，回地图打开这家店
                                         if let ref = proposal.placeRefs[index] {
-                                            Button { selectedMember = nil; session.openPlace(ref.id) } label: {
+                                            Button { selectedMember = nil; session.openPlace(ref.id, dinnerID: id, memberID: member.id) } label: {
                                                 Text(place).underline().foregroundStyle(primaryText)
                                             }
                                             .buttonStyle(.borderless)
@@ -1066,9 +1106,19 @@ private struct NativeDinnerDetail: View {
             let loadRevision = revision
             try apply(payload, resetDrafts: draftRevision != loadRevision)
             draftRevision = loadRevision
+            await reopenPendingProposal()
         } catch {
             if !Task.isCancelled && !(error is CancellationError) { loadError = session.message(error, fallback: "loadError") }
         }
+    }
+
+    /// 从提案里的地点回来：详情读完、整页弹出动画结束后重新打开那份提案（只一次；提案已撤回就不开）
+    private func reopenPendingProposal() async {
+        guard session.hasPendingProposal(for: id) else { return }
+        await session.waitUntilPresented()
+        guard !Task.isCancelled, let memberID = session.takePendingProposal(for: id),
+              let member = item?.members.first(where: { $0.id == memberID && $0.proposal != nil }) else { return }
+        selectedMember = member
     }
 
     private func change(_ action: String, values: [String: Any] = [:], success: String? = nil) async {
