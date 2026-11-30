@@ -60,6 +60,7 @@ const ICONS = Object.freeze({
     // 管理后台各分区
     adminUsers: ['group', 'person.2.fill'],
     adminTasteAxes: ['restaurant', 'fork.knife'],
+    adminTags: ['sell', 'tag.fill'],
     adminWhitelist: ['checklist', 'checklist'],
     adminNotices: ['campaign', 'megaphone.fill'],
     adminExhibitions: ['confirmation_number', 'ticket.fill'],

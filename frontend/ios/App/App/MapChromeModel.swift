@@ -89,7 +89,7 @@ struct MapChromeSheetRow: Identifiable, Equatable {
     var selected = false
 }
 
-/// v19 面板里的多行输入框（打卡的补充描述）：文字以原生为准，每次改动经 sheet 事件 type "input" 回传网页；
+/// v19 面板里的输入框（打卡的补充描述为多行，筛选的标签搜索为单行 singleLine）：文字以原生为准，每次改动经 sheet 事件 type "input" 回传网页；
 /// 网页下发的 value 只在面板（sheetId#token）新建时用作初始值，避免回声打断输入法组字
 struct MapChromeSheetField: Equatable {
     let id: String
@@ -97,6 +97,8 @@ struct MapChromeSheetField: Equatable {
     var placeholder: String?
     var maxLength: Int
     var disabled: Bool
+    /// 单行输入（地图筛选的标签搜索框）；默认多行
+    var singleLine: Bool = false
 }
 
 struct MapChromeSheetSection: Identifiable, Equatable {

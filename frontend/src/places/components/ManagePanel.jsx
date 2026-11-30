@@ -121,6 +121,7 @@ function ManageForm({
                         token={token}
                         value={manageEdit.category || ''}
                         onChange={(category) => setManageEdit(me => ({ ...me, category }))}
+                        placeId={selectedPlace?.id ?? null}
                     />
                 </div>
                 <div style={{ marginTop: 8 }}>

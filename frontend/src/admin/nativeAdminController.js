@@ -4,6 +4,8 @@ import { t } from '../i18n/index.js';
 import { NOTICE_COLOR_OPTIONS, getNoticeColorOption } from '../components/feedback/noticeColors.js';
 import { feedbackTypeLabel } from '../feedback/feedbackTypes.js';
 import { TASTE_AXES, axisLabel } from '../profile/tasteAxes.js';
+import { TAG_STATUS_TABS, decisionsFor, previewText, tagSubtitle, tagTabTitle } from './adminTagsModel.js';
+import { tasteAxesStatusLines } from './tasteAxesStatus.js';
 import { nativePageLabels } from '../platform/nativePageLabels.js';
 import { sfSymbol } from '../platform/iconRegistry.js';
 import { announcePublicUpdate } from '../platform/polling.js';
@@ -19,6 +21,7 @@ const SECTION_TITLES = {
   places: () => t('admin:dashboard.sections.places'),
   venues: () => t('admin:dashboard.sections.venues'),
   tasteAxes: () => t('admin:dashboard.sections.tasteAxes'),
+  tags: () => t('admin:dashboard.sections.tags'),
   qqWhitelist: () => t('admin:dashboard.sections.qqWhitelist'),
   notices: () => t('admin:dashboard.sections.notices'),
   exhibitions: () => t('admin:dashboard.sections.exhibitions'),
@@ -32,6 +35,7 @@ const SECTION_SYMBOLS = {
   places: sfSymbol('place'),
   venues: sfSymbol('adminVenues'),
   tasteAxes: sfSymbol('adminTasteAxes'),
+  tags: sfSymbol('adminTags'),
   qqWhitelist: sfSymbol('adminWhitelist'),
   notices: sfSymbol('adminNotices'),
   exhibitions: sfSymbol('adminExhibitions'),
@@ -42,8 +46,9 @@ const SECTION_SYMBOLS = {
 // 皮肤兑换码不在 iOS 后台里管理（App 内不出现兑换码，见 App Store 3.1.1），在网页后台生成。
 // 展会场馆走 manage_places，三个等级都有。
 function sectionPermissions(level) {
-  if (level === 'YUYUKO') return ['users', 'places', 'venues', 'tasteAxes', 'qqWhitelist', 'notices', 'exhibitions', 'feedback', 'audit'];
-  if (level === 'YOUMU') return ['generalUsers', 'places', 'venues', 'tasteAxes', 'qqWhitelist', 'notices', 'exhibitions', 'feedback', 'audit'];
+  // tags：后端 manage_tags，只有 YUYUKO、YOUMU
+  if (level === 'YUYUKO') return ['users', 'places', 'venues', 'tags', 'tasteAxes', 'qqWhitelist', 'notices', 'exhibitions', 'feedback', 'audit'];
+  if (level === 'YOUMU') return ['generalUsers', 'places', 'venues', 'tags', 'tasteAxes', 'qqWhitelist', 'notices', 'exhibitions', 'feedback', 'audit'];
   return ['generalUsers', 'places', 'venues', 'tasteAxes', 'feedback', 'audit'];
 }
 
@@ -205,6 +210,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
       case 'places': return loadPlaces();
       case 'venues': return loadVenues(options);
       case 'tasteAxes': return loadTasteAxes();
+      case 'tags': return loadTags();
       case 'qqWhitelist': return loadQQWhitelist();
       case 'notices': return loadNotices();
       case 'exhibitions': return loadExhibitions();
@@ -570,7 +576,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
     const prev = action(t('admin:tasteAxes.prev'), async () => { state.page = Math.max(1, state.page - 1); return { page: await loadTasteAxes() }; });
     const next = action(t('admin:tasteAxes.next'), async () => { state.page = Math.min(totalPages, state.page + 1); return { page: await loadTasteAxes() }; });
     return basePage('admin-taste-axes', t('admin:tasteAxes.title'), {
-      subtitle: t('admin:tasteAxes.intro'),
+      subtitle: [t('admin:tasteAxes.intro'), ...tasteAxesStatusLines(data).map((line) => line.text)].join('\n'),
       searchPlaceholder: t('admin:tasteAxes.searchPlaceholder'),
       searchValue: state.search,
       tabs: [
@@ -585,6 +591,107 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
       pagerPrev: state.page <= 1 ? '' : prev.id,
       pagerNext: state.page >= totalPages ? '' : next.id,
       refresh: refresh(loadTasteAxes)
+    });
+  }
+
+  // ---- 标签管理（manage_tags；按词查店、新增标签只在网页后台） ----
+  async function loadTags() {
+    actions.clear(); forms.clear();
+    const state = stateFor('tags');
+    if (!TAG_STATUS_TABS.includes(state.tab)) state.tab = 'pending';
+    const query = new URLSearchParams({ status: state.tab, page: String(state.page || 1) });
+    if (state.search) query.set('q', state.search);
+    const data = await api(`/admin/tags?${query}`);
+    const items = data.items || [];
+    const totalPages = Math.max(1, Math.ceil((data.total || 0) / (data.page_size || 30)));
+    state.total = data.total || 0;
+    const options = TASTE_AXES.map((key) => ({ id: key, title: axisLabel(key) }));
+    const decisionUrl = (item) => `/admin/tags/${encodeURIComponent(item.id)}/decision`;
+    // 决定：先拿预览，推入一页确认（写明影响），确认后执行
+    const decisionAction = (item, decision) => action(decision.label, async () => {
+      const body = decision.status === 'public' && item.status === 'pending' ? { status: 'public', axes: item.axes ?? [] } : { status: decision.status };
+      const preview = await api(`/admin/tags/${encodeURIComponent(item.id)}/preview`, { method: 'POST', body: JSON.stringify(body) });
+      return { form: registerForm({
+        title: decision.label,
+        message: previewText(item, body, preview),
+        fields: [],
+        submitTitle: t('admin:tags.confirm'),
+        handler: async () => {
+          await api(decisionUrl(item), { method: 'POST', body: JSON.stringify(body) });
+          return { page: await loadTags(), message: t('admin:tags.done') };
+        }
+      }) };
+    }, { tone: decision.destructive ? 'danger' : '', push: true });
+    const mergeAction = (item) => formAction(t('admin:tags.action.merge'), () => registerForm({
+      title: t('admin:tags.action.merge'),
+      message: t('admin:tags.nativeMergeHint', { name: item.name }),
+      fields: [
+        { id: 'target', kind: 'text', label: t('admin:tags.mergePlaceholder'), placeholder: t('admin:tags.mergePlaceholder'), value: item.merge_target?.name || '' },
+        { id: 'keep', kind: 'select', label: t('admin:tags.keepAsTerm'), value: item.status === 'merged' && !item.keep_as_term ? 'no' : 'yes', options: [
+          { id: 'yes', title: t('admin:tags.nativeKeepYes') },
+          { id: 'no', title: t('admin:tags.nativeKeepNo') }
+        ] }
+      ],
+      submitTitle: t('admin:tags.action.merge'),
+      handler: async (values) => {
+        const name = String(values.target || '').trim();
+        const found = name ? await api(`/admin/tags?${new URLSearchParams({ status: 'public', q: name })}`) : null;
+        const target = (found?.items || []).find((row) => row.name.toLowerCase() === name.toLowerCase());
+        if (!target) return { error: t('admin:tags.mergeTargetMissing') };
+        const result = await api(decisionUrl(item), { method: 'POST', body: JSON.stringify({ status: 'merged', target_id: target.id, keep_as_term: values.keep !== 'no' }) });
+        return { page: await loadTags(), message: t('admin:tags.nativeMerged', { count: result.affected_places || 0 }) };
+      }
+    }), { push: true });
+    const rows = items.map((item) => {
+      const editableAxes = !item.system && ['pending', 'public', 'search'].includes(item.status);
+      // 勾选口味轴即保存：待审的词只记下来（批准时用），公开标签与搜索词立即生效并回报影响
+      const saveAxes = editableAxes ? action(t('admin:tags.action.saveAxes'), async (payload) => {
+        const picked = Array.isArray(payload?.values?.value) ? payload.values.value.map(String) : [];
+        const axes = TASTE_AXES.filter((key) => picked.includes(key));
+        try {
+          if (item.status === 'pending') {
+            await api(`/admin/tags/${encodeURIComponent(item.id)}`, { method: 'PUT', body: JSON.stringify({ axes }) });
+            item.axes = axes;
+            return { silent: true };
+          }
+          const result = await api(decisionUrl(item), { method: 'POST', body: JSON.stringify({ axes }) });
+          return { page: await loadTags(), message: t('admin:tags.nativeAxesSaved', { count: result.axes_changed_places || 0 }) };
+        } catch (error) {
+          return { error: error?.message || t('admin:tags.requestFailed'), page: await loadTags() };
+        }
+      }) : null;
+      const rowActions = item.system ? [] : [...decisionsFor(item).map((decision) => decisionAction(item, decision)),
+        ...(item.status !== 'blocked' ? [mergeAction(item)] : [])];
+      if (item.status === 'public' && !item.system) {
+        rowActions.push(action(item.is_common ? t('admin:tags.action.uncommon') : t('admin:tags.action.common'), async () => {
+          await api(`/admin/tags/${encodeURIComponent(item.id)}`, { method: 'PUT', body: JSON.stringify({ is_common: !item.is_common }) });
+          return { page: await loadTags() };
+        }));
+      }
+      const subtitle = tagSubtitle(item);
+      return {
+        id: String(item.id),
+        title: item.name,
+        subtitle: item.system ? `${subtitle}${t('admin:tags.separator')}${t('admin:tags.systemTag')}` : subtitle,
+        ...(saveAxes ? { checks: { actionId: saveAxes.id, options, value: item.axes || [] } } : {}),
+        swipe: [],
+        actions: rowActions
+      };
+    });
+    const prev = action(t('admin:tags.prev'), async () => { state.page = Math.max(1, state.page - 1); return { page: await loadTags() }; });
+    const next = action(t('admin:tags.next'), async () => { state.page = Math.min(totalPages, state.page + 1); return { page: await loadTags() }; });
+    return basePage('admin-tags', t('admin:tags.title'), {
+      subtitle: t('admin:tags.intro'),
+      searchPlaceholder: t('admin:tags.searchPlaceholder'),
+      searchValue: state.search,
+      tabs: TAG_STATUS_TABS.map((id) => ({ id, title: tagTabTitle(id, data.counts) })),
+      selectedTab: state.tab,
+      sections: rows.length ? [{ id: 'tags', title: '', rows }] : [],
+      empty: t('admin:tags.empty'),
+      pagerText: t('admin:tags.page', { page: state.page, total: totalPages }),
+      pagerPrev: state.page <= 1 ? '' : prev.id,
+      pagerNext: state.page >= totalPages ? '' : next.id,
+      refresh: refresh(loadTags)
     });
   }
 

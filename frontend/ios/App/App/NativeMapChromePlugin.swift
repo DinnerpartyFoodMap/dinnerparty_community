@@ -491,7 +491,8 @@ public class NativeMapChromePlugin: CAPPlugin, CAPBridgedPlugin {
             value: String(((object["value"] as? String) ?? "").prefix(maxLength)),
             placeholder: clip(object["placeholder"], 60),
             maxLength: maxLength,
-            disabled: (object["disabled"] as? Bool) ?? false
+            disabled: (object["disabled"] as? Bool) ?? false,
+            singleLine: (object["singleLine"] as? Bool) ?? false
         )
     }
 

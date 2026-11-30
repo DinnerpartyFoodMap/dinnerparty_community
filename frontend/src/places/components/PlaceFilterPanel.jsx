@@ -4,9 +4,11 @@ import Chip from '../../components/primitives/Chip';
 import { materialIcon } from '../../platform/iconRegistry.js';
 import RangeSlider from '../../components/forms/RangeSlider';
 import SelectInput from '../../components/forms/SelectInput';
-import { loadCategoryDirectory } from '../categoryDirectory';
+import TextInput from '../../components/forms/TextInput';
+import { loadCategoryAliases, loadCategoryDirectory } from '../categoryDirectory';
+import { tagSearchView } from '../categoryMatch';
 import { loadPlaceRegions, peekPlaceRegions, regionPath } from '../placeRegions';
-import { COST_SLIDER, EMPTY_PLACE_FILTER, cyclePlaceFilterTag, isPlaceFilterActive, normalizePlaceFilter, placeFilterTagState, setPlaceFilterRegion } from '../placeFilter';
+import { COST_SLIDER, DEFAULT_PLACE_FILTER, cyclePlaceFilterTag, isDefaultPlaceFilter, normalizePlaceFilter, placeFilterTagState, setPlaceFilterRegion } from '../placeFilter';
 import { getThemeColor, DEFAULT_PRIMARY } from '../../theme/theme';
 import { t } from '../../i18n/index.js';
 import { placeFilterCostText as costText } from '../placeFilterText.js';
@@ -16,13 +18,15 @@ import { placeFilterCostText as costText } from '../placeFilterText.js';
 const TAG_TONES = { include: 'success', exclude: 'danger' };
 
 /**
- * 筛选内容：标签（常用在前，可展开全部）与人均拉杆。value / onChange 是 placeFilter.js 的筛选对象，改动立即生效。
+ * 筛选内容：标签（常用在前，可展开全部，可搜索）与人均拉杆。value / onChange 是 placeFilter.js 的筛选对象，改动立即生效。
  * 点一下标签变绿（包含，多个绿色命中任一即可），再点变红（排除，命中任一就不显示），再点取消。
  */
-export default function PlaceFilterPanel({ backendUrl, value = EMPTY_PLACE_FILTER, onChange }) {
+export default function PlaceFilterPanel({ backendUrl, value = DEFAULT_PLACE_FILTER, onChange }) {
     const [categories, setCategories] = useState([]);
     const [loadError, setLoadError] = useState('');
     const [showAll, setShowAll] = useState(false);
+    const [tagQuery, setTagQuery] = useState('');
+    const [aliases, setAliases] = useState([]);
     const [regions, setRegions] = useState(() => peekPlaceRegions() || []);
     const [regionError, setRegionError] = useState('');
     const accent = getThemeColor() || DEFAULT_PRIMARY;
@@ -41,14 +45,13 @@ export default function PlaceFilterPanel({ backendUrl, value = EMPTY_PLACE_FILTE
         loadCategoryDirectory(backendUrl)
             .then((list) => { if (!cancelled) setCategories(list); })
             .catch((error) => { if (!cancelled) setLoadError(error.message || t('places:filter.tagsLoadFailed')); });
+        loadCategoryAliases(backendUrl).then((list) => { if (!cancelled) setAliases(list); });
         return () => { cancelled = true; };
     }, [backendUrl]);
 
-    const common = categories.filter((item) => item.is_common).map((item) => item.name);
-    const others = categories.filter((item) => !item.is_common).map((item) => item.name);
-    // 已选但不在常用里的标签（展开后选的）收起时也要能看到、能取消
+    // 已选的标签（展开后选的、搜索时选的）任何时候都显示在前面，能看到、能取消
     const picked = [...filter.tags, ...filter.excludeTags];
-    const shown = showAll ? [...common, ...others] : [...common, ...picked.filter((tag) => !common.includes(tag))];
+    const { shown, othersCount, alias, searching, matchCount } = tagSearchView({ categories, picked, showAll, query: tagQuery, aliases });
 
     const toggleTag = (tag) => onChange(cyclePlaceFilterTag(filter, tag));
     const sliderValue = [filter.minCost ?? COST_SLIDER.min, filter.maxCost ?? COST_SLIDER.max];
@@ -97,7 +100,16 @@ export default function PlaceFilterPanel({ backendUrl, value = EMPTY_PLACE_FILTE
                     <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{t('places:filter.tagsHint')}</span>
                 </div>
                 {loadError && <div style={{ fontSize: 12, color: 'var(--color-danger)' }}>{loadError}</div>}
-                <div role="group" aria-label={t('places:filter.tagsTitle')} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: showAll ? 220 : undefined, overflowY: showAll ? 'auto' : undefined }}>
+                <TextInput
+                    type="search"
+                    value={tagQuery}
+                    maxLength={16}
+                    onChange={(event) => setTagQuery(event.target.value)}
+                    placeholder={t('places:filter.tagSearchPlaceholder')}
+                    aria-label={t('places:filter.tagSearchPlaceholder')}
+                    style={{ width: '100%', marginBottom: 8 }}
+                />
+                <div role="group" aria-label={t('places:filter.tagsTitle')} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: showAll || searching ? 220 : undefined, overflowY: showAll || searching ? 'auto' : undefined }}>
                     {shown.map((tag) => {
                         const state = placeFilterTagState(filter, tag);
                         return (
@@ -115,9 +127,17 @@ export default function PlaceFilterPanel({ backendUrl, value = EMPTY_PLACE_FILTE
                         );
                     })}
                 </div>
-                {others.length > 0 && (
+                {searching && alias && (
+                    <button type="button" onClick={() => toggleTag(alias.target)} style={{ marginTop: 6, padding: 0, border: 0, background: 'none', color: accent, fontSize: 13, cursor: 'pointer', textAlign: 'left' }}>
+                        {t('places:filter.tagAlias', { tag: alias.name, target: alias.target })}
+                    </button>
+                )}
+                {searching && !alias && matchCount === 0 && (
+                    <div style={{ marginTop: 6, fontSize: 13, color: 'var(--color-text-secondary)' }}>{t('places:filter.tagSearchEmpty')}</div>
+                )}
+                {!searching && othersCount > 0 && (
                     <button type="button" onClick={() => setShowAll((value) => !value)} style={{ marginTop: 6, padding: 0, border: 0, background: 'none', color: accent, fontSize: 13, cursor: 'pointer' }}>
-                        {showAll ? t('places:filter.tagsCollapse') : t('places:filter.tagsExpand', { count: others.length })}
+                        {showAll ? t('places:filter.tagsCollapse') : t('places:filter.tagsExpand', { count: othersCount })}
                     </button>
                 )}
             </section>
@@ -140,7 +160,7 @@ export default function PlaceFilterPanel({ backendUrl, value = EMPTY_PLACE_FILTE
                 />
             </section>
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <Button onClick={() => onChange(EMPTY_PLACE_FILTER)} disabled={!isPlaceFilterActive(filter)}>{t('places:filter.reset')}</Button>
+                <Button onClick={() => onChange(DEFAULT_PLACE_FILTER)} disabled={isDefaultPlaceFilter(filter)}>{t('places:filter.reset')}</Button>
             </div>
         </div>
     );

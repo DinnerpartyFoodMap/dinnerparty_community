@@ -15,7 +15,7 @@ const HAN = /[㐀-鿿]/;
 
 // 这些中文是数据而不是界面文案：提交给后端或与后端、高德约定的取值，按原样保留
 const DATA_STRINGS = {
-    "src/admin/AdminDashboard.jsx": ['用户管理', '操作日志', '标记点管理', '场馆', '评论管理', 'QQ白名单管理', '公告发布', '普通用户管理', '皮肤兑换码', '住民反馈'],
+    "src/admin/AdminDashboard.jsx": ['用户管理', '操作日志', '标记点管理', '场馆', '标签管理', '评论管理', 'QQ白名单管理', '公告发布', '普通用户管理', '皮肤兑换码', '住民反馈'],
     // 后端未登录报错的匹配词
     'src/admin/AdminComments.jsx': ['未登录'],
     // iOS 原生底图坐标校准：交给苹果地点搜索的地标名称（搜索词，不是界面文案）
@@ -34,7 +34,8 @@ const DATA_STRINGS = {
     'src/journey/maps.jsx': ['全国'],
     'src/map/utils.js': ['中餐厅', '外国餐厅'],
     // 分类名（“避雷”标签：没人评价的地点按它显示避雷图标，添加地点时据此预选评价）
-    "src/places/rating.js": ['避雷', '待探索']
+    "src/places/rating.js": ['避雷', '待探索'],
+    "src/places/placeFilter.js": ['连锁店']
 };
 
 function flatten(object, prefix, out) {

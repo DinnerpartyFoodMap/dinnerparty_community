@@ -33,7 +33,10 @@
     "costMaxLabel": "最高人均",
     "reset": "清除筛选",
     "included": "包含",
-    "excluded": "排除"
+    "excluded": "排除",
+    "tagSearchPlaceholder": "搜索标签",
+    "tagSearchEmpty": "没有这个标签",
+    "tagAlias": "「{{tag}}」已并入「{{target}}」，点这里选「{{target}}」"
   },
   "list": {
     "title": "地点列表",

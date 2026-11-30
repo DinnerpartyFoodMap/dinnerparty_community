@@ -424,10 +424,32 @@ export async function createCategory(backendUrl, token, name, { allowSimilar = f
     if (!res.ok) {
         const error = new Error(data.error || t('map:api.categories.createFailed', { status: res.status }));
         error.status = res.status;
+        error.code = data.code || null;
         error.similarCategories = Array.isArray(data.similar_categories) ? data.similar_categories : [];
         throw error;
     }
     return data;
+}
+
+// 已并入的旧标签：[{ name, target }]（公开、走 CDN 缓存，不带 Authorization）
+export async function fetchCategoryAliases(backendUrl) {
+    const res = await fetch(`${backendUrl}/categories/aliases`);
+    const data = await res.json().catch(() => []);
+    if (!res.ok) throw new Error(data.error || t('map:api.categories.fetchFailed', { status: res.status }));
+    return Array.isArray(data) ? data.filter((item) => item && item.name && item.target) : [];
+}
+
+// 地点表单只读展示：这家店的搜索词（不显示成标签）与自己提交、还在待审的新标签
+export async function fetchPlaceTagInfo(backendUrl, token, placeId) {
+    const res = await fetch(`${backendUrl}/places/${encodeURIComponent(placeId)}/tag-info`, {
+        headers: { Authorization: `Bearer ${token}` }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || t('map:api.categories.fetchFailed', { status: res.status }));
+    return {
+        searchTerms: Array.isArray(data.search_terms) ? data.search_terms : [],
+        pendingTags: Array.isArray(data.pending_tags) ? data.pending_tags : []
+    };
 }
 
 // -------- 地点列表 / 住民主页 / 发版信息 --------

@@ -52,7 +52,7 @@
         "test:design-lint": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/unit/styles/test-design-lint.mjs",
         "test:markdown": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/unit/components/test-markdown.mjs",
         "test:search": "node --import ./scripts/support/json-modules.mjs --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/unit/discovery/test-external-search.mjs",
-        "test:place-filter": "node --import ./scripts/support/json-modules.mjs --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/unit/places/test-place-filter.mjs"
+        "test:place-filter": "node --import ./scripts/support/json-modules.mjs --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/unit/places/test-place-filter.mjs && node --import ./scripts/support/json-modules.mjs --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/unit/places/test-tag-search.mjs"
     },
     "dependencies": {
         "@aparajita/capacitor-secure-storage": "8.0.1",

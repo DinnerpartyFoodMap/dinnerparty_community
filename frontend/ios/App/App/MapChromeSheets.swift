@@ -1053,12 +1053,22 @@ private struct MapChromeSheetInput: View {
             }
             .frame(minHeight: 24)
             .padding(.horizontal, 4)
-            TextField(field.placeholder ?? "", text: $text, axis: .vertical)
-                .lineLimit(3...6)
-                .focused($focused)
-                .disabled(field.disabled)
-                .nativeFieldBackground()
-                .accessibilityLabel(Text(title ?? field.placeholder ?? ""))
+            Group {
+                if field.singleLine {
+                    // 单行（地图筛选的标签搜索）：回车只收起键盘
+                    TextField(field.placeholder ?? "", text: $text)
+                        .submitLabel(.search)
+                        .autocorrectionDisabled()
+                        .onSubmit { focused = false }
+                } else {
+                    TextField(field.placeholder ?? "", text: $text, axis: .vertical)
+                        .lineLimit(3...6)
+                }
+            }
+            .focused($focused)
+            .disabled(field.disabled)
+            .nativeFieldBackground()
+            .accessibilityLabel(Text(title ?? field.placeholder ?? ""))
         }
         .onChange(of: text) { _, next in
             let clipped = String(next.prefix(field.maxLength))

@@ -50,7 +50,21 @@
     "loading": "正在加载分类...",
     "noFrequent": "暂无常用分类",
     "enterToCreate": "按回车创建新分类",
-    "noMatchEnterToCreate": "没有匹配的分类，按回车创建"
+    "noMatchEnterToCreate": "没有匹配的分类，按回车创建",
+    "pendingReview": "「{{tag}}」已提交审核，地点照常发布，通过后自动显示",
+    "searchOnly": "「{{tag}}」会帮别人搜到这家店，不会显示成标签",
+    "mergedInto": "已换成「{{target}}」",
+    "blocked": "「{{tag}}」暂不支持设为标签",
+    "chipPending": "{{tag}} · 待审",
+    "chipSearch": "{{tag}} · 仅搜索",
+    "searchTermsLine": "搜索词：{{terms}}（帮别人搜到这家店，不显示成标签）",
+    "pendingLine": "待审核：{{tags}}（通过后自动显示）",
+    "listJoiner": "、",
+    "savePendingTip": "「{{tags}}」已提交审核，地点照常发布，通过后自动显示",
+    "saveTermsTip": "「{{tags}}」会帮别人搜到这家店，不显示成标签",
+    "saveBlockedTip": "「{{tags}}」暂不支持设为标签，这次没有使用",
+    "saveOverflowTip": "搜索词已满，这次没有添加「{{tags}}」",
+    "tipJoiner": "；"
   },
   "comments": {
     "title": "修改记录",

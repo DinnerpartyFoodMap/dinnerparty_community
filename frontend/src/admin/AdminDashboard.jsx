@@ -12,13 +12,14 @@ import AdminSkinCodes from "./AdminSkinCodes";
 import AdminFeedback from "./AdminFeedback";
 import AdminVenues from "./AdminVenues";
 import AdminTasteAxes from "./AdminTasteAxes";
+import AdminTags from "./AdminTags";
 import ScrollableView from "../components/layout/ScrollableView";
 import { t } from "../i18n/index.js";
 import "./admin.css";
 
 const PERMISSIONS = {
-    YUYUKO: ["用户管理", "操作日志", "标记点管理", "场馆", "评论管理", "QQ白名单管理", "公告发布", "皮肤兑换码", "住民反馈"],
-    YOUMU: ["普通用户管理", "操作日志", "标记点管理", "场馆", "评论管理", "QQ白名单管理", "公告发布", "住民反馈"],
+    YUYUKO: ["用户管理", "操作日志", "标记点管理", "场馆", "标签管理", "评论管理", "QQ白名单管理", "公告发布", "皮肤兑换码", "住民反馈"],
+    YOUMU: ["普通用户管理", "操作日志", "标记点管理", "场馆", "标签管理", "评论管理", "QQ白名单管理", "公告发布", "住民反馈"],
     KOMACHI: ["普通用户管理", "操作日志", "标记点管理", "场馆", "评论管理", "住民反馈"]
 };
 
@@ -64,6 +65,8 @@ export default function AdminDashboard({ user, token, backendUrl, onBackHome, on
     const canManageFeedback = useMemo(() => perms.includes("住民反馈"), [perms]);
     // 场馆请求走 manage_places：能改地点的人才决定场馆落到哪个点。
     const canManageVenues = useMemo(() => perms.includes("场馆"), [perms]);
+    // 后端独立权限 manage_tags，只有 YUYUKO、YOUMU（小町没有）。
+    const canManageTags = useMemo(() => perms.includes("标签管理"), [perms]);
 
     const rootStyle = { height: "100%", minHeight: 0, background: 'var(--color-bg-base)', padding: 20, boxSizing: "border-box", color: 'var(--color-text-primary)' };
     const containerStyle = { maxWidth: 960, margin: "0 auto" };
@@ -119,6 +122,12 @@ export default function AdminDashboard({ user, token, backendUrl, onBackHome, on
                 {canManageVenues && (
                     <AdminSection title={t('admin:dashboard.sections.venues')} style={panelStyle}>
                         <AdminVenues backendUrl={backendUrl} />
+                    </AdminSection>
+                )}
+
+                {canManageTags && (
+                    <AdminSection title={t('admin:dashboard.sections.tags')} style={panelStyle}>
+                        <AdminTags backendUrl={backendUrl} />
                     </AdminSection>
                 )}
 

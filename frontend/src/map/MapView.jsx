@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
 import * as MapUtils from "./utils";
 import * as Api from "../api/client";
-import { EMPTY_PLACE_FILTER, matchesPlaceFilter, placeFilterSnapshot } from "../places/placeFilter";
+import { DEFAULT_PLACE_FILTER, matchesPlaceFilter, placeFilterAppliesTo, placeFilterSnapshot } from "../places/placeFilter";
 import { normalizeAiRecommendations } from "../discovery/aiRecommendations.js";
 import { loadPlaceRegions, regionBounds } from "../places/placeRegions";
 import { MarkerLayerController } from "./MarkerLayerController";
@@ -33,6 +33,7 @@ import { useMapFeedback } from "../journey/feedback";
 import CommentPanel from "../places/components/CommentPanel";
 import { buildManagePayload } from "../places/managePlacePayload";
 import { PLACE_DESCRIPTION_MIN_LENGTH, placeDescriptionTooShort } from "../places/placeDescription";
+import { tagSaveTip } from '../places/tagSaveTips.js';
 import { useTips } from "../components/feedback/Tips";
 import { useConfirm } from "../components/feedback/Confirm";
 import Tooltip from "../components/primitives/Tooltip";
@@ -184,8 +185,9 @@ export default function MapView({
     const [aiThinking, setAiThinking] = useState(false);
     const [aiRecommendations, setAiRecommendations] = useState([]);
     // 地图筛选（标签 / 人均，places/placeFilter.js）：只由筛选面板设置。AI 搜索读出的筛选只用在它自己的推荐上，不动地图
-    const [placeFilter, setPlaceFilterState] = useState(EMPTY_PLACE_FILTER);
-    const setPlaceFilter = useCallback((next) => setPlaceFilterState(next || EMPTY_PLACE_FILTER), []);
+    // 默认排除连锁店（DEFAULT_PLACE_FILTER）；只作用于浏览附近与搜索（placeFilterAppliesTo），列表模式由接口按同一份筛选返回
+    const [placeFilter, setPlaceFilterState] = useState(DEFAULT_PLACE_FILTER);
+    const setPlaceFilter = useCallback((next) => setPlaceFilterState(next || DEFAULT_PLACE_FILTER), []);
     const [searchResetKey, setSearchResetKey] = useState(0);
     const showTip = useTips();
     const confirm = useConfirm();
@@ -1266,10 +1268,12 @@ export default function MapView({
     useEffect(() => {
         if (!mapReady || !markerLayerRef.current) return;
         const abort = new AbortController();
-        // 筛选只作用于站内地点；当前选中的地点即使不符合也保留，卡片不会失去锚点
+        // 筛选只作用于站内地点，且只在浏览附近与搜索时生效（顺路吃、住民的店全部显示）；
+        // 当前选中的地点即使不符合也保留，卡片不会失去锚点
         const selectedKey = selectedPlaceRef.current ? placeKey(selectedPlaceRef.current) : null;
+        const filterApplies = placeFilterAppliesTo(markerQueryMode);
         filterInSlices(markerSource || [],(place) => (place.isMarked !== false || place.showOnMap === true)
-            && (matchesPlaceFilter(place, placeFilter) || (selectedKey && placeKey(place) === selectedKey)),{signal:abort.signal})
+            && (!filterApplies || matchesPlaceFilter(place, placeFilter) || (selectedKey && placeKey(place) === selectedKey)),{signal:abort.signal})
             .then(filtered => {
                 if (abort.signal.aborted) return;
                 const visibleMapPlaces = venuePlace && !filtered.some((place) => placeKey(place) === placeKey(venuePlace))
@@ -1669,7 +1673,8 @@ export default function MapView({
         placeSubmitRef.current = run;
         return run;
     };
-    const submitPlaceOnce = async (payload, { onCreated, silent = false } = {}) => {
+    // announceTags：iOS 原生表单提交时把后端返回的标签结果（待审、只作搜索词、屏蔽）提示出来；网页表单选词时已提示过
+    const submitPlaceOnce = async (payload, { onCreated, silent = false, announceTags = false } = {}) => {
         if (!token) {
             onRequireAuth && onRequireAuth();
             return { ok: false, message: '' };
@@ -1689,6 +1694,8 @@ export default function MapView({
                 if (!silent) showTip(t('map:main.submitAlreadyAdded'));
             }
             onCreated && onCreated();
+            const tagTip = announceTags ? tagSaveTip(created) : '';
+            if (tagTip) showTip(tagTip, { duration: 6000 });
             setAddingPos(null);
             setAddingPrefill(null);
             // 重新加载数据并清除搜索结果与住民筛选（若有）
@@ -2391,7 +2398,7 @@ export default function MapView({
     };
 
     // 直接更新。edit 缺省为网页表单的草稿（iOS 原生表单传入自己的内容）；返回 { ok, message }
-    const updatePlaceWith = async (edit = manageEdit) => {
+    const updatePlaceWith = async (edit = manageEdit, { announceTags = false } = {}) => {
         if (!selectedPlace) return { ok: false, message: '' };
         if (!token) { onRequireAuth && onRequireAuth(); return { ok: false, message: '' }; }
         if (isBanned) { showTip(t('map:main.updateBanned')); return { ok: false, message: t('map:main.updateBanned') }; }
@@ -2409,6 +2416,8 @@ export default function MapView({
                 return { ok: true };
             }
             setManageMessage(t('map:main.updated'));
+            const tagTip = announceTags ? tagSaveTip(result) : '';
+            if (tagTip) showTip(tagTip, { duration: 6000 });
             setManageOpen(false);
             const updatedId = selectedPlace.id;
             closePopup();
@@ -2576,7 +2585,7 @@ export default function MapView({
                 onManageSave={handleDirectUpdate}
                 onManageDelete={() => handleDirectDelete()}
                 onManageSubmitRequest={handleSubmitModifyRequest}
-                onManageSubmitWith={(edit) => (canDirectManage() ? updatePlaceWith(edit) : requestModifyWith(edit))}
+                onManageSubmitWith={(edit) => (canDirectManage() ? updatePlaceWith(edit, { announceTags: true }) : requestModifyWith(edit))}
                 onManageDeleteConfirmed={() => handleDirectDelete({ confirmed: true })}
                 managePositionOpen={managePositionOpen}
                 onManagePickPosition={() => setManagePositionOpen(true)}

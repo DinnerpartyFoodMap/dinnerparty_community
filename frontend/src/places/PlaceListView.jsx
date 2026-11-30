@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Button from '../components/primitives/Button';
 import Markdown from '../components/markdown/Markdown';
 import { fetchPlaceList } from '../api/client';
-import { EMPTY_PLACE_FILTER, isPlaceFilterActive, placeFilterKey, placeListQuery } from './placeFilter';
+import { DEFAULT_PLACE_FILTER, hasPlaceFilterConditions, placeFilterKey, placeListQuery } from './placeFilter';
 import { formatAverage, tierForAverage, tierLabel, ratingDisplay } from './rating';
 import { imageThumbnailUrl } from '../platform/runtimeConfig';
 import { t, tx } from '../i18n/index.js';
@@ -19,7 +19,7 @@ export { RADIUS_OPTIONS_KM } from './placeFilter';
  * 按综合评价排序，登录后结合口味相近的人的评价。条目不带坐标、地址和距离，只链接 /p/:id，
  * 点开时交给 onOpenPlace（在地图上打开这个地点）。toolbar 放在数量说明右侧。
  */
-export default function PlaceListView({ backendUrl, token, filter = EMPTY_PLACE_FILTER, distance = null, onOpenPlace, toolbar = null, children = null }) {
+export default function PlaceListView({ backendUrl, token, filter = DEFAULT_PLACE_FILTER, distance = null, onOpenPlace, toolbar = null, children = null }) {
     const [storedState, setState] = useState(INITIAL_STATE);
     const requestRef = useRef(0);
     const sentinelRef = useRef(null);
@@ -81,7 +81,7 @@ export default function PlaceListView({ backendUrl, token, filter = EMPTY_PLACE_
         return () => observer.disconnect();
     }, [load, state.loading, state.done, state.error, state.items.length]);
 
-    const narrowed = isPlaceFilterActive(filter) || !!(distance && distance.center && distance.radiusKm);
+    const narrowed = hasPlaceFilterConditions(filter) || !!(distance && distance.center && distance.radiusKm);
     return (
         <>
             <div className="fm-place-list__toolbar">

@@ -6,6 +6,7 @@ import { useAuth } from '../auth/AuthContext';
 import { TASTE_AXES, axisLabel } from '../profile/tasteAxes';
 import { t } from '../i18n/index.js';
 import StateMessage from '../components/feedback/StateMessage';
+import { tasteAxesStatusLines } from './tasteAxesStatus.js';
 
 const FILTERS = [
     { value: 'unknown', label: t('admin:tasteAxes.filter.unknown') },
@@ -87,6 +88,9 @@ export default function AdminTasteAxes({ backendUrl }) {
         <div>
             <h3 style={{ margin: '0 0 6px' }}>{t('admin:tasteAxes.title')}</h3>
             <p style={{ margin: '0 0 10px', fontSize: 13, color: 'var(--color-text-secondary)' }}>{t('admin:tasteAxes.intro')}</p>
+            {data && tasteAxesStatusLines(data).map((line) => (
+                <p key={line.id} style={{ margin: '0 0 6px', fontSize: 13, color: line.tone === 'danger' ? 'var(--color-danger)' : 'var(--color-text-secondary)' }}>{line.text}</p>
+            ))}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 10 }}>
                 {FILTERS.map((option) => (
                     <Button key={option.value} onClick={() => { setFilter(option.value); setPage(1); }}

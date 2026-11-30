@@ -1,7 +1,8 @@
 // 地点筛选（places/placeFilter.js）与 App 更新比较（platform/appUpdate.js）：npm run test:place-filter
 import assert from 'node:assert/strict';
 import {
-    COST_SLIDER, EMPTY_PLACE_FILTER, RADIUS_OPTIONS_KM, cyclePlaceFilterTag, isPlaceFilterActive, matchesPlaceFilter, normalizePlaceFilter,
+    CHAIN_TAG, COST_SLIDER, DEFAULT_PLACE_FILTER, EMPTY_PLACE_FILTER, RADIUS_OPTIONS_KM, cyclePlaceFilterTag, hasPlaceFilterConditions, isDefaultPlaceFilter,
+    isPlaceFilterActive, matchesPlaceFilter, normalizePlaceFilter, placeFilterAppliesTo,
     placeFilterFromAi, placeFilterKey, placeFilterQuery, placeFilterSnapshot, placeFilterTagState, placeListQuery, setPlaceFilterRegion, placeFilterRegionText
 } from '../../../src/places/placeFilter.js';
 import { regionBounds, regionPath } from '../../../src/places/placeRegions.js';
@@ -95,7 +96,38 @@ assert.deepEqual(applyFilterSheetRow(EMPTY_PLACE_FILTER, 'tags:more'), { toggleS
 assert.equal(applyFilterSheetRow(EMPTY_PLACE_FILTER, 'nope'), null);
 sheet = filterChromeSheet({ filter: EMPTY_PLACE_FILTER, categories: directory, showAll: true });
 assert.equal(sheet.sections.find((section) => section.id === 'tags').rows.length, 4);
-assert.equal(sheet.leading.disabled, true, 'nothing to clear');
+assert.equal(sheet.leading.disabled, false, 'clearing brings the default chain exclusion back');
+assert.equal(filterChromeSheet({ filter: DEFAULT_PLACE_FILTER, categories: directory }).leading.disabled, true, 'nothing to clear at the default');
+
+// 默认筛选：排除连锁店（筛选面板里这个标签一打开就是红色），不算「筛选中」，清除筛选回到默认
+assert.deepEqual(DEFAULT_PLACE_FILTER.excludeTags, [CHAIN_TAG]);
+assert.equal(placeFilterTagState(DEFAULT_PLACE_FILTER, CHAIN_TAG), 'exclude');
+assert.equal(isPlaceFilterActive(DEFAULT_PLACE_FILTER), false, 'the default does not light the filter button');
+assert.equal(hasPlaceFilterConditions(DEFAULT_PLACE_FILTER), true);
+assert.equal(isDefaultPlaceFilter(DEFAULT_PLACE_FILTER), true);
+assert.equal(matchesPlaceFilter({ category: '快餐, 连锁店' }, DEFAULT_PLACE_FILTER), false, 'chains are hidden by default');
+assert.equal(matchesPlaceFilter({ category: '快餐' }, DEFAULT_PLACE_FILTER), true);
+assert.equal(matchesPlaceFilter({ category: '连锁店', isMarked: false }, DEFAULT_PLACE_FILTER), true, 'unlisted AMap places are never filtered');
+// 点掉连锁店（红 → 未选）就显示；再点一下是只看连锁店
+let chains = cyclePlaceFilterTag(DEFAULT_PLACE_FILTER, CHAIN_TAG);
+assert.equal(placeFilterTagState(chains, CHAIN_TAG), null);
+assert.equal(matchesPlaceFilter({ category: '快餐, 连锁店' }, chains), true);
+assert.equal(isPlaceFilterActive(chains), false, 'showing chains is not a restriction');
+assert.equal(isDefaultPlaceFilter(chains), false);
+chains = cyclePlaceFilterTag(chains, CHAIN_TAG);
+assert.equal(placeFilterTagState(chains, CHAIN_TAG), 'include');
+assert.equal(matchesPlaceFilter({ category: '快餐' }, chains), false, 'only chains');
+assert.equal(isPlaceFilterActive(chains), true);
+// 默认之外再加条件才算「筛选中」
+assert.equal(isPlaceFilterActive(normalizePlaceFilter({ excludeTags: [CHAIN_TAG], maxCost: 50 })), true);
+assert.equal(isPlaceFilterActive(normalizePlaceFilter({ excludeTags: [CHAIN_TAG, '避雷'] })), true);
+assert.deepEqual(applyFilterSheetRow(normalizePlaceFilter({ tags: ['快餐'] }), 'reset').filter, normalizePlaceFilter(DEFAULT_PLACE_FILTER), 'reset returns to the default');
+// 列表模式：接口参数带上默认的排除
+assert.equal(placeFilterQuery(DEFAULT_PLACE_FILTER).get('excludeTags'), CHAIN_TAG);
+// 交互记录照实写下默认的排除
+assert.deepEqual(placeFilterSnapshot(DEFAULT_PLACE_FILTER).excludeTags, [CHAIN_TAG]);
+// 作用范围：浏览附近、搜索按筛选；顺路吃、住民的店不按筛选
+assert.deepEqual(['nearby', 'search', 'along', 'user'].map(placeFilterAppliesTo), [true, true, false, false]);
 
 // 地区（省 / 市 / 区）：一层一层选，上层变了下层清空；没带地区字段的来源（搜索结果）不按地区排除
 const regions = [

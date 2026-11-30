@@ -1,11 +1,24 @@
 // 地点筛选（地图筛选按钮、地点列表页共用）：按标签、人均范围与省 / 市 / 区（地区，places/placeRegions.js）。
 // 标签分两种：tags（绿色，命中任一即可）与 excludeTags（红色，命中任一就排除），即（绿 OR 绿）−（红 OR 红）。
 // 规则与后端 modules/places/services/placeList.js 的 matchesFilter 一致：设了人均范围时，没填人均的地点不显示。
+// 默认筛选（DEFAULT_PLACE_FILTER）排除「连锁店」：筛选面板里这个标签一打开就是红色，点掉就显示。
+// 作用范围：浏览附近、列表模式、搜索；顺路吃和住民的店不按筛选（placeFilterAppliesTo）。
 
 /** 人均拉杆的范围：拉到最右表示“不设上限” */
 export const COST_SLIDER = Object.freeze({ min: 0, max: 200, step: 5 });
 
 export const EMPTY_PLACE_FILTER = Object.freeze({ tags: [], excludeTags: [], minCost: null, maxCost: null, province: null, city: null, district: null });
+
+/** 系统自动加的连锁店标签（与后端 places/services/chainTagText.js 的 CHAIN_TAG 一致） */
+export const CHAIN_TAG = '连锁店';
+
+/** 打开地图时的筛选：排除连锁店；「清除筛选」也回到这里 */
+export const DEFAULT_PLACE_FILTER = Object.freeze({ ...EMPTY_PLACE_FILTER, excludeTags: Object.freeze([CHAIN_TAG]) });
+
+/** 地图标记的哪些模式按筛选显示：浏览附近（nearby）、搜索（search）；顺路吃（along）、住民的店（user）全部显示 */
+export function placeFilterAppliesTo(mode) {
+    return mode === 'nearby' || mode === 'search';
+}
 
 const regionName = (value) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 40) : null);
 
@@ -59,11 +72,24 @@ export function placeFilterRegionText(filter) {
 export function placeFilterFromAi(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const filter = normalizePlaceFilter({ tags: raw.tags, excludeTags: raw.exclude_tags, minCost: raw.min_cost, maxCost: raw.max_cost });
-    return isPlaceFilterActive(filter) ? filter : null;
+    return hasPlaceFilterConditions(filter) ? filter : null;
 }
 
-export function isPlaceFilterActive(filter) {
+/** 有没有任何筛选条件（默认的排除连锁店也算）：决定要不要逐家判断 */
+export function hasPlaceFilterConditions(filter) {
     return !!filter && ((filter.tags || []).length > 0 || (filter.excludeTags || []).length > 0 || filter.minCost != null || filter.maxCost != null || !!filter.province);
+}
+
+/** 是不是默认筛选（只排除连锁店） */
+export function isDefaultPlaceFilter(filter) {
+    return placeFilterKey(filter) === placeFilterKey(DEFAULT_PLACE_FILTER);
+}
+
+/** 筛选按钮显示「筛选中」：除了默认排除的连锁店之外还有条件（只是把连锁店放出来不算） */
+export function isPlaceFilterActive(filter) {
+    if (!hasPlaceFilterConditions(filter)) return false;
+    const value = normalizePlaceFilter(filter);
+    return hasPlaceFilterConditions({ ...value, excludeTags: value.excludeTags.filter((tag) => tag !== CHAIN_TAG) });
 }
 
 /** 标签当前的状态：'include'（绿）/ 'exclude'（红）/ null */
@@ -87,7 +113,7 @@ export function cyclePlaceFilterTag(filter, tag) {
 /** 交互记录用的筛选快照：规整后的筛选，没有生效的条件时为 null（后端 community.js mapClickFilter 按同样规则校验） */
 export function placeFilterSnapshot(filter) {
     const value = normalizePlaceFilter(filter);
-    return isPlaceFilterActive(value) ? value : null;
+    return hasPlaceFilterConditions(value) ? value : null;
 }
 
 export function placeFilterKey(filter) {
@@ -101,7 +127,7 @@ export function placeFilterKey(filter) {
  * 没带这几个字段的来源（搜索结果等）不按地区排除。
  */
 export function matchesPlaceFilter(place, filter) {
-    if (!place || !isPlaceFilterActive(filter) || place.isMarked === false) return true;
+    if (!place || !hasPlaceFilterConditions(filter) || place.isMarked === false) return true;
     if (filter.province && place.province !== undefined) {
         if (place.province !== filter.province) return false;
         if (filter.city && place.city !== filter.city) return false;

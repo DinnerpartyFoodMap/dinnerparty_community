@@ -88,11 +88,11 @@ import PlaceFilterPanel from '../places/components/PlaceFilterPanel';
 import MapListMode from './MapListMode';
 import useNativePlaceForm from '../places/hooks/useNativePlaceForm';
 import { emptyPlaceContent, placeDraftSource, openPlaceDraft, persistPlaceDraft, discardPlaceDraft } from '../places/addPlaceDraft';
-import { EMPTY_PLACE_FILTER, isPlaceFilterActive } from '../places/placeFilter';
+import { DEFAULT_PLACE_FILTER, isPlaceFilterActive, matchesPlaceFilter } from '../places/placeFilter';
 import { loadPlaceRegions, peekPlaceRegions } from '../places/placeRegions';
 import { aiRecommendationDisplay, aiRecommendationFilterText } from '../discovery/aiRecommendations.js';
-import { applyFilterSheetRow, filterChromeSheet } from '../places/filterChromeSheet';
-import { loadCategoryDirectory } from '../places/categoryDirectory';
+import { applyFilterSheetInput, applyFilterSheetRow, filterChromeSheet } from '../places/filterChromeSheet';
+import { loadCategoryAliases, loadCategoryDirectory } from '../places/categoryDirectory';
 import { materialIcon, sfSymbol } from '../platform/iconRegistry.js';
 import { clusterMembersChromeSheet, clusterMemberRowId, clusterMemberDetail, clusterMembersTitle, findClusterMember } from './clusterMembers';
 
@@ -280,7 +280,7 @@ export default function MapUI(props) {
         onRetryUserPlaces,
         onSetUserPlacesBlocked,
         onSelectUserPlace,
-        placeFilter = EMPTY_PLACE_FILTER,
+        placeFilter = DEFAULT_PLACE_FILTER,
         onPlaceFilterChange,
         openManagePanel,
         ensurePlaceDetail,
@@ -622,6 +622,10 @@ export default function MapUI(props) {
     // iOS 原生筛选面板（协议 v14）的标签目录与“展开全部”；网页面板自己读目录
     const [filterDirectory, setFilterDirectory] = useState({ list: [], loading: false, error: '' });
     const [filterShowAll, setFilterShowAll] = useState(false);
+    // 原生筛选面板的标签搜索框文字与已并入的旧标签（网页面板自己管）；面板关上时清空搜索
+    const [filterTagQuery, setFilterTagQuery] = useState('');
+    const [filterAliases, setFilterAliases] = useState([]);
+    useEffect(() => { if (!filterOpen) setFilterTagQuery(''); }, [filterOpen]);
     // 原生筛选面板的地区下拉菜单（网页面板自己读）
     const [filterRegions, setFilterRegions] = useState(() => peekPlaceRegions() || []);
     useEffect(() => {
@@ -637,6 +641,7 @@ export default function MapUI(props) {
         loadCategoryDirectory(backendUrl)
             .then((list) => { if (!cancelled) setFilterDirectory({ list, loading: false, error: '' }); })
             .catch((error) => { if (!cancelled) setFilterDirectory({ list: [], loading: false, error: error.message || t('places:filter.tagsLoadFailed') }); });
+        loadCategoryAliases(backendUrl).then((list) => { if (!cancelled) setFilterAliases(list); });
         return () => { cancelled = true; };
     }, [filterOpen, backendUrl]);
     // 随机美食的固定中心（展会地点）；null 表示按地图中心
@@ -1129,7 +1134,7 @@ export default function MapUI(props) {
                     longitude: addingPos[0],
                     latitude: addingPos[1]
                 };
-                return onAddSubmit(payload, { onCreated: () => discardPlaceDraft(currentUser?.id), silent: true });
+                return onAddSubmit(payload, { onCreated: () => discardPlaceDraft(currentUser?.id), silent: true, announceTags: true });
             }
             return props.onManageSubmitWith(editFromFormValues(values));
         },
@@ -1280,7 +1285,7 @@ export default function MapUI(props) {
     } else if (openSheetId === 'random') {
         chromeSheet = randomFoodChromeSheet(randomFood, { centerOptions: randomCenterOptions });
     } else if (openSheetId === 'filter') {
-        chromeSheet = filterChromeSheet({ filter: placeFilter, categories: filterDirectory.list, regions: filterRegions, showAll: filterShowAll, loading: filterDirectory.loading, error: filterDirectory.error });
+        chromeSheet = filterChromeSheet({ filter: placeFilter, categories: filterDirectory.list, regions: filterRegions, showAll: filterShowAll, loading: filterDirectory.loading, error: filterDirectory.error, tagQuery: filterTagQuery, aliases: filterAliases });
     } else if (openSheetId === 'exhibition') {
         chromeSheet = exhibitionChromeSheet(exhibition, { iconUrl: exhibitionIconSource(exhibition.icon_url, backendUrl) });
     } else if (openSheetId === 'place') {
@@ -1511,6 +1516,11 @@ export default function MapUI(props) {
             else if (rowId?.startsWith('center:') && !randomFood.busy) randomCenterOptions.find(option => `center:${option.id}` === rowId)?.select();
         } else if (sheetId === 'filter') {
             if (type === 'dismiss') { setFilterOpen(false); return; }
+            if (type === 'input') {
+                const query = applyFilterSheetInput(rowId, text);
+                if (query !== null) setFilterTagQuery(query);
+                return;
+            }
             const change = applyFilterSheetRow(placeFilter, rowId);
             if (change?.filter) onPlaceFilterChange?.(change.filter);
             else if (change?.toggleShowAll) setFilterShowAll((value) => !value);
@@ -1562,10 +1572,12 @@ export default function MapUI(props) {
     const recommendations = addMode ? [] : aiRecommendations.filter(recommendation => recommendation?.place).slice(0, 3);
     const filterNote = aiRecommendationFilterText(recommendations);
     const recommendedIds = new Set(aiRecommendations.map(recommendation => String(recommendation?.place?.id)));
-    const visibleResults = showSearchResults && !addMode && Array.isArray(baseResults)
+    const candidateResults = showSearchResults && !addMode && Array.isArray(baseResults)
         ? baseResults.filter(place => !recommendedIds.has(String(place.id))) : [];
+    // 搜索结果按地图筛选显示（含默认排除的连锁店）；高德未收录条目仍对照全部站内结果去重，被筛掉的店不会以「未收录」冒出来
+    const visibleResults = candidateResults.filter(place => matchesPlaceFilter(place, placeFilter));
     const siteResults = visibleResults.filter(place => place.isMarked !== false);
-    const amapResults = showSearchResults && externalSearchAllowed ? unmarkedExternalPlaces(externalSearch.results, [...(places || []), ...siteResults], currentMapCenter(mapRef)) : [];
+    const amapResults = showSearchResults && externalSearchAllowed ? unmarkedExternalPlaces(externalSearch.results, [...(places || []), ...candidateResults.filter(place => place.isMarked !== false)], currentMapCenter(mapRef)) : [];
     const previewLoading = !Array.isArray(baseResults) && spLoading && !searchFailed;
     const noAiResults = !aiThinking && aiRecommendations.length === 0;
     const siteSearchFailed = searchFailed || (!hasSubmittedSearch && spError);

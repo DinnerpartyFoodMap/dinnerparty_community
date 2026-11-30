@@ -159,8 +159,8 @@ console.log('Native admin session tests passed.');
         assert.equal(dashboard.header.title, '紫');
         assert.equal(dashboard.header.image, 'https://oss.example.com/avatars/9-new.webp');
         assert.match(dashboard.header.subtitle, /YUYUKO/);
-        assert.equal(dashboard.sections[0].rows.length, 9);
-        assert.deepEqual(dashboard.sections[0].rows.slice(0, 3).map((row) => row.id), ['users', 'places', 'venues']);
+        assert.equal(dashboard.sections[0].rows.length, 10);
+        assert.deepEqual(dashboard.sections[0].rows.slice(0, 4).map((row) => row.id), ['users', 'places', 'venues', 'tags']);
         assert.ok(!dashboard.sections[0].rows.some((row) => row.id === 'skinCodes'));
         assert.ok(!dashboard.sections[0].rows.some((row) => row.id === 'generalUsers'));
         assert.ok(dashboard.sections[0].rows.every((row) => row.symbol));
@@ -231,6 +231,8 @@ console.log('Native admin session tests passed.');
         for (const admin_level of ['YOUMU', 'KOMACHI']) {
             const rows = createNativeAdminController({ backendUrl: 'https://api.example.com', token: 't', user: { id: 1, admin_level } }).dashboard().sections[0].rows;
             assert.ok(rows.some((row) => row.id === 'venues'), `${admin_level} sees venues`);
+            // 标签管理（manage_tags）只有幽幽子、妖梦
+            assert.equal(rows.some((row) => row.id === 'tags'), admin_level === 'YOUMU', `${admin_level} tags section`);
         }
         const picked = [];
         const venueAdmin = createNativeAdminController({

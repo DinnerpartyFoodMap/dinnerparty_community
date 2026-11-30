@@ -11,8 +11,10 @@ import { getThemeColor, DEFAULT_PRIMARY } from "../../theme/theme";
 import "../../components/forms/field.css";
 import {
     createCategory as createCategoryRecord,
-    fetchCategories
+    fetchCategories,
+    fetchPlaceTagInfo
 } from "../../api/client";
+import { getCategoryLength, getMatchScore } from "../categoryMatch";
 import { t } from "../../i18n/index.js";
 
 function parseCategories(value) {
@@ -27,71 +29,15 @@ function serializeCategories(categories) {
     return categories.join(', ');
 }
 
-function getCategoryLength(value) {
-    return Array.from(value).reduce((length, character) => (
-        length + (character.codePointAt(0) > 0x7f ? 2 : 1)
-    ), 0);
-}
-
-function normalizeMatchValue(value) {
-    return String(value || '')
-        .normalize('NFKC')
-        .toLocaleLowerCase()
-        .replace(/[\s·•_\-—()（）/\\]+/g, '');
-}
-
-function getEditDistance(leftValue, rightValue) {
-    const left = Array.from(leftValue);
-    const right = Array.from(rightValue);
-    let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
-
-    for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
-        const current = [leftIndex];
-        for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
-            const substitutionCost = left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1;
-            current[rightIndex] = Math.min(
-                current[rightIndex - 1] + 1,
-                previous[rightIndex] + 1,
-                previous[rightIndex - 1] + substitutionCost
-            );
-        }
-        previous = current;
-    }
-    return previous[right.length];
-}
-
-function isSubsequence(needle, haystack) {
-    let index = 0;
-    for (const character of haystack) {
-        if (character === needle[index]) index += 1;
-        if (index === needle.length) return true;
-    }
-    return false;
-}
-
-function getMatchScore(option, rawQuery) {
-    const candidate = normalizeMatchValue(option);
-    const query = normalizeMatchValue(rawQuery);
-    if (!candidate || !query) return Number.POSITIVE_INFINITY;
-    if (candidate === query) return 0;
-    if (candidate.startsWith(query)) return 1;
-    if (candidate.includes(query)) return 2;
-    const minimumLength = Math.min(Array.from(candidate).length, Array.from(query).length);
-    if (minimumLength >= 2 && query.includes(candidate)) return 2.5;
-    if (isSubsequence(query, candidate)) return 3;
-    if (minimumLength >= 2 && isSubsequence(candidate, query)) return 3.5;
-    if (Math.max(Array.from(candidate).length, Array.from(query).length) >= 2 && getEditDistance(candidate, query) <= 1) return 4;
-    return Number.POSITIVE_INFINITY;
-}
-
-function tagStyle(dark, themeColor, selected) {
+// pending（待审）、search（只作搜索词）的词画成虚线：保存后不会显示成标签
+function tagStyle(dark, themeColor, selected, hidden = false) {
     return {
         display: 'inline-flex',
         alignItems: 'center',
         height: 28,
         padding: '0 10px',
         borderRadius: 'var(--radius-full)',
-        border: `1px solid ${selected ? 'var(--theme-secondary)' : 'var(--color-border)'}`,
+        border: `1px ${hidden ? 'dashed' : 'solid'} ${selected ? 'var(--theme-secondary)' : 'var(--color-border)'}`,
         background: selected ? 'color-mix(in srgb, var(--theme-secondary) 16%, transparent)' : 'var(--color-bg-overlay)',
         color: selected ? 'var(--theme-secondary)' : 'var(--color-text-primary)',
         fontWeight: selected ? 600 : undefined,
@@ -112,7 +58,8 @@ function normalizeCategoryRecord(category) {
     };
 }
 
-export default function CategorySelector({ backendUrl, token, value, onChange, placeholder = t('map:category.placeholder') }) {
+// placeId：编辑已有地点时传入，表单下方只读显示这家店的搜索词和自己提交、还在待审的新标签（GET /places/:id/tag-info）
+export default function CategorySelector({ backendUrl, token, value, onChange, placeId = null, placeholder = t('map:category.placeholder') }) {
     const dark = useDarkMode();
     const confirm = useConfirm();
     const showTip = useTips();
@@ -127,9 +74,24 @@ export default function CategorySelector({ backendUrl, token, value, onChange, p
     const [loading, setLoading] = useState(false);
     const [categoryError, setCategoryError] = useState('');
     const [creating, setCreating] = useState(false);
+    // 这次输入里新建的词的状态（POST /categories 的 status）：pending / search 保存后不显示成标签
+    const [wordStatus, setWordStatus] = useState({});
+    const [tagInfo, setTagInfo] = useState(null);
     const themeColor = getThemeColor() || DEFAULT_PRIMARY;
     const selectedCategories = useMemo(() => parseCategories(value), [value]);
     const normalizedQuery = searchQuery.trim();
+
+    useEffect(() => {
+        if (!backendUrl || !authToken || placeId == null) {
+            setTagInfo(null);
+            return undefined;
+        }
+        let cancelled = false;
+        fetchPlaceTagInfo(backendUrl, authToken, placeId)
+            .then((info) => { if (!cancelled) setTagInfo(info); })
+            .catch(() => { if (!cancelled) setTagInfo(null); });
+        return () => { cancelled = true; };
+    }, [backendUrl, authToken, placeId]);
 
     useEffect(() => {
         if (!backendUrl) return undefined;
@@ -255,12 +217,23 @@ export default function CategorySelector({ backendUrl, token, value, onChange, p
                 );
             }
 
-            const savedCategory = upsertCategory(categoryResponse);
-            updateCategories([...selectedCategories, savedCategory.name]);
+            // status：public 已有标签；merged 返回的是目标标签；pending 新词待审；search 只作搜索词（老后端没有 status，按 public）
+            const status = categoryResponse?.status || 'public';
+            const isTag = status === 'public' || status === 'merged';
+            const savedName = isTag ? upsertCategory(categoryResponse).name : String(categoryResponse?.name || categoryName);
+            if (!isTag) setWordStatus((current) => ({ ...current, [savedName]: status }));
+            if (!selectedCategories.includes(savedName)) updateCategories([...selectedCategories, savedName]);
+            if (status === 'merged') showTip && showTip(t('map:category.mergedInto', { target: savedName }));
+            else if (status === 'pending') showTip && showTip(t('map:category.pendingReview', { tag: savedName }));
+            else if (status === 'search') showTip && showTip(t('map:category.searchOnly', { tag: savedName }));
             setSearchQuery('');
             setOpen(true);
             window.setTimeout(() => inputRef.current?.focus(), 0);
         } catch (error) {
+            if (error?.code === 'blocked_tag') {
+                showTip && showTip(t('map:category.blocked', { tag: categoryName }));
+                return;
+            }
             showTip && showTip(error?.message || t('map:category.createFailed'));
         } finally {
             setCreating(false);
@@ -306,21 +279,26 @@ export default function CategorySelector({ backendUrl, token, value, onChange, p
                     cursor: 'text'
                 }}
             >
-                {selectedCategories.map(category => (
-                    <button
-                        key={category}
-                        type="button"
-                        aria-pressed="true"
-                        title={t('map:category.deselect', { category })}
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            removeSelectedCategory(category);
-                        }}
-                        style={tagStyle(dark, themeColor, true)}
-                    >
-                        {category}
-                    </button>
-                ))}
+                {selectedCategories.map(category => {
+                    const status = wordStatus[category];
+                    const label = status === 'pending' ? t('map:category.chipPending', { tag: category })
+                        : status === 'search' ? t('map:category.chipSearch', { tag: category }) : category;
+                    return (
+                        <button
+                            key={category}
+                            type="button"
+                            aria-pressed="true"
+                            title={t('map:category.deselect', { category })}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                removeSelectedCategory(category);
+                            }}
+                            style={tagStyle(dark, themeColor, true, Boolean(status))}
+                        >
+                            {label}
+                        </button>
+                    );
+                })}
                 <input
                     ref={inputRef}
                     type="search"
@@ -345,6 +323,17 @@ export default function CategorySelector({ backendUrl, token, value, onChange, p
                     }}
                 />
             </div>
+
+            {tagInfo && (tagInfo.searchTerms.length > 0 || tagInfo.pendingTags.length > 0) && (
+                <div style={{ marginTop: 6, display: 'grid', gap: 2, color: 'var(--color-text-secondary)', fontSize: 12, lineHeight: 1.5 }}>
+                    {tagInfo.searchTerms.length > 0 && (
+                        <div>{t('map:category.searchTermsLine', { terms: tagInfo.searchTerms.join(t('map:category.listJoiner')) })}</div>
+                    )}
+                    {tagInfo.pendingTags.length > 0 && (
+                        <div>{t('map:category.pendingLine', { tags: tagInfo.pendingTags.join(t('map:category.listJoiner')) })}</div>
+                    )}
+                </div>
+            )}
 
             <AnimatePresence>
             {open && (
