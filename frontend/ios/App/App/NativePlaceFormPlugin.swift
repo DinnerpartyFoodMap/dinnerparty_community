@@ -1093,7 +1093,7 @@ private struct NativePlaceFormView: View {
     /// 图片一组：已选图片横向排成一行；下面一个“添加图片”，点开小菜单选“从相册选择”或“拍照”
     private func imagesSection(_ group: NativePlaceFormModel.ImageGroup) -> some View {
         let images = model.images(group)
-        return formSection(group == .exterior ? model.text("exteriorImages", "外观图片") : model.text("menuImages", "菜单图片")) {
+        return formSection(group == .exterior ? model.text("exteriorImages", "菜品图片") : model.text("menuImages", "菜单图片")) {
             if !images.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
