@@ -89,7 +89,7 @@ import PlaceFilterPanel from '../places/components/PlaceFilterPanel';
 import MapListMode from './MapListMode';
 import useNativePlaceForm from '../places/hooks/useNativePlaceForm';
 import { emptyPlaceContent, placeDraftSource, openPlaceDraft, persistPlaceDraft, discardPlaceDraft } from '../places/addPlaceDraft';
-import { DEFAULT_PLACE_FILTER, isPlaceFilterActive, matchesPlaceFilter } from '../places/placeFilter';
+import { DEFAULT_PLACE_FILTER, isPlaceFilterActive } from '../places/placeFilter';
 import { loadPlaceRegions, peekPlaceRegions } from '../places/placeRegions';
 import { aiRecommendationDisplay, aiRecommendationFilterText } from '../discovery/aiRecommendations.js';
 import { applyFilterSheetInput, applyFilterSheetRow, filterChromeSheet } from '../places/filterChromeSheet';
@@ -1620,14 +1620,13 @@ export default function MapUI(props) {
     const recommendedIds = new Set(aiRecommendations.map(recommendation => String(recommendation?.place?.id)));
     const candidateResults = showSearchResults && !addMode && Array.isArray(baseResults)
         ? baseResults.filter(place => !recommendedIds.has(String(place.id))) : [];
-    // 搜索结果按地图筛选显示（含默认排除的连锁店）；高德未收录条目仍对照全部站内结果去重，被筛掉的店不会以「未收录」冒出来
-    const visibleResults = candidateResults.filter(place => matchesPlaceFilter(place, placeFilter));
-    const siteResults = visibleResults.filter(place => place.isMarked !== false);
+    // 普通搜索结果不按地图筛选（筛选只作用在 AI 推荐上，由后端挑）
+    const siteResults = candidateResults.filter(place => place.isMarked !== false);
     const amapResults = showSearchResults && externalSearchAllowed ? unmarkedExternalPlaces(externalSearch.results, [...(places || []), ...candidateResults.filter(place => place.isMarked !== false)], currentMapCenter(mapRef)) : [];
     const previewLoading = !Array.isArray(baseResults) && spLoading && !searchFailed;
     const noAiResults = !aiThinking && aiRecommendations.length === 0;
     const siteSearchFailed = searchFailed || (!hasSubmittedSearch && spError);
-    const noSearchResults = !siteSearchFailed && !visibleResults.length && !amapResults.length && noAiResults && !spLoading;
+    const noSearchResults = !siteSearchFailed && !candidateResults.length && !amapResults.length && noAiResults && !spLoading;
     const showAiSearchHint = noAiResults && !hasSubmittedSearch && Array.isArray(spResults) && !spLoading;
     const retrySiteSearch = () => (searchFailed ? submitSearch(searchTerm) : retrySpSearch());
     const externalSearchDisabled = !mapReady || externalSearch.loading || externalSearch.loaded;

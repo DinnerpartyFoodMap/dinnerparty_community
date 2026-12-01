@@ -91,10 +91,10 @@ function distanceKm(a, b) {
  * minCost / maxCost 为人均范围（设了范围时没填人均的地点不显示），
  * lat / lng / radiusKm 为距离范围
  */
-function normalizeListFilter(query = {}) {
+function normalizeListFilter(query = {}, database) {
     // 旧链接 / 保存的筛选里可能还是合并前的标签
-    const excludeTags = canonicalCategoryNames(parseCategoryNames(typeof query.excludeTags === 'string' ? query.excludeTags : '')).slice(0, 20);
-    const tags = canonicalCategoryNames(parseCategoryNames(typeof query.tags === 'string' ? query.tags : '')).filter((tag) => !excludeTags.includes(tag)).slice(0, 20);
+    const excludeTags = canonicalCategoryNames(parseCategoryNames(typeof query.excludeTags === 'string' ? query.excludeTags : ''), database).slice(0, 20);
+    const tags = canonicalCategoryNames(parseCategoryNames(typeof query.tags === 'string' ? query.tags : ''), database).filter((tag) => !excludeTags.includes(tag)).slice(0, 20);
     let minCost = parseCost(query.minCost);
     let maxCost = parseCost(query.maxCost);
     if (minCost !== null && maxCost !== null && minCost > maxCost) [minCost, maxCost] = [maxCost, minCost];

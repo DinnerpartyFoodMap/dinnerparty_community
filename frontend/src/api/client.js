@@ -1,4 +1,5 @@
 import { t } from '../i18n/index.js';
+import { placeFilterQuery } from '../places/placeFilter.js';
 export async function fetchRandomPlace(backendUrl, center, excludedIds = [], { signal, token, radiusKm } = {}) {
     const params = new URLSearchParams({ lat: String(center.lat), lng: String(center.lng) });
     if (radiusKm !== undefined) params.set('radiusKm', String(radiusKm));
@@ -114,6 +115,9 @@ export async function searchPlacesAi(backendUrl, opts = {}) {
             ['minLng', 'minLat', 'maxLng', 'maxLat'].map((key) => [key, Number(bounds[key])])
         );
     }
+    // 地图筛选：与列表接口同样的参数（tags / excludeTags 逗号分隔、minCost / maxCost、province / city / district），后端只从符合的店里推荐
+    const mapFilter = opts.filter ? Object.fromEntries(placeFilterQuery(opts.filter)) : {};
+    if (Object.keys(mapFilter).length) payload.map_filter = mapFilter;
     // 需要登录（后端未登录返回 401）
     const res = await fetch(`${backendUrl}/api/places/search/ai`, {
         method: 'POST',

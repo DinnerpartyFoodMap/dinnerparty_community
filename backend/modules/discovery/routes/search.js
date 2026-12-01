@@ -74,7 +74,9 @@ router.post('/places/search/ai', requireAuth, async (req, res) => {
         result = await searchSemanticPlaces(query, {
             limit: parseLimit(req.body?.limit, 5, 10),
             center: normalizeCenter(req.body?.center),
-            bounds: normalizeBounds(req.body?.bounds)
+            bounds: normalizeBounds(req.body?.bounds),
+            // 地图筛选（与列表接口同样的参数）：只从符合的店里推荐；普通搜索不按筛选
+            mapFilter: req.body?.map_filter
         });
     } catch (error) {
         console.warn('AI place search unavailable:', error.message);

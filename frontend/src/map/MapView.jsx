@@ -195,7 +195,8 @@ export default function MapView({
     const [aiThinking, setAiThinking] = useState(false);
     const [aiRecommendations, setAiRecommendations] = useState([]);
     // 地图筛选（标签 / 人均，places/placeFilter.js）：只由筛选面板设置。AI 搜索读出的筛选只用在它自己的推荐上，不动地图
-    // 默认排除连锁店（DEFAULT_PLACE_FILTER）；只作用于浏览附近与搜索（placeFilterAppliesTo），列表模式由接口按同一份筛选返回
+    // 默认排除连锁店（DEFAULT_PLACE_FILTER）；只作用于浏览附近（placeFilterAppliesTo）、列表模式（接口按同一份筛选返回）
+    // 与 AI 搜索（随请求交给后端，只从符合的店里推荐）；普通搜索结果不按筛选
     const [placeFilter, setPlaceFilterState] = useState(DEFAULT_PLACE_FILTER);
     const setPlaceFilter = useCallback((next) => setPlaceFilterState(next || DEFAULT_PLACE_FILTER), []);
     const [searchResetKey, setSearchResetKey] = useState(0);
@@ -1280,7 +1281,7 @@ export default function MapView({
     useEffect(() => {
         if (!mapReady || !markerLayerRef.current) return;
         const abort = new AbortController();
-        // 筛选只作用于站内地点，且只在浏览附近与搜索时生效（顺路吃、住民的店全部显示）；
+        // 筛选只作用于站内地点，且只在浏览附近时生效（搜索结果、顺路吃、住民的店全部显示；AI 推荐已在后端按筛选挑过）；
         // 当前选中的地点即使不符合也保留，卡片不会失去锚点
         const selectedKey = selectedPlaceRef.current ? placeKey(selectedPlaceRef.current) : null;
         const filterApplies = placeFilterAppliesTo(markerQueryMode);
@@ -1875,6 +1876,8 @@ export default function MapView({
             limit: 5,
             center: effectiveCenter,
             bounds: effectiveBounds,
+            // 地图筛选（含默认排除的连锁店）只作用在 AI 推荐上：后端只从符合的店里挑
+            filter: placeFilter,
             signal: aiController.signal,
             token
         }) : null;
@@ -1882,7 +1885,7 @@ export default function MapView({
         aiPromise
             ?.then((result) => {
                 if (requestId !== searchRequestIdRef.current) return;
-                // AI 从原话里读出的筛选（标签 / 人均）已由后端套用在推荐上；这里只带上它，好在推荐上方说明，地图筛选不变
+                // AI 从原话里读出的筛选（标签 / 人均）已由后端与地图筛选一起套用在推荐上；这里只带上前者，好在推荐上方说明，地图筛选不变
                 resolvedRecommendations = normalizeAiRecommendations(result);
                 setAiRecommendations(resolvedRecommendations);
                 if (fastSettled && resolvedRecommendations.length) publishResults(baseData, resolvedRecommendations);

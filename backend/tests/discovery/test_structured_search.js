@@ -185,6 +185,28 @@ test('search without a center sends only the most recently updated 3000 visible 
     assert.equal((await search({ center: null })).status, 'no_relevant_match');
 });
 
+test('the map filter narrows the pool before rank with the list-mode rules', async (t) => {
+    const chain = add('连锁', { category: '连锁店, 快餐' });
+    const cheap = add('小馆', { category: '快餐' });
+    const pricey = add('贵店', { category: '烧烤' });
+    const cost = database.prepare('UPDATE Place SET per_person_cost = ? WHERE id = ?');
+    cost.run(30, cheap);
+    cost.run(300, pricey);
+    const region = database.prepare('INSERT INTO PlaceRegion(place_id, province, city, district, checked_at) VALUES (?, ?, ?, ?, 0)');
+    region.run(cheap, '广东省', '广州市', '越秀区');
+    region.run(pricey, '广东省', '深圳市', '南山区');
+    let sent;
+    await useService(t, { searchrank({ places }) { sent = places.map(({ id }) => id); return rankReply(places, []); } });
+    const pool = async (mapFilter) => { await search({ mapFilter }); return sent; };
+    assert.deepEqual(await pool(undefined), [chain, cheap, pricey]);
+    assert.deepEqual(await pool({ excludeTags: '连锁店' }), [cheap, pricey], 'the default filter drops chains');
+    assert.deepEqual(await pool({ tags: '快餐,烧烤', excludeTags: '连锁店', maxCost: '50' }), [cheap], 'a cost range drops places without a cost');
+    assert.deepEqual(await pool({ province: '广东省', city: '广州市' }), [cheap], 'a region drops places without a region row');
+    assert.deepEqual(await pool({ city: '广州市' }), [chain, cheap, pricey], 'a city without a province is no condition');
+    assert.deepEqual(await pool({ tags: ['快餐'], minCost: 'abc' }), [chain, cheap, pricey], 'malformed fields are ignored');
+    assert.deepEqual(await pool('excludeTags=连锁店'), [chain, cheap, pricey]);
+});
+
 test('vector fallback uses only service-eligible IDs, does not duplicate ranked places and caps additions', async (t) => {
     assert.ok(isVectorSearchAvailable());
     t.mock.method(ai, 'hasEmbeddingConfiguration', () => true);
@@ -322,11 +344,16 @@ test('reviews run in batches of eight and partial failure keeps factual core mat
 
 test('HTTP omits diagnostics and returns 503 when compile or rank is unavailable', async (t) => {
     const id = add('接口地点');
+    const chain = add('接口连锁', { category: '连锁店' });
     let failed;
+    let pooled;
     const compiled = plan({ prefer: [{ weight: 1, terms: [], texts: ['宽敞'] }], intent: '能多人聚餐', vector_text: '有多人座位' });
     await useService(t, {
         searchcompile: () => failed === 'compile' ? unavailable() : { profile_version: VERSION, plan: compiled },
-        searchrank: ({ places }) => failed === 'rank' ? unavailable() : rankReply(places, [rankRow(id)])
+        searchrank: ({ places }) => {
+            pooled = places.map((place) => place.id);
+            return failed === 'rank' ? unavailable() : rankReply(places, [rankRow(id)]);
+        }
     });
     t.mock.method(ai, 'reviewRecommendationRelevance', (query, batch) => {
         assert.equal(query, '找家店（能多人聚餐）');
@@ -342,9 +369,9 @@ test('HTTP omits diagnostics and returns 503 when compile or rank is unavailable
     const token = require('jsonwebtoken').sign({ id: userId }, process.env.JWT_SECRET || 'yuyuko_secret_key');
     const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
     t.after(() => { server.closeAllConnections(); return new Promise((resolve) => server.close(resolve)); });
-    const request = () => fetch('http://127.0.0.1:' + server.address().port + '/api/places/search/ai', {
+    const request = (extra = {}) => fetch('http://127.0.0.1:' + server.address().port + '/api/places/search/ai', {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-        body: JSON.stringify({ q: '找家店', center, includeDiagnostics: true })
+        body: JSON.stringify({ q: '找家店', center, includeDiagnostics: true, ...extra })
     });
     for (const errorAt of [undefined, 'compile', 'rank']) {
         failed = errorAt;
@@ -358,8 +385,14 @@ test('HTTP omits diagnostics and returns 503 when compile or rank is unavailable
         if (!failed) {
             assert.ok(!('matched' in body.recommendation));
             assert.ok(body.recommendations.every((card) => !('matched' in card)));
+            assert.deepEqual(pooled, [id, chain]);
         }
     }
+    // 地图筛选随请求体 map_filter 传入，只从符合的店里推荐；AI 自己读出的 filter 不受影响
+    failed = undefined;
+    const filtered = await (await request({ map_filter: { excludeTags: '连锁店' } })).json();
+    assert.deepEqual(pooled, [id]);
+    assert.deepEqual(filtered.filter, { tags: [], exclude_tags: [], min_cost: null, max_cost: null });
 });
 
 test('profile rounds split truncation, preserve the old archive on invalid, and back off for the attempted version', async (t) => {

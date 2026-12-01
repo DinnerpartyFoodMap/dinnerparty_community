@@ -2,7 +2,8 @@
 // 标签分两种：tags（绿色，命中任一即可）与 excludeTags（红色，命中任一就排除），即（绿 OR 绿）−（红 OR 红）。
 // 规则与后端 modules/places/services/placeList.js 的 matchesFilter 一致：设了人均范围时，没填人均的地点不显示。
 // 默认筛选（DEFAULT_PLACE_FILTER）排除「连锁店」：筛选面板里这个标签一打开就是红色，点掉就显示。
-// 作用范围：浏览附近、列表模式、搜索；顺路吃和住民的店不按筛选（placeFilterAppliesTo）。
+// 作用范围：浏览附近、列表模式、AI 搜索推荐（随请求交给后端，只从符合的店里推荐）；
+// 普通搜索、顺路吃和住民的店不按筛选（placeFilterAppliesTo）。
 
 /** 人均拉杆的范围：拉到最右表示“不设上限” */
 export const COST_SLIDER = Object.freeze({ min: 0, max: 200, step: 5 });
@@ -15,9 +16,9 @@ export const CHAIN_TAG = '连锁店';
 /** 打开地图时的筛选：排除连锁店；「清除筛选」也回到这里 */
 export const DEFAULT_PLACE_FILTER = Object.freeze({ ...EMPTY_PLACE_FILTER, excludeTags: Object.freeze([CHAIN_TAG]) });
 
-/** 地图标记的哪些模式按筛选显示：浏览附近（nearby）、搜索（search）；顺路吃（along）、住民的店（user）全部显示 */
+/** 地图标记的哪些模式按筛选显示：只有浏览附近（nearby）；搜索（search，AI 推荐已在后端按筛选挑过）、顺路吃（along）、住民的店（user）全部显示 */
 export function placeFilterAppliesTo(mode) {
-    return mode === 'nearby' || mode === 'search';
+    return mode === 'nearby';
 }
 
 const regionName = (value) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 40) : null);

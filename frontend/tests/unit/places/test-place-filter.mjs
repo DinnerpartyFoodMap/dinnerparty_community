@@ -126,8 +126,8 @@ assert.deepEqual(applyFilterSheetRow(normalizePlaceFilter({ tags: ['快餐'] }),
 assert.equal(placeFilterQuery(DEFAULT_PLACE_FILTER).get('excludeTags'), CHAIN_TAG);
 // 交互记录照实写下默认的排除
 assert.deepEqual(placeFilterSnapshot(DEFAULT_PLACE_FILTER).excludeTags, [CHAIN_TAG]);
-// 作用范围：浏览附近、搜索按筛选；顺路吃、住民的店不按筛选
-assert.deepEqual(['nearby', 'search', 'along', 'user'].map(placeFilterAppliesTo), [true, true, false, false]);
+// 作用范围：地图标记只有浏览附近按筛选；普通搜索、顺路吃、住民的店不按筛选（AI 推荐由后端按筛选挑）
+assert.deepEqual(['nearby', 'search', 'along', 'user'].map(placeFilterAppliesTo), [true, false, false, false]);
 
 // 地区（省 / 市 / 区）：一层一层选，上层变了下层清空；没带地区字段的来源（搜索结果）不按地区排除
 const regions = [

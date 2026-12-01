@@ -3,6 +3,7 @@ const { RATING_COLUMNS_SQL, isAvoidedPlace } = require('../../ratings/services/p
 const { placeDetailCompleteness } = require('../../places/services/placeQuality');
 const { parseCategoryNames, canonicalCategoryNames } = require('../../places/services/categoryMerges');
 const { publicPlaceSql } = require('../../places/services/placeVisibility');
+const { normalizeListFilter, matchesFilter } = require('../../places/services/placeList');
 const ai = require('../../../infrastructure/aiClients');
 const { recommendationReason, verifiedEvidence } = require('./recommendationReason');
 const { compileSearchQuery } = require('./searchFilter');
@@ -132,6 +133,27 @@ function publicPlace(row) {
     return place;
 }
 
+// 地图筛选（请求体 map_filter，参数与列表接口 GET /places/list 相同，不含距离）：只从符合的店里推荐。
+// 规则同列表模式的 matchesFilter（只看公开标签）；没有任何条件时为 null
+function normalizeMapFilter(raw, database = db._raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const text = (value) => (typeof value === 'string' ? value : undefined);
+    const { tags, excludeTags, minCost, maxCost, region } = normalizeListFilter({
+        tags: text(raw.tags), excludeTags: text(raw.excludeTags), minCost: raw.minCost, maxCost: raw.maxCost,
+        province: text(raw.province), city: text(raw.city), district: text(raw.district)
+    }, database);
+    const active = tags.length || excludeTags.length || minCost !== null || maxCost !== null || region.province;
+    return active ? { tags, excludeTags, minCost, maxCost, region } : null;
+}
+
+function applyMapFilter(database, rows, mapFilter) {
+    if (!mapFilter) return rows;
+    const regions = mapFilter.region?.province
+        ? new Map(database.prepare('SELECT place_id, province, city, district FROM PlaceRegion').all().map((row) => [row.place_id, row]))
+        : null;
+    return rows.filter((row) => matchesFilter(regions ? { ...row, ...regions.get(row.id) } : row, mapFilter));
+}
+
 // 候选半径：SEARCH_RADIUS_KM，视野更大时取视野半径的两倍
 function searchRadiusKm(viewRadius) {
     return Math.max(SEARCH_RADIUS_KM, viewRadius === null ? 0 : viewRadius * 2);
@@ -196,11 +218,11 @@ function isConfidentRecommendationReview(review, minimumConfidence = RELEVANCE_M
     return review?.relevant === true && Number.isFinite(confidence) && confidence >= safeMinimum;
 }
 
-function structuredPool(database, center, bounds) {
+function structuredPool(database, center, bounds, mapFilter = null) {
     const viewRadius = viewportRadiusKm(center, bounds);
     const radius = searchRadiusKm(viewRadius);
     const latitudeDelta = radius / (EARTH_RADIUS_KM * Math.PI / 180);
-    const rows = database.prepare(`SELECT p.*, u.username AS creator_name, uu.username AS updated_by_name,
+    const rows = applyMapFilter(database, database.prepare(`SELECT p.*, u.username AS creator_name, uu.username AS updated_by_name,
         ${RATING_COLUMNS_SQL}, s.input_hash AS profile_hash, s.profile_version AS profile_version, s.facts AS profile_facts,
         s.inferred AS profile_inferred, s.closed AS profile_closed
         FROM Place p
@@ -208,7 +230,7 @@ function structuredPool(database, center, bounds) {
         LEFT JOIN User uu ON p.updated_by = uu.id
         LEFT JOIN PlaceSearchProfile s ON s.place_id = p.id
         WHERE ${publicPlaceSql('p')} ${center ? 'AND p.latitude BETWEEN ? AND ?' : ''}
-        ${center ? 'ORDER BY p.id' : 'ORDER BY COALESCE(p.updated_time, p.created_time) DESC, p.id DESC LIMIT 3000'}`).all(...(center ? [center.lat - latitudeDelta, center.lat + latitudeDelta] : []));
+        ${center ? 'ORDER BY p.id' : 'ORDER BY COALESCE(p.updated_time, p.created_time) DESC, p.id DESC LIMIT 3000'}`).all(...(center ? [center.lat - latitudeDelta, center.lat + latitudeDelta] : [])), mapFilter);
     const materials = searchMaterials(database, rows);
     const pool = [];
     for (const { profile_hash, profile_version, profile_facts, profile_inferred, profile_closed, ...place } of rows) {
@@ -274,7 +296,7 @@ function publicMatch(match) {
 }
 
 async function searchSemanticPlaces(query, {
-    limit = 5, center = null, bounds = null, database = db._raw, includeDiagnostics = false,
+    limit = 5, center = null, bounds = null, mapFilter = null, database = db._raw, includeDiagnostics = false,
     compile = compileSearchQuery, embed = ai.createEmbedding, review = ai.reviewRecommendationRelevance,
     prepareRatings = () => require('../../ratings/services/ratingSummaryAdapter').ensureRatingSummaries(), onVectorLookup
 } = {}) {
@@ -285,7 +307,7 @@ async function searchSemanticPlaces(query, {
         compile(query, { database }),
         (async () => {
             await prepareRatings();
-            return structuredPool(database, safeCenter, safeBounds);
+            return structuredPool(database, safeCenter, safeBounds, normalizeMapFilter(mapFilter, database));
         })()
     ]);
     const { core, soft, must_not, keywords, exclude_tags, min_cost, max_cost,
@@ -379,6 +401,7 @@ async function searchSemanticPlaces(query, {
 
 module.exports = {
     structuredPool,
+    normalizeMapFilter,
     searchSemanticPlaces,
     haversineDistanceKm,
     normalizeCenter,
