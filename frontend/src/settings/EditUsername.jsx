@@ -6,6 +6,7 @@ import { useTips } from "../components/feedback/Tips";
 import useDarkMode from "../theme/useDarkMode";
 import { t } from '../i18n/index.js';
 import { saveUsername } from './accountSettings';
+import { USERNAME_MAX_LENGTH } from '../auth/nameRules.js';
 
 export default function EditUsername({ user, onBack, backendUrl, token, onUpdateUser }) {
     const [username, setUsername] = useState(user ? user.username : '');
@@ -21,7 +22,7 @@ export default function EditUsername({ user, onBack, backendUrl, token, onUpdate
         e.preventDefault();
         setLoading(true);
         try {
-            const result = await saveUsername({ backendUrl, token, username });
+            const result = await saveUsername({ backendUrl, token, username, currentUsername: user ? user.username : null });
             if (!result.ok) {
                 showTip(result.message);
                 return;
@@ -47,8 +48,12 @@ export default function EditUsername({ user, onBack, backendUrl, token, onUpdate
                     <TextInput
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
+                        aria-describedby="edit-username-hint"
                         style={{ width: '100%' }}
                     />
+                    <div id="edit-username-hint" style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginTop: 6, lineHeight: 1.5 }}>
+                        {t('settings:editUsername.hint', { max: USERNAME_MAX_LENGTH })}
+                    </div>
                 </label>
 
 

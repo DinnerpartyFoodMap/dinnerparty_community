@@ -6,7 +6,7 @@ import SelectInput from '../components/forms/SelectInput';
 import TextInput from '../components/forms/TextInput';
 import { t } from '../i18n';
 import { nameRoom } from './roomApi';
-import { roomNameProblem } from './roomViewModel';
+import { roomNameError } from './roomViewModel';
 import { PANEL_BODY } from './roomPanel';
 
 const MOVE_IN_QUESTIONS = 6;
@@ -72,7 +72,7 @@ export default function RoomNameFlow({ open, onClose, me, cities, backendUrl, to
         setAudience({ visibility: 'residents', meets: true, city: me?.profile?.city || null });
     }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const problem = roomNameProblem(name, defaultName);
+    const problem = roomNameError(name, defaultName);
     const dirty = !!name.trim() || Object.keys(answers).length > 0 || step > 0;
     const close = () => {
         if (saving) return;
@@ -92,6 +92,8 @@ export default function RoomNameFlow({ open, onClose, me, cities, backendUrl, to
             onNamed(result);
         } catch (failure) {
             setError(failure.message || t('companion:naming.failed'));
+            // 名字没通过内容检查：回到起名那一步，改完名字再往后走（答过的题保留）
+            if (failure.code === 'room_name_rejected') setStep(0);
         } finally {
             setSaving(false);
         }
@@ -112,10 +114,10 @@ export default function RoomNameFlow({ open, onClose, me, cities, backendUrl, to
                 <span>{t('companion:naming.stepName')}</span>
                 <TextInput value={name} maxLength={40} placeholder={t('companion:naming.namePlaceholder')} autoFocus
                     aria-invalid={!!name.trim() && !!problem || undefined}
-                    onChange={(event) => setName(event.target.value)} />
+                    onChange={(event) => { setName(event.target.value); setError(''); }} />
             </label>
             <p className="fm-room-form__hint">{name.trim() && problem
-                ? t(`companion:naming.errors.${problem}`, { name: defaultName })
+                ? t(`companion:naming.errors.${problem.key}`, { ...problem.values, name: defaultName })
                 : t('companion:naming.nameHint')}</p>
         </div>;
         footer = <Button disabled={!!problem} onClick={() => setStep(1)}>{t('companion:naming.next')}</Button>;

@@ -2,7 +2,7 @@ const express = require('express');
 const { db } = require('../../../infrastructure/database');
 const { requireAuth } = require('../../accounts/middleware/auth');
 const { rateLimit } = require('../../../http/middleware/rateLimit');
-const { getMe, nameRoom, saveProfile } = require('../services/roomProfile');
+const { getMe, nameRoom, saveProfileChecked } = require('../services/roomProfile');
 const { getDay, getMoments } = require('../services/roomDay');
 const { RoomError, roomNotFound } = require('../services/roomErrors');
 const { allowsRooms, canReadRoom } = require('../services/roomAccess');
@@ -32,7 +32,7 @@ const respond = (read) => async (req, res, next) => {
 
 router.get('/me', respond((req) => getMe(db._raw, req.user.id)));
 router.post('/me/name', respond((req) => nameRoom(db._raw, req.user.id, req.body)));
-router.put('/me', respond((req) => saveProfile(db._raw, req.user.id, req.body)));
+router.put('/me', respond((req) => saveProfileChecked(db._raw, req.user.id, req.body)));
 router.get('/me/neighbors', respond((req) => getNeighbors(db._raw, req.user.id)));
 const limitPeople = rateLimit('people', { member: (req) => req.params.userId });
 const limitVisitors = (req, res, next) => {

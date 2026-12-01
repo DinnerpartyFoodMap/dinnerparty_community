@@ -31,6 +31,8 @@ const logger = require('../../../infrastructure/logger');
 const { rateLimit } = require('../../../http/middleware/rateLimit');
 const loginThrottle = require('../services/loginThrottle');
 const { JWT_SECRET } = require('../services/jwtSecret');
+const { USERNAME_MAX_LENGTH, canonicalName, normalizeName, nameProblemMessage, findUsernameConflict } = require('../services/nameRules');
+const { checkNameContent } = require('../services/nameModeration');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 
@@ -90,12 +92,34 @@ function logAuthRejected(req, action, reason, username) {
     });
 }
 
-function registrationFailure(status, reason, message) {
+function registrationFailure(status, reason, message, { field } = {}) {
     const error = new Error(message);
     error.status = status;
     error.reason = reason;
     error.publicMessage = message;
+    if (field) error.field = field;
     return error;
+}
+
+// 住民名的错误都带 field: 'username'，页面据此把住民名输入框标红；code 见 ../doc/README.md#住民名
+function usernameError(res, status, { error, code, retryAfter }) {
+    if (retryAfter) res.set('Retry-After', String(retryAfter));
+    return res.status(status).json({ error, field: 'username', code });
+}
+
+const USERNAME_TAKEN = { error: '住民名已被使用', code: 'username_exists' };
+
+function isUsernameTaken(error) {
+    return error?.reason === 'username_exists'
+        || (error?.code === 'SQLITE_CONSTRAINT_UNIQUE' && /User\.username/.test(String(error.message)));
+}
+
+/** 内容检查（services/nameModeration.js）没通过时转成接口错误，通过时返回 null */
+function nameCheckFailure(check) {
+    if (check.ok) return null;
+    return check.reason === 'rate_limited'
+        ? { status: 429, error: check.message, code: 'username_rate_limited', retryAfter: check.retryAfter }
+        : { status: 400, error: check.message, code: 'username_rejected' };
 }
 
 const VERIFICATION_CODE_PATTERN = /^\d{6}$/;
@@ -148,8 +172,8 @@ function assertPhoneAvailable(phone, exceptUserId = null) {
 }
 
 const registerUserTransaction = db._raw.transaction(({ username, passwordHash, qq, verificationCode, phone, phoneCode, userId }) => {
-    if (db._raw.prepare('SELECT id FROM User WHERE username = ?').get(username)) {
-        throw registrationFailure(400, 'username_exists', '住民名已被使用');
+    if (findUsernameConflict(db._raw, username)) {
+        throw registrationFailure(409, 'username_exists', USERNAME_TAKEN.error, { field: 'username' });
     }
     assertQQCanRegister(qq);
     // phone is null only for an old client's form without a phone number (see registrationPhoneRequired).
@@ -397,18 +421,52 @@ router.post("/register", async (req, res) => {
     }
     const normalizedPhone = withoutPhone ? null : phoneVerification.normalizePhone(rawPhone, req.body.countryCode);
     const normalizedPhoneCode = typeof phoneCode === 'string' ? phoneCode.trim() : '';
-    const normalizedUsername = username.trim();
     const normalizedQq = normalizeQQ(qq);
     const normalizedCode = verificationCode.trim();
-    if (!normalizedUsername || !password || !normalizedCode) {
+    if (!username.trim() || !password || !normalizedCode) {
         logAuthRejected(req, 'register', 'missing_fields', username);
         return res.status(400).json({ error: '缺少字段' });
     }
+    // 住民名格式（services/nameRules.js）：保存规范化后的结果，如全角字母转半角
+    const usernameCheck = normalizeName(username, { maxLength: USERNAME_MAX_LENGTH });
+    if (!usernameCheck.ok) {
+        logAuthRejected(req, 'register', 'username_invalid', username);
+        return usernameError(res, 400, { error: nameProblemMessage(usernameCheck), code: 'username_invalid' });
+    }
+    const normalizedUsername = usernameCheck.value;
     if (!normalizedQq) return res.status(400).json({ error: '请输入正确的QQ号' });
     if (!VERIFICATION_CODE_PATTERN.test(normalizedCode)) return res.status(400).json({ error: '验证码是 6 位数字' });
     if (!withoutPhone) {
         if (!normalizedPhone) return res.status(400).json({ error: INVALID_PHONE_MESSAGE });
         if (!VERIFICATION_CODE_PATTERN.test(normalizedPhoneCode)) return res.status(400).json({ error: '短信验证码是 6 位数字' });
+    }
+    // 不用调模型就能拒的先拒；查重不分大小写和全半角
+    if (findUsernameConflict(db._raw, normalizedUsername)) {
+        logAuthRejected(req, 'register', 'username_exists', normalizedUsername);
+        return usernameError(res, 409, USERNAME_TAKEN);
+    }
+    // 先不消耗地核对 QQ 验证码：只有拿到有效验证码的人才会触发内容检查的模型调用。错误次数照常记
+    try {
+        const failure = checkRegistrationQQCodeTransaction.immediate({ qq: normalizedQq, qqCode: normalizedCode });
+        if (failure) {
+            logAuthRejected(req, 'register', failure.reason, normalizedUsername);
+            return res.status(400).json({ error: `QQ${failure.message}`, field: 'code' });
+        }
+    } catch (error) {
+        if (error && error.reason) {
+            logAuthRejected(req, 'register', error.reason, normalizedUsername);
+            return res.status(error.status || 400).json({ error: error.publicMessage });
+        }
+        res.locals.unhandledError = error;
+        return res.status(500).json({ error: '注册失败，请稍后重试' });
+    }
+    // 住民名内容检查（services/nameModeration.js）：没通过时两个验证码都没消耗，换个名字直接重交
+    const contentFailure = nameCheckFailure(await checkNameContent(normalizedUsername, {
+        kind: 'username', subject: `qq:${normalizedQq}`, source: 'register'
+    }));
+    if (contentFailure) {
+        logAuthRejected(req, 'register', contentFailure.code, normalizedUsername);
+        return usernameError(res, contentFailure.status, contentFailure);
     }
 
     const userId = crypto.randomUUID();
@@ -430,6 +488,10 @@ router.post("/register", async (req, res) => {
         }
         row = withAvatarFields(result.user);
     } catch (error) {
+        if (isUsernameTaken(error)) {
+            logAuthRejected(req, 'register', 'username_exists', normalizedUsername);
+            return usernameError(res, 409, USERNAME_TAKEN);
+        }
         if (error && error.reason) {
             logAuthRejected(req, 'register', error.reason, normalizedUsername);
             return res.status(error.status || 400).json({ error: error.publicMessage });
@@ -480,34 +542,40 @@ router.post("/login", async (req, res) => {
     }
 
     const hashed = hashPassword(password);
-    db.get(`SELECT ${USER_FIELDS} FROM User WHERE username = ? AND password = ?`, [username, hashed], async (err, row) => {
-        if (err) {
-            res.locals.unhandledError = err;
-            return res.status(500).json({ error: err.message });
-        }
-        if (!row) {
-            await loginThrottle.recordFailure(req, username);
-            logAuthRejected(req, 'login', 'invalid_credentials', username);
-            return res.status(401).json({ error: "住民名或通行密码错误" });
-        }
-        await loginThrottle.recordSuccess(req, username);
+    let row;
+    try {
+        const find = db._raw.prepare(`SELECT ${USER_FIELDS} FROM User WHERE username = ? AND password = ?`);
+        row = find.get(username, hashed);
+        // 新注册和改过的住民名存的是规范化后的形式（全角转半角等，见 services/nameRules.js）。
+        // 按输入原样找不到时再按规范化形式找一次；老住民原样的名字先匹配，不受影响
+        const lookup = row ? '' : canonicalName(username);
+        if (lookup && lookup !== username) row = find.get(lookup, hashed);
+    } catch (err) {
+        res.locals.unhandledError = err;
+        return res.status(500).json({ error: err.message });
+    }
+    if (!row) {
+        await loginThrottle.recordFailure(req, username);
+        logAuthRejected(req, 'login', 'invalid_credentials', username);
+        return res.status(401).json({ error: "住民名或通行密码错误" });
+    }
+    await loginThrottle.recordSuccess(req, username);
 
-        row = withAvatarFields(row);
-        row.phone_masked = phoneVerification.maskPhone(phoneVerification.userPhone(row.id));
-        logger.addContext({ userId: row.id });
-        // 每次登录建立独立的设备会话，不会顶掉该住民在其他设备上的登录。
-        const { token, sessionStored } = await issueSessionToken(row, req, 'login');
+    row = withAvatarFields(row);
+    row.phone_masked = phoneVerification.maskPhone(phoneVerification.userPhone(row.id));
+    logger.addContext({ userId: row.id });
+    // 每次登录建立独立的设备会话，不会顶掉该住民在其他设备上的登录。
+    const { token, sessionStored } = await issueSessionToken(row, req, 'login');
 
-        logger.info('Login succeeded', {
-            event: 'auth.login.succeeded',
-            userId: row.id,
-            username: row.username,
-            ip: req.ip,
-            sessionStored
-        });
-        res.set('Cache-Control', 'no-store');
-        res.json({ user: row, token });
+    logger.info('Login succeeded', {
+        event: 'auth.login.succeeded',
+        userId: row.id,
+        username: row.username,
+        ip: req.ip,
+        sessionStored
     });
+    res.set('Cache-Control', 'no-store');
+    res.json({ user: row, token });
 });
 
 // 找回通行密码：凭 QQ 机器人私聊的验证码重设密码，撤销全部设备会话后为当前设备登录
@@ -661,39 +729,70 @@ router.put('/me/profile', requireAuth, (req, res) => {
     res.json(settings);
 });
 
-// 更新当前用户信息（允许修改 username）
-router.patch('/me', requireAuth, (req, res) => {
+// 查重和 UPDATE 在同一个事务里，挡住两个人同时改成同一个名字
+const renameTransaction = db._raw.transaction(({ userId, name }) => {
+    if (findUsernameConflict(db._raw, name, userId)) {
+        throw registrationFailure(409, 'username_exists', USERNAME_TAKEN.error, { field: 'username' });
+    }
+    db._raw.prepare('UPDATE User SET username = ? WHERE id = ?').run(name, userId);
+});
+
+// 修改住民名。新名字走格式规则、查重（不分大小写和全半角）和内容检查（见 ../doc/README.md#住民名）；
+// 原样提交当前住民名时什么都不检查，老住民不合现在规则的名字照样能保存。
+router.patch('/me', requireAuth, async (req, res) => {
     const { username } = req.body || {};
-    if (!username || typeof username !== 'string') return res.status(400).json({ error: '缺少或无效的 username 字段' });
-    const newName = username.trim();
-    if (newName.length < 1 || newName.length > 64) return res.status(400).json({ error: '住民名长度应为 1-64 个字符' });
+    if (typeof username !== 'string' || !username.trim()) {
+        return usernameError(res, 400, { error: '请输入住民名', code: 'username_invalid' });
+    }
+    const current = req.user.username;
+    let newName = username.trim();
+    if (newName !== current) {
+        const check = normalizeName(username, { maxLength: USERNAME_MAX_LENGTH });
+        if (!check.ok) {
+            logAuthRejected(req, 'rename', 'username_invalid', username);
+            return usernameError(res, 400, { error: nameProblemMessage(check), code: 'username_invalid' });
+        }
+        newName = check.value;
+    }
+    if (newName !== current) {
+        if (findUsernameConflict(db._raw, newName, req.user.id)) {
+            logAuthRejected(req, 'rename', 'username_exists', newName);
+            return usernameError(res, 409, USERNAME_TAKEN);
+        }
+        const contentFailure = nameCheckFailure(await checkNameContent(newName, {
+            kind: 'username', subject: `u:${req.user.id}`, source: 'rename'
+        }));
+        if (contentFailure) {
+            logAuthRejected(req, 'rename', contentFailure.code, newName);
+            return usernameError(res, contentFailure.status, contentFailure);
+        }
+        try {
+            renameTransaction.immediate({ userId: req.user.id, name: newName });
+        } catch (error) {
+            if (isUsernameTaken(error)) {
+                logAuthRejected(req, 'rename', 'username_exists', newName);
+                return usernameError(res, 409, USERNAME_TAKEN);
+            }
+            res.locals.unhandledError = error;
+            return res.status(500).json({ error: '更新住民名失败，请稍后重试' });
+        }
+        logger.info('Username changed', { event: 'auth.username.changed', userId: req.user.id, previous: current, username: newName });
+    }
 
-    // 检查是否被占用
-    db.get('SELECT id FROM User WHERE username = ?', [newName], (err, row) => {
-        if (err) return res.status(500).json({ error: err.message });
-        if (row && row.id !== req.user.id) return res.status(400).json({ error: '住民名已被使用' });
-
-        db.run('UPDATE User SET username = ? WHERE id = ?', [newName, req.user.id], function (e) {
-            if (e) return res.status(500).json({ error: e.message });
-
-            // 载荷中的住民名已变化，为当前设备签发新 token：沿用当前会话 sid；
-            // 若仍是迁移前的旧 token，则顺带升级为独立设备会话。
-            (async () => {
-                const client = await currentClientInfo(req);
-                const { token } = await issueSessionToken({ id: req.user.id, username: newName }, req, 'rename', { sid: req.sessionId || undefined, client });
-                if (!req.sessionId) {
-                    try { await sessionStore().revokeSession(req.user.id, null); } catch (e) { /* 旧键清理失败无碍 */ }
-                }
-                db.get(`SELECT ${USER_FIELDS} FROM User WHERE id = ?`, [req.user.id], (err2, updated) => {
-                    if (err2) return res.status(500).json({ error: err2.message });
-                    return res.json({ user: withAvatarFields(updated), token });
-                });
-            })().catch((error) => {
-                res.locals.unhandledError = error;
-                if (!res.headersSent) res.status(500).json({ error: '住民名已更新，但刷新通行凭证失败，请重新登录' });
-            });
-        });
-    });
+    // 载荷中的住民名已变化，为当前设备签发新 token：沿用当前会话 sid；
+    // 若仍是迁移前的旧 token，则顺带升级为独立设备会话。
+    try {
+        const client = await currentClientInfo(req);
+        const { token } = await issueSessionToken({ id: req.user.id, username: newName }, req, 'rename', { sid: req.sessionId || undefined, client });
+        if (!req.sessionId) {
+            try { await sessionStore().revokeSession(req.user.id, null); } catch (e) { /* 旧键清理失败无碍 */ }
+        }
+        const updated = db._raw.prepare(`SELECT ${USER_FIELDS} FROM User WHERE id = ?`).get(req.user.id);
+        return res.json({ user: withAvatarFields(updated), token });
+    } catch (error) {
+        res.locals.unhandledError = error;
+        if (!res.headersSent) return res.status(500).json({ error: '住民名已更新，但刷新通行凭证失败，请重新登录' });
+    }
 });
 
 // 修改当前用户密码，需要提供当前密码和新密码

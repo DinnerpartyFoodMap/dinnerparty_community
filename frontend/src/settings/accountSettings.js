@@ -5,6 +5,8 @@ import { t } from '../i18n/index.js';
 import { resolveAvatarUrl } from '../auth/avatarUrl.js';
 import { storedMapSettings } from './mapSettings.js';
 import { normalizeCountryCode, normalizePhoneNumber } from '../components/forms/phoneRegions.js';
+import { USERNAME_MAX_LENGTH, normalizeName } from '../auth/nameRules.js';
+import { usernameProblemMessage } from '../auth/usernameMessages.js';
 
 async function readResponse(res) {
     const text = await res.text();
@@ -20,10 +22,19 @@ function errorMessage(res, text, data, fallback) {
     return text.trim().startsWith('<') ? t('settings:common.error.serverHttp', { status: res.status }) : text;
 }
 
-/** 修改住民名。成功时返回新的 user 与 token（住民名写在通行凭证里）。 */
-export async function saveUsername({ backendUrl, token, username }) {
-    const newName = String(username || '').trim();
-    if (!newName) return { ok: false, message: t('settings:editUsername.empty') };
+/**
+ * 修改住民名。成功时返回新的 user 与 token（住民名写在通行凭证里）。
+ * currentUsername：现在的住民名。原样提交时不发请求（老住民不合现在规则的名字也不会被挡住）；
+ * 新名字先按 auth/nameRules.js 本地检查，提交规范化后的结果，后端还会查重和检查内容。
+ */
+export async function saveUsername({ backendUrl, token, username, currentUsername }) {
+    const typed = String(username || '').trim();
+    if (!typed) return { ok: false, message: t('settings:editUsername.empty') };
+    if (currentUsername != null && typed === currentUsername) return { ok: true, message: t('settings:editUsername.updated') };
+    const checked = normalizeName(typed, { maxLength: USERNAME_MAX_LENGTH });
+    if (!checked.ok) return { ok: false, message: usernameProblemMessage(checked) };
+    const newName = checked.value;
+    if (currentUsername != null && newName === currentUsername) return { ok: true, message: t('settings:editUsername.updated') };
     if (!backendUrl || !token) return { ok: false, message: t('settings:editUsername.missingSession') };
     const res = await fetch(`${backendUrl}/users/me`, {
         method: 'PATCH',
@@ -32,7 +43,10 @@ export async function saveUsername({ backendUrl, token, username }) {
     });
     const { text, data } = await readResponse(res);
     if (!res.ok) return { ok: false, message: errorMessage(res, text, data, t('settings:editUsername.failed')) };
-    return { ok: true, message: t('settings:editUsername.updated'), user: data && data.user, token: data && data.token };
+    const saved = data && data.user && data.user.username;
+    // 存下来的和输入的不一样（如 ⑨ 变成 9、全角转半角）时说清楚，下次按它登录
+    const message = saved && saved !== typed ? t('settings:editUsername.savedAs', { name: saved }) : t('settings:editUsername.updated');
+    return { ok: true, message, user: data && data.user, token: data && data.token };
 }
 
 /** 修改通行密码（当前密码必填，新密码至少 6 位且两次一致）。 */

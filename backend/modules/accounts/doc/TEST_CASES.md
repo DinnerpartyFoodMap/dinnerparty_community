@@ -85,3 +85,11 @@
 - 操作：同申请人、同号码连续预留到上限；分散到多个小时累计到全站 24 小时上限。
 - 预期：分别返回 subject_hourly_limit、phone_hourly_limit、global_daily_limit（429，带 Retry-After 秒数）。
 - 自动化：test:phone-verification；额度读取 LIMITS，不复制常量。
+
+### ACC-C13 住民名格式与内容检查
+
+- 前置：临时 SQLite，假 DeepSeek（`completeDeepseekJson` 替身，可返回通过、拦截、低置信度拦截、非法 JSON、抛错和超时）；已有住民 `ＹＵＹＵＫＯ`、带 `♪` 的老名字各一个。
+- 操作：注册和改名分别提交：全角字母、`幽々子`、`ルーミア`、`魔理沙(本体)`、`灵梦・博丽`、两个空格、64 / 65 个汉字、32 个 `㍿`、`幽幽子♪`、表情、零宽空格、`ㅤ`、方向覆盖符、`	`、BOM、私用区字符、叠加附加符号、西里尔 `а`、希腊 `α`、全是符号、600 个字符；`yuyuko`（与已有住民名规范化后相同）；假模型拦截 / 低于阈值 / 出错；同一名字两次；同一 QQ 或住民连续审核 11 个新名字；老住民原样提交自己的 `♪` 名字；用 `ＹＵＹＵＫＯ` 登录规范化后存成 `YUYUKO` 的新住民。
+- 预期：合格的保存规范化结果；不合格的返回 400 `username_invalid` 并带 `field: 'username'`；重名 409 `username_exists`；拦截 400 `username_rejected`、固定文案；低于阈值和模型出错照常成功且不缓存出错结果；第二次同名走缓存不再调用模型；第 11 次 429；QQ 验证码错误时不调用模型；被拒时两个验证码都没消耗；原样提交老名字直接成功且不调用模型；全角登录能登上；`NAME_MODERATION_ENABLED=false` 时不调用模型、格式规则照旧。
+- 自动化：test:name-rules（共享用例表 `tests/accounts/name_rules_cases.json`）、test:name-moderation、`tests/rooms/test_room_name_rules.js`（test:rooms），前端 test:name-rules 比对前后端规则。
+

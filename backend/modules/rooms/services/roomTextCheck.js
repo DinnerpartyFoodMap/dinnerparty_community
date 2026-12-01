@@ -22,7 +22,8 @@ function minConfidence() {
     return 0.7;
 }
 
-function syncTexts(database, userId, sheet, now) {
+// checkedName：保存前已当场通过内容检查的名字（roomProfile.js checkCompanionName），直接记为 visible
+function syncTexts(database, userId, sheet, now, { checkedName = null } = {}) {
     const fields = new Map([['name', sheet.name], ...sheet.sayings.map((value) => [`saying:${value}`, value])]);
     const rows = database.prepare('SELECT * FROM RoomText WHERE user_id = ?').all(userId);
     const remove = database.prepare('DELETE FROM RoomText WHERE user_id = ? AND field = ?');
@@ -33,7 +34,9 @@ function syncTexts(database, userId, sheet, now) {
         status = excluded.status, report = NULL, updated_at_ms = excluded.updated_at_ms`);
     const enabled = checkingEnabled();
     for (const [field, value] of fields) {
-        if (previous.get(field) !== value) save.run(userId, field, value, enabled ? 'checking' : 'visible', Number(now));
+        if (previous.get(field) === value) continue;
+        const passed = !enabled || (field === 'name' && checkedName != null && value === checkedName);
+        save.run(userId, field, value, passed ? 'visible' : 'checking', Number(now));
     }
     if (!enabled) database.prepare("UPDATE RoomText SET status = 'visible', report = NULL WHERE user_id = ? AND status = 'checking'").run(userId);
 }

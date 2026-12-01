@@ -1,7 +1,7 @@
 // 小伙伴时间线视图模型：分段、筛选、分组、“现在”、日期范围、刷新时机（RM 前端部分）。
 import assert from 'node:assert/strict';
 import {
-    roomClock, segmentOf, buildRoomTimeline, roomNowEvent, roomDayNavigation, roomRefreshDelay, roomEventLines, showsDuration, roomNameProblem,
+    roomClock, segmentOf, buildRoomTimeline, roomNowEvent, roomDayNavigation, roomRefreshDelay, roomEventLines, showsDuration, roomNameProblem, roomNameError,
     roomBondKey, roomFriends, roomTextProblems, roomTextStatus
 } from '../../../src/companion/roomViewModel.js';
 
@@ -68,8 +68,16 @@ assert.equal(roomRefreshDelay({ is_today: false }, 600), null);
 // 名字
 assert.equal(roomNameProblem('  ', '饭桶'), 'empty');
 assert.equal(roomNameProblem('一二三四五六七八九十一二三', '饭桶'), 'long');
-assert.equal(roomNameProblem('😀🍞', '饭桶'), null, '表情算字，不算符号');
-assert.equal(roomNameProblem('……！', '饭桶'), 'symbols');
+// 新起或改过的名字用住民名同一套格式规则（auth/nameRules.js）：不能用表情和特殊符号
+assert.equal(roomNameProblem('😀🍞', '饭桶'), 'badChar', '新名字不能用表情');
+assert.deepEqual(roomNameError('小满♪', '饭桶'), { key: 'badChar', values: { char: '♪', max: 12 } });
+assert.equal(roomNameProblem('……！', '饭桶'), 'badChar');
+assert.equal(roomNameProblem('---', '饭桶'), 'noLetter');
+assert.equal(roomNameProblem('小​满', '饭桶'), 'invisible');
+assert.equal(roomNameProblem('Ｒｉｃｅ' + '团'.repeat(8), '饭桶'), null, '全角字母按半角计数');
+// 没改的旧名字只按旧规则：以前起的带表情的名字照样能保存
+assert.equal(roomNameProblem('😀🍞', '饭桶', '😀🍞'), null, '旧名字里的表情不拦');
+assert.equal(roomNameProblem('……！', '饭桶', '……！'), 'symbols');
 assert.equal(roomNameProblem(' 饭桶 ', '饭桶'), 'default');
 assert.equal(roomNameProblem('加我qq', '饭桶'), 'link');
 assert.equal(roomNameProblem('小满123456', '饭桶'), 'link');

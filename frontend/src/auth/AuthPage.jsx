@@ -13,6 +13,8 @@ import { t, tx } from "../i18n/index.js";
 import LegalLinks, { LegalLink } from './components/LegalLinks.jsx';
 import PhoneNumberInput from "../components/forms/PhoneNumberInput";
 import { DEFAULT_COUNTRY_CODE, normalizeCountryCode, normalizePhoneNumber } from "../components/forms/phoneRegions";
+import { USERNAME_MAX_LENGTH, normalizeName } from "./nameRules.js";
+import { usernameProblemMessage } from "./usernameMessages.js";
 
 const REQUEST_TIMEOUT_MS = 12000;
 const MAX_USERNAME_LENGTH = 64;
@@ -590,7 +592,10 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
         if (!normalizedUsername || !password || !confirmPassword || !normalizedQq || !normalizedCode || !phone.trim() || !normalizedPhoneCode) {
             return failFields(t('auth:page.register.missingFields'), [!normalizedUsername && "username", !password && "password", !confirmPassword && "confirmPassword", !normalizedQq && "qq", !normalizedCode && "code", !phone.trim() && "phone", !normalizedPhoneCode && "phoneCode"]);
         }
-        if (normalizedUsername.length > MAX_USERNAME_LENGTH) return failFields(t('auth:page.usernameTooLong', { MAX_USERNAME_LENGTH }), ["username"]);
+        // 住民名格式（nameRules.js，与后端同一套）：提交规范化后的名字，如全角字母转半角
+        const usernameCheck = normalizeName(username, { maxLength: USERNAME_MAX_LENGTH });
+        if (!usernameCheck.ok) return failFields(usernameProblemMessage(usernameCheck), ["username"]);
+        const submittedUsername = usernameCheck.value;
         if (password.length > MAX_PASSWORD_LENGTH) return failFields(t('auth:page.passwordTooLong', { MAX_PASSWORD_LENGTH }), ["password"]);
         if (password !== confirmPassword) return failFields(t('auth:page.register.passwordMismatch'), ["confirmPassword"]);
         if (!QQ_PATTERN.test(normalizedQq)) return failFields(t('auth:page.code.invalidQq'), ["qq"]);
@@ -604,7 +609,7 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
                 method: "POST",
                 headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
                 body: formBody({
-                    username: normalizedUsername, password, qq: normalizedQq, verificationCode: normalizedCode,
+                    username: submittedUsername, password, qq: normalizedQq, verificationCode: normalizedCode,
                     countryCode: normalizeCountryCode(countryCode), phone, phoneCode: normalizedPhoneCode, ...clientFields()
                 })
             }, request);
@@ -613,7 +618,11 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
                 // 注册接口会返回 { user, token }，若返回 token 则自动登录
                 if (data.user && data.token) {
                     onLoginSuccess && onLoginSuccess(data.user, data.token);
-                    setMessage(t('auth:page.register.success'), "success");
+                    // 住民名被规范化过（如 ⑨ 变成 9）时说清楚存成了什么，下次按它登录
+                    const savedName = data.user.username || submittedUsername;
+                    setMessage(savedName !== normalizedUsername
+                        ? t('auth:page.register.successSavedAs', { name: savedName })
+                        : t('auth:page.register.success'), "success");
                 } else {
                     setMessage(t('auth:page.register.successReturn'), "success");
                     setTab("login");
@@ -621,7 +630,7 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
             } else {
                 const text = appendRequestId(getFriendlyErrorMessage(res.status, data.error, t('auth:page.register.action')), data.requestId);
                 // field：哪个验证码错了（code = QQ，phoneCode = 短信）
-                const field = data.field === 'phoneCode' || data.field === 'code' ? data.field : null;
+                const field = data.field === 'phoneCode' || data.field === 'code' || data.field === 'username' ? data.field : null;
                 failFields(text, field ? [field] : res.status === 409 ? [/手机号/.test(String(data.error || '')) ? "phone" : "username"] : []);
             }
         } catch (err) {
@@ -1042,14 +1051,17 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
                         <label htmlFor="auth-username-register" style={labelStyle}>{t('auth:page.field.username')}</label>
                         <TextInput
                             id="auth-username-register"
+                            aria-describedby="auth-username-register-hint"
                             {...fieldError("username")}
                             placeholder={t('auth:page.field.usernamePlaceholder')}
                             value={username}
                             autoComplete="username"
-                            maxLength={MAX_USERNAME_LENGTH}
                             onChange={(e) => handleUsernameChange(e.target.value)}
                             style={{ width: '100%' }}
                         />
+                        <p id="auth-username-register-hint" style={{ margin: '6px 2px 0', fontSize: 12, color: uiColors.textMuted, lineHeight: 1.5 }}>
+                            {t('auth:username.hint', { max: USERNAME_MAX_LENGTH })}
+                        </p>
                     </div>
                     {renderPasswordField({
                         id: "auth-password-register",

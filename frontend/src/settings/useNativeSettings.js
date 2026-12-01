@@ -146,7 +146,7 @@ export default function useNativeSettings({ user, backendUrl, token, onUpdateUse
                     return result;
                 }
                 case 'saveUsername': {
-                    const result = await saveUsername({ backendUrl, token: currentToken, username: values.username });
+                    const result = await saveUsername({ backendUrl, token: currentToken, username: values.username, currentUsername: currentUser?.username ?? null });
                     if (result.ok && result.user && result.token) commit(result.user, result.token);
                     return { ...result, state: result.ok && result.user ? { username: result.user.username } : undefined };
                 }

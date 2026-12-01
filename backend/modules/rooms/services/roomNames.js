@@ -1,3 +1,5 @@
+const { normalizeName, nameProblemMessage } = require('../../accounts/services/nameRules');
+
 const DEFAULT_ROLE_NAME = '饭桶';
 const NAME_MAX = 12;
 const CHARACTERS = new Intl.Segmenter('zh-CN', { granularity: 'grapheme' });
@@ -28,4 +30,15 @@ function validateName(value, defaultName) {
     return errors;
 }
 
-module.exports = { DEFAULT_ROLE_NAME, NAME_MAX, validateName };
+/**
+ * 新起或改过的名字：先过住民名同一套格式规则（accounts/services/nameRules.js，不能用表情和特殊符号，
+ * NFKC 规范化后最多 NAME_MAX 字），再查默认名、链接和联系方式。返回 { errors, value }，value 是要保存的规范化结果。
+ * 没改的旧名字仍只用 validateName，以前起的带表情的名字照样能保存。
+ */
+function validateNewName(raw, defaultName) {
+    const check = normalizeName(raw, { maxLength: NAME_MAX });
+    if (!check.ok) return { errors: [nameProblemMessage(check, { label: '名字', maxLength: NAME_MAX })], value: '' };
+    return { errors: validateName(check.value, defaultName), value: check.value };
+}
+
+module.exports = { DEFAULT_ROLE_NAME, NAME_MAX, validateName, validateNewName };

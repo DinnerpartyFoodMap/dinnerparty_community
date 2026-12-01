@@ -10,6 +10,31 @@
 
 入口：`routes/users.js`（挂载 `/users`）、`middleware/auth.js`。服务包括 sessions、qqVerification、phoneVerification（两者共用 `verificationCodeStore.js` 的哈希、冷却、配额、错误次数与消费逻辑）、qqWhitelist、userAccess、userLocation、userRelations。`GET /users/:id/places`（可选登录）返回住民名、观看者与这位住民的关系 `relation`（`self`、`blocked`、`can_block`）和这位住民创建的地点（places 模块的 `creatorPlaces.js`），供地图按住民筛选；已屏蔽时不列出地点。`POST` / `DELETE /users/:id/block`（需登录，不能屏蔽自己）屏蔽 / 解除屏蔽并返回新的 `relation`，数据在 `UserBlock`（任一方注销时级联删除）。屏蔽只影响屏蔽者自己看到的内容：`services/userRelations.js` 的 `notBlockedSql` 用在全部地点 / 附近地点（places）、快速搜索（discovery）、地点下的公开日记（journeys）和同好匹配（community）；AI 搜索、随机推荐、顺路和单个地点 / 分享链接不过滤。数据：User（含 `phone`）、QQWhitelist、QQVerificationCode、PhoneVerificationCode、UserLastLocation；Redis 保存设备会话。依赖数据库、日志、Redis、qqbot 的私信边界，以及 `infrastructure/aliyunSms.js` 的短信边界。
 
+## 住民名
+
+2026-12-01 起，注册（`POST /users/register`）和改名（`PATCH /users/me`）的住民名先过格式规则，再过内容检查；已有住民的名字不回填、不改，原样提交当前住民名时什么都不检查。小伙伴的名字用同一套规则，见 [小伙伴](../../rooms/doc/README.md)。
+
+格式规则在 `services/nameRules.js`，前端 `frontend/src/auth/nameRules.js` 是同一套（`tests/accounts/test_name_rules.js` 与前端 `tests/unit/auth/test-name-rules.mjs` 用同一份用例表核对）：
+
+1. 去首尾空白，Unicode NFKC 规范化（全角字母数字转半角，`⑨` 变 `9`），片假名中点 `・` 统一成 `·`，`〜` 统一成 `~`，弯撇号统一成 `'`，连续空格合成一个。保存的是规范化后的结果。
+2. 只能用汉字、平假名、片假名、韩文、注音、拉丁字母（按 Script_Extensions，`ー`、`々` 都算），数字 0–9 和 `〇`，空格和 `_ - . · ( ) ~ '`。不收希腊和西里尔字母（和拉丁字母长得一样），也不收表情、其他符号、组合附加符号、控制和格式字符、私用区字符，以及 `Default_Ignorable_Code_Point`（韩文填充字等看不见的字）。
+3. 至少要有一个文字或数字；按码点计最多 64 字（规范化之后计，原始输入超过 512 个 UTF-16 码元直接算太长）。
+
+查重不分大小写和全半角（`nameKey`）：已有 `ＹＵＹＵＫＯ` 时不能再注册或改成 `yuyuko`。老住民之间已经存在的这类重复不处理。登录先按输入原样匹配，找不到再按规范化形式找一次；登录失败限流也按规范化后的名字计数。
+
+内容检查在 `services/nameModeration.js`：调用 DeepSeek（prompt 是 `NAME_SYSTEM_PROMPT`），只拦一眼就能看出的政治敏感（`political`）、色情（`sexual`）、违法（`illegal`）、针对他人的辱骂和歧视（`insult`）和冒充现实机构或本站官方（`impersonation`），东方同人的角色名和虚构头衔、自嘲、玩梗都放行。置信度达到 `NAME_MODERATION_MIN_CONFIDENCE` 才拦，不交管理员复核；模型没配置、出错或超时（`NAME_MODERATION_TIMEOUT_MS`）一律放行。明确的结果按名字在进程内缓存一天（最多 1000 条，满了删最早的），出错不缓存。每个对象每小时最多实际调用 `NAME_MODERATION_HOURLY_LIMIT` 次（注册按 QQ 号，改名和小伙伴名字按住民共用），超了返回 429。`NAME_MODERATION_ENABLED=false` 只关内容检查。日志事件：`auth.name.rejected`、`auth.name.check_failed`、`auth.name.rate_limited`、`auth.username.changed`。
+
+注册时的顺序：字段格式（含住民名）→ 查重 → 不消耗地核对 QQ 验证码（只有拿到有效验证码的人才会触发模型调用）→ 内容检查 → 原有事务（再查重、核对并消耗两个验证码、写入）。没通过时两个验证码都没消耗，换个名字直接重交。改名时查重和 UPDATE 在同一个事务里。
+
+住民名的错误都带 `field: 'username'` 和 `code`：
+
+| 状态 | `code` | 说明 |
+|---|---|---|
+| 400 | `username_invalid` | 格式不对，`error` 说明哪条规则 |
+| 409 | `username_exists` | 和已有住民名相同（不分大小写和全半角）；以前是 400 |
+| 400 | `username_rejected` | 内容检查没通过，`error` 是按类别的固定文案，不含模型原话 |
+| 429 | `username_rate_limited` | 换名字太频繁，带 `Retry-After` |
+
 ## 头像
 
 登录、`GET /users/me`、住民主页和更新账号资料的 `user` 对象包含 `avatar_url` 和 `has_avatar`。没有自定义头像时 `avatar_url` 为 `null`。上传通过 `PUT /users/me/avatar`，服务端将图片裁成 200×200 的 WebP，使用已有 `IMAGE_STORAGE=oss` 配置写入 `OSS_PREFIX/avatars/` 下的新对象，再把自有域名 URL 写入 `User.avatar_url`。换图后 URL 随之变化，对象可长期缓存。固定的 `/users/:id/avatar` 为旧客户端解析当前头像，使用 `no-store`。

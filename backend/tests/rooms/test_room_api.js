@@ -189,9 +189,13 @@ async function main() {
     const emptyCity = await api('/api/rooms/me/name', { method: 'POST', who: 'emptycity', body: dayBody({ name: '空城', city: '   ' }) });
     assert.equal(emptyCity.status, 200);
     assert.equal(emptyCity.body.profile.city, null);
-    const longName = await api('/api/rooms/me/name', { method: 'POST', who: 'long', body: dayBody({ name: '🍜'.repeat(12) }) });
-    assert.equal(longName.status, 200, '表情算一个字，12 个可以');
-    assert.equal(longName.body.profile.sheet.name, '🍜'.repeat(12));
+    // 新起的名字和住民名同一套格式规则：不能用表情，按 NFKC 规范化后最多 12 字（accounts/services/nameRules.js）
+    const emojiName = await api('/api/rooms/me/name', { method: 'POST', who: 'long', body: dayBody({ name: '🍜汤圆' }) });
+    assert.equal(emojiName.status, 400, '新名字不能用表情');
+    assert.ok(emojiName.body.errors.some((error) => error.includes('「🍜」')), JSON.stringify(emojiName.body));
+    const longName = await api('/api/rooms/me/name', { method: 'POST', who: 'long', body: dayBody({ name: 'Ｒｉｃｅ' + '团'.repeat(8) }) });
+    assert.equal(longName.status, 200, '12 个字可以，全角字母转成半角');
+    assert.equal(longName.body.profile.sheet.name, 'Rice' + '团'.repeat(8));
 
     // 封禁中的住民只能读
     sql.prepare("UPDATE User SET is_banned = 1, ban_expires = '2999-01-01T00:00:00.000Z' WHERE id = ?").run(ids.long);

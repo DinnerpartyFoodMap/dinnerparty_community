@@ -2,7 +2,7 @@ const { inferred } = require('../corpus/tags.json');
 const { beijingClock } = require('../../../infrastructure/beijingClock');
 const { userTasteAxes } = require('../../preferences/services/tasteAxes');
 const { createRng } = require('./roomRandom');
-const { NAME_MAX, validateName } = require('./roomNames');
+const { NAME_MAX, validateName, validateNewName } = require('./roomNames');
 
 const SETTINGS = Object.freeze({
     tasteMinimum: 0.7,
@@ -73,7 +73,9 @@ function defaultQuirks(userId, tags, corpus) {
     return quirks;
 }
 
-function normalizeSheet(input, corpus, { defaultName } = {}) {
+// previousName：已保存的名字。名字没变时只用旧规则检查（以前起的带表情的名字照样能保存），
+// 改了才用 validateNewName 的新规则，并保存规范化后的名字。
+function normalizeSheet(input, corpus, { defaultName, previousName } = {}) {
     const errors = [];
     const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
     if (!isRecord(input)) {
@@ -83,9 +85,13 @@ function normalizeSheet(input, corpus, { defaultName } = {}) {
     const allowedTags = new Set(corpus.tags.groups.flatMap(({ tags }) => tags));
     const allowedQuirks = new Set(corpus.quirks.map(({ id }) => id));
     const quizzes = new Map(corpus.situations.filter((situation) => situation.quiz != null).map((situation) => [situation.id, situation]));
-    const name = typeof input.name === 'string' ? input.name.trim() : '';
-    if (defaultName !== undefined) {
+    let name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (defaultName !== undefined && previousName != null && name === previousName) {
         errors.push(...validateName(input.name, defaultName));
+    } else if (defaultName !== undefined) {
+        const checked = validateNewName(input.name, defaultName);
+        errors.push(...checked.errors);
+        if (!checked.errors.length) name = checked.value;
     } else if (input.name != null && typeof input.name !== 'string' || Array.from(name).length > NAME_MAX) {
         errors.push(`名字可留空，填写时最多 ${NAME_MAX} 字`);
     }

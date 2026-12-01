@@ -10,6 +10,7 @@
 
 const { ipPrefix } = require('../../../http/middleware/rateLimit');
 const logger = require('../../../infrastructure/logger');
+const { canonicalName } = require('./nameRules');
 
 const DEFAULTS = Object.freeze({
     windowSeconds: 900,
@@ -34,8 +35,9 @@ function limits() {
     }
 }
 
+// 按规范化后的住民名计数（见 nameRules.js）：登录会按规范化形式回退查找，全角和半角写法要算同一个账号
 function accountKey(username) {
-    return String(username || '').trim().toLowerCase().slice(0, 64);
+    return (canonicalName(username) || String(username || '').trim()).toLowerCase().slice(0, 64);
 }
 
 function keysFor(req, username) {

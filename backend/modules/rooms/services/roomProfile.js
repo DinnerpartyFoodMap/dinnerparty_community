@@ -10,6 +10,7 @@ const { RoomError, roomNotFound } = require('./roomErrors');
 const { refreshToday } = require('./roomDay');
 const { cancelFutureMeets } = require('./roomMeets');
 const { syncTexts, readTexts, enqueueTextChecks } = require('./roomTextCheck');
+const { checkNameContent } = require('../../accounts/services/nameModeration');
 
 const TEXT_SAVE_LIMIT = 10;
 const pendingInference = new WeakMap();
@@ -78,12 +79,12 @@ function settingsForWrite(database, userId, input, errors, { naming }) {
     return { visibility, meets: visibility === 'self' ? 0 : Number(meets), city };
 }
 
-function writeInput(database, userId, input, corpus, inferred) {
+function writeInput(database, userId, input, corpus, inferred, { previousName } = {}) {
     const naming = inferred !== undefined;
     const validBody = input && typeof input === 'object' && !Array.isArray(input);
     if (!validBody) throw new RoomError(400, 'room_invalid', '请检查角色卡和设置', ['请求须为对象']);
     const draft = naming ? { ...suggestedSheet(userId, inferred, corpus), name: input.name, answers: input.answers } : input.sheet;
-    const { sheet, errors } = normalizeSheet(draft, corpus, { defaultName: defaultRoleName(database, userId) });
+    const { sheet, errors } = normalizeSheet(draft, corpus, { defaultName: defaultRoleName(database, userId), previousName });
     const settings = settingsForWrite(database, userId, input, errors, { naming });
     if (errors.length) throw new RoomError(400, 'room_invalid', '请检查角色卡和设置', errors);
     return { sheet, ...settings };
@@ -137,7 +138,7 @@ async function nameRoom(database, userId, input, { now = Date.now() } = {}) {
     const { day } = beijingClock(new Date(now));
     const corpus = loadCorpus();
     assertWritable(database, userId, now);
-    writeInput(database, userId, input, corpus, { tags: [] });
+    const checkedName = await checkCompanionName(writeInput(database, userId, input, corpus, { tags: [] }).sheet.name, userId);
     const inferred = await ensureInference(database, userId, now, day);
     const result = database.transaction(() => {
         assertWritable(database, userId, now);
@@ -149,21 +150,48 @@ async function nameRoom(database, userId, input, { now = Date.now() } = {}) {
             sheet_hash = ?, named_at_ms = ?, named_day = ?, updated_at_ms = ? WHERE user_id = ?`)
             .run(visibility, meets, city, JSON.stringify({ ...sheet, inferred: row.sheet.inferred ?? inferred }),
                 hashSheet(sheet), Number(now), day, Number(now), userId);
-        syncTexts(database, userId, sheet, now);
+        syncTexts(database, userId, sheet, now, { checkedName: checkedName.checked ? sheet.name : null });
         return { named: true, profile: { visibility, meets, city, sheet }, text_saves_left: textSavesLeft(database, userId, day) };
     }).immediate();
     enqueueTextChecks(database, userId);
     return result;
 }
 
-function saveProfile(database, userId, input, { now = Date.now() } = {}) {
+/**
+ * 新名字的内容检查（accounts/services/nameModeration.js，和住民名同一个模型调用）：明显违规直接拒绝保存，不扣改名额度。
+ * 返回 { name, checked }：checked = 模型给出了通过的结论，这时名字直接公开；模型没配置或出错时
+ * 名字照旧进 RoomText 的异步检查（roomTextCheck.js）。
+ */
+async function checkCompanionName(name, userId) {
+    const result = await checkNameContent(name, { kind: 'companion', subject: `u:${userId}`, source: 'companion' });
+    if (result.ok) return { name, checked: result.checked };
+    if (result.reason === 'rate_limited') throw new RoomError(429, 'room_name_rate_limited', result.message, [result.message]);
+    throw new RoomError(400, 'room_name_rejected', result.message, [result.message]);
+}
+
+/** PUT /me：名字改了先做内容检查，再保存（saveProfile 里格式和其余字段照常校验） */
+async function saveProfileChecked(database, userId, input, { now = Date.now() } = {}) {
+    const row = readProfile(database, userId);
+    let checkedName = null;
+    if (row?.enabled) {
+        const { sheet } = writeInput(database, userId, input, loadCorpus(), undefined, { previousName: row.sheet.name });
+        if (sheet.name !== row.sheet.name) {
+            const result = await checkCompanionName(sheet.name, userId);
+            if (result.checked) checkedName = result.name;
+        }
+    }
+    return saveProfile(database, userId, input, { now, checkedName });
+}
+
+// checkedName：已在 saveProfileChecked 里通过内容检查的名字，保存时直接公开
+function saveProfile(database, userId, input, { now = Date.now(), checkedName = null } = {}) {
     const clock = beijingClock(new Date(now));
     const corpus = loadCorpus();
     const result = database.transaction(() => {
         assertWritable(database, userId, now);
         const row = readProfile(database, userId);
         if (!row?.enabled) throw new RoomError(409, 'room_not_named', '请先给小伙伴起名');
-        const { sheet, visibility, meets, city } = writeInput(database, userId, input, corpus);
+        const { sheet, visibility, meets, city } = writeInput(database, userId, input, corpus, undefined, { previousName: row.sheet.name });
         if (!sheet.quirks.length) sheet.quirks = defaultQuirks(userId, sheet.tags, corpus);
         const old = row.sheet;
         const textChanged = old.name !== sheet.name || JSON.stringify(old.sayings) !== JSON.stringify(sheet.sayings);
@@ -177,7 +205,7 @@ function saveProfile(database, userId, input, { now = Date.now() } = {}) {
         database.prepare(`UPDATE RoomProfile SET visibility = ?, meets = ?, city = ?, sheet = ?,
             sheet_hash = ?, updated_at_ms = ? WHERE user_id = ?`)
             .run(visibility, meets, city, JSON.stringify({ ...sheet, inferred: old.inferred }), sheetHash, Number(now), userId);
-        syncTexts(database, userId, sheet, now);
+        syncTexts(database, userId, sheet, now, { checkedName });
         if (row.meets && !meets || row.visibility !== visibility && visibility === 'self' || city !== row.city) {
             cancelFutureMeets(database, userId, now);
         }
@@ -208,4 +236,4 @@ function clearTexts(database, userId, now = Date.now()) {
     refreshToday(database, { userId, profile: { ...row, sheet_hash: sheetHash }, sheet, clock, now, corpus: loadCorpus() });
 }
 
-module.exports = { DEFAULT_ROLE_NAME, defaultRoleName, getMe, nameRoom, saveProfile, clearTexts };
+module.exports = { DEFAULT_ROLE_NAME, defaultRoleName, getMe, nameRoom, saveProfile, saveProfileChecked, clearTexts };

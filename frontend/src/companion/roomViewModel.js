@@ -1,6 +1,7 @@
 // 小伙伴时间线的视图模型（纯函数）：分段、筛选、把一次外出 / 一段剧情归成一组、“现在”一行、日期范围。
 // 网页 CompanionRoom 与 iOS 原生小伙伴页（经 buildCompanionViewModel 交给 Swift）共用。
 // 输入是 GET /api/rooms/:userId/day 的响应；时刻是当天分钟数，过了零点大于 1440（仍算这一天，排在最后）。
+import { COMPANION_NAME_MAX_LENGTH, normalizeName, nameProblemKey } from '../auth/nameRules.js';
 
 export const ROOM_FILTERS = Object.freeze(['all', 'moments', 'meets']);
 export const ROOM_SEGMENTS = Object.freeze([
@@ -123,17 +124,35 @@ export function roomRefreshDelay(day, nowMinute) {
     return Math.min(10 * 60_000, Math.max(30_000, wait));
 }
 
-/** 名字的本地检查（后端同样的规则是准的，这里只为及时提示）：返回 errors 键或 null */
-export function roomNameProblem(value, defaultName) {
-    const name = String(value || '').trim();
+/**
+ * 名字的本地检查（后端同样的规则是准的，这里只为及时提示）：返回 { key, values }（companion:naming.errors 的键）或 null。
+ * 新起或改过的名字用住民名同一套格式规则（auth/nameRules.js，不能用表情和特殊符号）；
+ * previousName 是已保存的名字，没改时只按旧规则检查，以前起的带表情的名字照样能保存。
+ */
+export function roomNameError(value, defaultName, previousName = null) {
+    let name = String(value || '').trim();
     const length = Array.from(name).length;
-    if (!length) return 'empty';
-    if (length > 12) return 'long';
-    // 全是标点和数学、货币、修饰符号的不行；表情（So）算正常的字
-    if (/^[\p{P}\p{Sm}\p{Sc}\p{Sk}\s]+$/u.test(name)) return 'symbols';
-    if (defaultName && name === defaultName) return 'default';
-    if (/https?:|www\.|\.(com|cn|net|org|cc|top|xyz)\b|\d{6,}|qq|微信|vx|wx|v信/i.test(name)) return 'link';
+    if (!length) return { key: 'empty', values: {} };
+    if (previousName == null || name !== previousName) {
+        const checked = normalizeName(name, { maxLength: COMPANION_NAME_MAX_LENGTH });
+        if (!checked.ok) {
+            const problem = nameProblemKey(checked, COMPANION_NAME_MAX_LENGTH);
+            return { key: problem.key === 'tooLong' ? 'long' : problem.key, values: problem.values };
+        }
+        name = checked.value;
+    } else {
+        if (length > COMPANION_NAME_MAX_LENGTH) return { key: 'long', values: {} };
+        // 旧规则：全是标点和数学、货币、修饰符号的不行；表情（So）算正常的字
+        if (/^[\p{P}\p{Sm}\p{Sc}\p{Sk}\s]+$/u.test(name)) return { key: 'symbols', values: {} };
+    }
+    if (defaultName && name === defaultName) return { key: 'default', values: {} };
+    if (/https?:|www\.|\.(com|cn|net|org|cc|top|xyz)\b|\d{6,}|qq|微信|vx|wx|v信/i.test(name)) return { key: 'link', values: {} };
     return null;
+}
+
+/** 只要错误键（旧调用方式） */
+export function roomNameProblem(value, defaultName, previousName = null) {
+    return roomNameError(value, defaultName, previousName)?.key ?? null;
 }
 
 /** 熟悉度级别 0–3 → 文案键（生面孔不列出，见“熟悉的小伙伴”） */

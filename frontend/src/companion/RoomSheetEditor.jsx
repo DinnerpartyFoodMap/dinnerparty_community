@@ -6,7 +6,7 @@ import TextInput from '../components/forms/TextInput';
 import { useTips } from '../components/feedback/Tips';
 import { t } from '../i18n';
 import { saveRoom } from './roomApi';
-import { roomNameProblem, roomTextStatus } from './roomViewModel';
+import { roomNameError, roomTextStatus } from './roomViewModel';
 import { RoomAudienceFields, RoomQuizQuestion } from './RoomNameFlow';
 import { PANEL_BODY } from './roomPanel';
 
@@ -61,7 +61,8 @@ export default function RoomSheetEditor({ open, onClose, me, cities, backendUrl,
     const exclusive = Array.isArray(me?.tags?.exclusive) ? me.tags.exclusive : [];
     const inferred = useMemo(() => new Set((me?.suggestions?.tags || []).map((item) => item.tag)), [me]);
     const dirty = JSON.stringify(form) !== initial;
-    const nameProblem = roomNameProblem(form.name, defaultName);
+    // 没改的旧名字只按旧规则检查（以前起的带表情的名字照样能保存）
+    const nameProblem = roomNameError(form.name, defaultName, me?.profile?.sheet?.name ?? null);
     // 检查状态只对已经保存过的那个名字有意义；改了还没保存的不标
     const nameStatus = form.name.trim() === (me?.profile?.sheet?.name || '') ? roomTextStatus(me?.texts, 'name') : null;
     const sayingsOk = form.sayings.every(sayingOk);
@@ -127,7 +128,7 @@ export default function RoomSheetEditor({ open, onClose, me, cities, backendUrl,
                 <TextInput value={form.name} maxLength={40} aria-invalid={!!nameProblem || undefined}
                     onChange={(event) => patch({ name: event.target.value })} />
                 <p className="fm-room-form__hint">{nameProblem
-                    ? t(`companion:naming.errors.${nameProblem}`, { name: defaultName })
+                    ? t(`companion:naming.errors.${nameProblem.key}`, { ...nameProblem.values, name: defaultName })
                     : (nameStatus ? t(`companion:editor.nameStatus.${nameStatus}`, { name: defaultName }) : t('companion:naming.nameHint'))}</p>
             </section>
             <section>
