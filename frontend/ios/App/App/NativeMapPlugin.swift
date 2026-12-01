@@ -18,8 +18,10 @@ import Capacitor
 /// setSelected({ sessionId, id })
 /// search({ sessionId, probes: [{ id, names: [String], lng, lat, radius }] }) -> { results: [{ id, points: [lng, lat, …] }] }
 ///   坐标校准：苹果地点搜索在地标附近按名称搜，结果原样返回，由网页判断这台手机上各地区的底图用哪种坐标
-/// setOverlays({ sessionId, markers: [{ id, kind, lng, lat, text?, fill, textColor?, border?, size?, zIndex?, label? }],
+/// setOverlays({ sessionId, markers: [{ id, kind, lng, lat, text?, fill, textColor?, border?, size?, zIndex?, label?, heading? }],
 ///               lines: [{ id, coords, color, width, opacity, dashed, zIndex }] })
+///   heading（只对 kind location）：true 时原生读系统指南针，在蓝点下画手机朝向光束（定位开关打开时，2026-11-30），
+///   角度不经过网页；旧网页不带这个字段，等于 false
 /// setAppearance({ sessionId, dark, muted }) / setInsets({ sessionId, top, right, bottom, left })
 /// setTouch({ sessionId, active, rect: [x, y, w, h], holes: [[x, y, w, h], …] })   WebView 视口坐标（CSS px = pt）
 /// dispose({ sessionId })
@@ -503,7 +505,8 @@ public class NativeMapPlugin: CAPPlugin, CAPBridgedPlugin {
             textColor: color(raw["textColor"]) ?? .white,
             border: color(raw["border"]),
             size: size, zIndex: zIndex,
-            label: text(raw["label"])
+            label: text(raw["label"]),
+            heading: kind == "location" && (raw["heading"] as? Bool) == true
         )
     }
 

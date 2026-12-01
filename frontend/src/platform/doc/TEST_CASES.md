@@ -13,6 +13,7 @@
 - PLT-C07（待自动化，PLT-01）同账号多窗口凭证更新、A→B 切换与安全存储失败；预期订阅清理、账号隔离和失败回退明确，不能由旧 restore promise 恢复退出前 token。
 - PLT-C08（人工真机，PLT-02）系统分享取消、相册保存权限、键盘、状态栏安全区、前后台、深链/返回、原生地图 sheet 和系统面板竞争；记录设备/系统/应用版本及实际可见结果，不将 JS 协议通过写成原生编译通过。
 - PLT-C09（已有逻辑 + Android 模拟器，test:platform）App 仅模糊权限、精确权限、原生无回调、取消后结果迟到、授权弹窗长时间等待；Android 走高德插件 AMapLocation（GCJ-02 不再转换、境外结果与系统定位兜底的 WGS-84 转换、高德错误码映射），iOS 走 @capacitor/geolocation。预期不重复要求精确权限、无回调时超时并释放按钮、取消后不再获取或应用位置、授权等待不占用获取位置的倒计时；模拟器与真机覆盖边界见 [定位回归记录](../../../native/doc/android-location-checklist.md)。
+- PLT-C09b（test:map 的 test-location-tracking + 真机待验证，2026-11-30）持续定位与朝向：网页 watch 不设 timeout、到 20 米不停止、浏览器超时与暂时取不到不算错、拒绝授权只报一次并释放、只有 IP 位置时期限到报错；iOS 旧缓存位置丢掉、0002 继续、0003 致命；Android 插件事件的坐标转换、AMAP_* 暂时错误（AMAP_12 缺少权限除外，按拒绝处理）、SERVICES_DISABLED 与 startWatch 拒绝为致命、取消后 stopWatch 并移除监听；朝向的 alpha / webkitCompassHeading 换算、屏幕旋转、校准中为 null、iOS Safari 授权在同步调用里请求。真机：Android 横竖屏与竖着拿时光束方向、切后台后传感器与定位停止（logcat 无定位回调）、境外改用系统定位后回国切回高德。
 - PLT-C09a（已有逻辑 test:platform + Android 真机待验证，2026-11-17）应用市场隐私检测：`prompt: false` 无权限时只调用 checkPermissions、不调用 requestPermissions、不显示用途说明，已授予（含仅模糊）时照常定位；默认 prompt 在 Android 申请授权前后通知 true / false（拒绝或出错也收起），iOS 不通知。真机预期：全新安装同意隐私政策后进入地图不弹定位授权；点定位按钮时系统弹窗与顶部“位置权限使用说明”同时出现；拒绝后杀进程重启不再弹窗，再点定位才重新申请（系统固定拒绝时直接提示去设置）。
 - PLT-C09b（已有逻辑 test:native-chrome；真机待验证，2026-11-17）原生控件协议 v17：版本一致即接管（不看 supportsGlass），旧版本 16 回退网页；关闭「原生玻璃按钮」只把 `glass: false` 随状态下发，仍是原生控件。真机预期：iOS 18–25 显示不透明材质的原生控件，iOS 26 关掉玻璃后同样，打开后恢复玻璃。
 - PLT-C09c（已有逻辑 test:native-chrome + test:companion；Swift 未编译，真机待验证，2026-11-20）上拉更多功能时小伙伴起飞。

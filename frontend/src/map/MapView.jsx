@@ -41,9 +41,13 @@ import Button from "../components/primitives/Button";
 import useDarkMode from "../theme/useDarkMode";
 import { applyThemeColors, resolveThemePrimary, resolveThemeSecondary, getSystemPrefersDark } from "../theme/theme";
 import { loadAmap, retryAmap, subscribeAmap, getAmapState, describeAmapError } from "../platform/amapLoader";
-import { getCurrentLocation, describeLocationError, isLocationAvailable, releaseLocationControl } from "../platform/geolocation";
+import { getCurrentLocation, trackLocation, describeLocationError, isLocationAvailable, releaseLocationControl } from "../platform/geolocation";
+import { requestCompassPermission, startCompass } from "../platform/compass";
+import { distanceMeters } from "../platform/coordTransform";
+import { createLocationTracking, dotFarFromCenter, LOCATE_MODE } from "./locationTracking";
+import { createUserLocationDot } from "./userLocationDot";
 import { getQueryParams, removeQueryParams, openExternal, shareParamValue } from "../platform/navigation";
-import { onAppStateChange } from "../platform/lifecycle";
+import { isAppActive, onAppStateChange } from "../platform/lifecycle";
 import { isNativePlatform, getPlatform } from "../platform/env";
 import { amapNavigationLink } from "./amapNavigation";
 import { getRuntimeConfig } from "../platform/runtimeConfig";
@@ -57,6 +61,8 @@ const DEFAULT_ZOOM = MapUtils.DEFAULT_ZOOM;
 const { normalizeLngLat, readSavedMapView, shouldPersistMapView, MAP_VIEW_STORAGE_KEY, MAP_VIEW_SAVE_DEBOUNCE_MS, LOCATE_ME_MIN_ZOOM, canUseLocationInCurrentContext, getLocationErrorMessage } = MapUtils;
 // 启动自动定位每个进程只做一次（地图页重新挂载时不再重复）
 let autoLocateAttempted = false;
+// 列表模式的默认中心（定位到的位置）移动这么远才更新，持续定位时不必每个位置都重渲染地图页
+const LOCATED_CENTER_MOVE_M = 50;
 // 点聚合后的放大：发出后这么久相机还没动算“放大不了”；停下后再等这么久才判断（原生被手势打断时先报结束再报手势）；
 // 动起来后这么久还没停下就不再跟进
 const CLUSTER_ZOOM_IDLE_MS = 600;
@@ -157,6 +163,9 @@ export default function MapView({
     const placeDetailsRef = useRef(null);
     if (!placeDetailsRef.current) placeDetailsRef.current = createPlaceDetailLoader();
     const userLocationMarkerRef = useRef(null);
+    // 高德地图上的网页蓝点（userLocationDot.js）；iOS 原生底图时为空
+    const userLocationDotRef = useRef(null);
+    // 启动时自动定位的取消开关（点定位按钮时交给持续定位）
     const locateAbortRef = useRef(null);
     const addModeRef = useRef(false);
     const saveViewTimerRef = useRef(null);
@@ -191,7 +200,6 @@ export default function MapView({
     const [searchResetKey, setSearchResetKey] = useState(0);
     const showTip = useTips();
     const confirm = useConfirm();
-    const [locating, setLocating] = useState(false);
     const [locationError, setLocationError] = useState("");
     const [currentUser, setCurrentUser] = useState(null);
     const layout = useLayoutPolicy();
@@ -898,6 +906,7 @@ export default function MapView({
                 userLocationMarkerRef.current.setMap(null);
                 userLocationMarkerRef.current = null;
             }
+            userLocationDotRef.current = null;
             releaseLocationControl(mapRef.current);
             if (mapRef.current && typeof mapRef.current.destroy === 'function') {
                 try {
@@ -928,6 +937,7 @@ export default function MapView({
             }
             overlayRequestRef.current?.abort();
             locateAbortRef.current?.abort();
+            trackingRef.current?.dispose();
             releaseMap();
         };
     }, []);
@@ -1216,12 +1226,15 @@ export default function MapView({
 
     const ensureUserLocationMarker = (position) => {
         const map = mapRef.current;
+        // 定位开关打开时画手机朝向光束
+        const trackingOn = trackingRef.current?.mode === LOCATE_MODE.ON;
         if (map && isNativeMap(map)) {
-            // 原生底图：蓝点也是原生标注（与地点标记同帧移动），颜色取定位蓝与图上文字白
+            // 原生底图：蓝点也是原生标注（与地点标记同帧移动），颜色取定位蓝与图上文字白；
+            // heading 为 true 时原生自己读系统指南针、转动光束，不经过网页
             if (!userLocationMarkerRef.current) {
                 userLocationMarkerRef.current = new NativeMarkerOverlay({
                     position, kind: 'location', fill: readCssVar('--color-location'), border: readCssVar('--color-on-scrim'),
-                    zIndex: 3000, label: t('map:main.myLocation')
+                    zIndex: 3000, label: t('map:main.myLocation'), heading: trackingOn
                 });
             } else {
                 userLocationMarkerRef.current.setPosition(position);
@@ -1231,15 +1244,13 @@ export default function MapView({
         }
         if (!mapRef.current || !window.AMap) return null;
         if (!userLocationMarkerRef.current) {
-            // 自绘蓝点：高德默认标记图是协议相对地址（//webapi.amap.com/...），
-            // iOS App 的页面协议是 capacitor://，图片加载失败会显示成问号
-            const dot = document.createElement("div");
-            dot.className = "fm-user-location";
-            dot.setAttribute("role", "img");
-            dot.setAttribute("aria-label", t('map:main.myLocation'));
+            const dot = createUserLocationDot({ label: t('map:main.myLocation') });
+            dot.setTracking(trackingOn);
+            userLocationDotRef.current = dot;
+            applyLocationHeading();
             userLocationMarkerRef.current = new window.AMap.Marker({
                 position,
-                content: dot,
+                content: dot.element,
                 anchor: "center",
                 title: t('map:main.myLocation'),
                 bubble: true,
@@ -2177,97 +2188,208 @@ export default function MapView({
         locationReporterRef.current.setAuth({ isAuthenticated, token, backendUrl });
     }, [isAuthenticated, token, backendUrl]);
 
-    // auto：App 启动后的自动定位。失败不弹提示（拒绝授权也不打扰）；
+    // 移到位置并放大到至少 LOCATE_ME_MIN_ZOOM（已经更大就不缩小）：自动定位、定位开关的第一个位置、回到我的位置共用
+    const zoomToLocation = (map, position) => {
+        const currentZoomRaw = Number(map.getZoom());
+        const nextZoom = Number.isFinite(currentZoomRaw)
+            ? Math.max(currentZoomRaw, MapUtils.LOCATE_ME_MIN_ZOOM)
+            : MapUtils.LOCATE_ME_MIN_ZOOM;
+        if (typeof map.setZoomAndCenter === "function") {
+            map.setZoomAndCenter(nextZoom, [position.lng, position.lat]);
+        } else {
+            map.setCenter([position.lng, position.lat]);
+            map.setZoom(nextZoom);
+        }
+    };
+
+    // 列表模式的默认中心：移动 50 米以上才更新
+    const lastCenterFixRef = useRef(null);
+    // 定位到的位置：移动蓝点、上报最近位置（locationReport 自己节流）、更新列表中心。自动定位与定位开关共用
+    const showLocatedPosition = (position) => {
+        ensureUserLocationMarker([position.lng, position.lat]);
+        locationReporterRef.current.located(position);
+        const last = lastCenterFixRef.current;
+        if (last && distanceMeters(last, position) < LOCATED_CENTER_MOVE_M) return;
+        lastCenterFixRef.current = { lat: position.lat, lng: position.lng };
+        setLocatedCenter({ lat: position.lat, lng: position.lng });
+    };
+
+    // App 启动后的自动定位：只定位一次（逐步变准后停止），定位开关仍是「关」。失败不弹提示（拒绝授权也不打扰）；
     // 等待期间用户已经拖动地图或打开了地点卡片时，只放置位置标记、不再移动地图
-    const handleLocateMe = async ({ auto = false } = {}) => {
-        if (!mapReady || !mapRef.current) {
-            return;
-        }
-
-        if (!isLocationAvailable()) {
-            if (auto) return;
-            const message = t('common:error.geolocationInsecure');
-            setLocationError(message);
-            showTip(message);
-            return;
-        }
-
-        // 再次定位时，上一次还在提高精度的定位作废
+    const autoLocate = async () => {
+        const map = mapRef.current;
+        if (!mapReady || !map || !isLocationAvailable()) return;
         locateAbortRef.current?.abort();
         const controller = new AbortController();
         locateAbortRef.current = controller;
-        const map = mapRef.current;
-        setLocating(true);
-        setLocationError("");
-        const startCenter = auto ? map.getCenter?.() : null;
+        const startCenter = map.getCenter?.();
 
-        // 网页端和 iOS 之后更准的位置：移动蓝点并补报；地图已移到首个位置、之后用户没拖动也没打开地点卡片时跟着平移（不改缩放）
+        // 之后更准的位置：移动蓝点并补报；地图已移到首个位置、之后用户没拖动也没打开地点卡片时跟着平移（不改缩放）
         let follow = false;
         const stopFollowing = () => { follow = false; };
         map.on?.("dragstart", stopFollowing);
         controller.signal.addEventListener("abort", () => map.off?.("dragstart", stopFollowing), { once: true });
         const onUpdate = (next) => {
             if (controller.signal.aborted || mapRef.current !== map) return;
-            ensureUserLocationMarker([next.lng, next.lat]);
-            locationReporterRef.current.located(next);
-            setLocatedCenter({ lat: next.lat, lng: next.lng });
+            showLocatedPosition(next);
             if (!follow || selectedPlaceRef.current) return;
             if (typeof map.panTo === "function") map.panTo([next.lng, next.lat]);
             else map.setCenter([next.lng, next.lat]);
         };
 
         try {
-            // 统一返回 GCJ-02：网页端为浏览器定位（本地转换）或高德 IP 定位，Android 为高德定位 SDK（境外才本地转换），iOS 为系统定位 + 本地转换（只转换一次）
+            // 统一返回 GCJ-02：Android 为高德定位 SDK（境外才本地转换），iOS 为系统定位 + 本地转换（只转换一次）。
             // Android 启动时只用已授予的定位权限、不弹授权（应用市场合规：进入应用时不申请权限，拒绝后重启不再弹窗）；
             // 没有权限时由用户点定位按钮再申请，申请时顶部显示用途说明（LocationPermissionNotice）
-            const prompt = !(auto && getPlatform() === "android");
-            const position = await getCurrentLocation({ map, onUpdate, signal: controller.signal, prompt });
-            if (controller.signal.aborted || !mapRef.current) return;
-
-            ensureUserLocationMarker([position.lng, position.lat]);
-            locationReporterRef.current.located(position);
-            setLocatedCenter({ lat: position.lat, lng: position.lng });
-
-            if (auto) {
-                const center = mapRef.current.getCenter?.();
-                const moved = startCenter && center
-                    && (Math.abs(center.getLng() - startCenter.getLng()) > 1e-6 || Math.abs(center.getLat() - startCenter.getLat()) > 1e-6);
-                if (moved || selectedPlaceRef.current) return;
-            }
-
-            const currentZoomRaw = Number(mapRef.current.getZoom());
-            const nextZoom = Number.isFinite(currentZoomRaw)
-                ? Math.max(currentZoomRaw, MapUtils.LOCATE_ME_MIN_ZOOM)
-                : MapUtils.LOCATE_ME_MIN_ZOOM;
-            if (typeof mapRef.current.setZoomAndCenter === "function") {
-                mapRef.current.setZoomAndCenter(nextZoom, [position.lng, position.lat]);
-            } else {
-                mapRef.current.setCenter([position.lng, position.lat]);
-                mapRef.current.setZoom(nextZoom);
-            }
+            const position = await getCurrentLocation({ map, onUpdate, signal: controller.signal, prompt: getPlatform() !== "android" });
+            if (controller.signal.aborted || mapRef.current !== map) return;
+            showLocatedPosition(position);
+            const center = map.getCenter?.();
+            const moved = startCenter && center
+                && (Math.abs(center.getLng() - startCenter.getLng()) > 1e-6 || Math.abs(center.getLat() - startCenter.getLat()) > 1e-6);
+            if (moved || selectedPlaceRef.current) return;
+            zoomToLocation(map, position);
             follow = true;
         } catch (error) {
-            if (controller.signal.aborted) return;
-            if (auto) {
-                console.warn("启动时自动定位失败", error);
-                return;
-            }
-            const message = describeLocationError(error);
-            setLocationError(message);
-            console.error("定位失败", error);
-            showTip(message);
-        } finally {
-            if (locateAbortRef.current === controller) setLocating(false);
+            if (!controller.signal.aborted) console.warn("启动时自动定位失败", error);
         }
     };
 
     // App（安卓 / iOS）进入后自动定位一次，每次启动只做一次：iOS 首次会弹出系统授权；
-    // Android 只在已授予定位权限时定位，没有权限时不弹窗（见 handleLocateMe 的 prompt）
+    // Android 只在已授予定位权限时定位，没有权限时不弹窗
     useEffect(() => {
         if (!mapReady || autoLocateAttempted || !isNativePlatform()) return;
         autoLocateAttempted = true;
-        handleLocateMe({ auto: true });
+        autoLocate();
     }, [mapReady]);
+
+    // ---- 定位开关（locationTracking.js）：关 → 获取中 → 开（跟随 / 不跟随）→ 关 ----
+    const [locateState, setLocateState] = useState({ mode: LOCATE_MODE.OFF, following: false });
+    // 定位开关本次拿到的最新位置（回到我的位置、判断蓝点是否离开中心用）
+    const trackedFixRef = useRef(null);
+    // 最新的手机朝向（网页蓝点用；iOS 原生底图自己读指南针）
+    const headingRef = useRef(null);
+    const trackingHandlersRef = useRef({});
+    const trackingRef = useRef(null);
+    if (!trackingRef.current) {
+        trackingRef.current = createLocationTracking({
+            track: (options) => trackLocation({ ...options, map: mapRef.current }),
+            compass: ({ permission, onHeading }) => (isNativeMap(mapRef.current) ? null : startCompass({ permission, onHeading })),
+            onState: (state) => setLocateState(state),
+            onFix: (position, info) => trackingHandlersRef.current.fix?.(position, info),
+            onHeading: (value) => trackingHandlersRef.current.heading?.(value),
+            onError: (error) => trackingHandlersRef.current.error?.(error),
+            active: false
+        });
+    }
+
+    // 网页蓝点的光束：高德地图被双指旋转时加上地图的旋转角
+    const applyLocationHeading = () => {
+        const dot = userLocationDotRef.current;
+        if (!dot) return;
+        const rotation = Number(mapRef.current?.getRotation?.());
+        dot.setHeading(headingRef.current, Number.isFinite(rotation) ? rotation : 0);
+    };
+
+    trackingHandlersRef.current = {
+        // 第一个位置移图并放大；之后跟随时平移（不改缩放）。打开着地点卡片时不动地图
+        fix: (position, { first }) => {
+            const map = mapRef.current;
+            if (!map) return;
+            trackedFixRef.current = position;
+            showLocatedPosition(position);
+            const tracking = trackingRef.current;
+            if (!tracking.following || selectedPlaceRef.current) return;
+            if (first) zoomToLocation(map, position);
+            else if (typeof map.panTo === "function") map.panTo([position.lng, position.lat]);
+            else map.setCenter([position.lng, position.lat]);
+        },
+        heading: (value) => {
+            headingRef.current = value;
+            applyLocationHeading();
+        },
+        // 获取中失败、权限被收回、系统定位被关：开关已回到「关」，提示原因；蓝点留在最后的位置
+        error: (error) => {
+            const message = describeLocationError(error);
+            setLocationError(message);
+            console.error("定位失败", error);
+            showTip(message);
+        }
+    };
+
+    // 切到后台、地图页被其他页面盖住时暂停定位与指南针，回来后继续（开关状态不变）
+    const [appActive, setAppActive] = useState(() => isAppActive());
+    useEffect(() => onAppStateChange(({ active }) => setAppActive(active)), []);
+    const trackingVisible = appActive && (mapPageActive || mapPreviewActive) && !pickerMode;
+    useEffect(() => {
+        trackingRef.current.setActive(trackingVisible);
+    }, [trackingVisible]);
+
+    // 「开」时蓝点画朝向光束：网页蓝点按 headingRef；原生蓝点由原生读指南针，
+    // 原生底图在其他页面下面时仍在，所以页面盖住时也关掉原生指南针
+    useEffect(() => {
+        const on = locateState.mode === LOCATE_MODE.ON;
+        userLocationDotRef.current?.setTracking(on);
+        const marker = userLocationMarkerRef.current;
+        if (marker instanceof NativeMarkerOverlay) marker.setOptions({ heading: on && trackingVisible });
+    }, [locateState.mode, trackingVisible]);
+
+    // 跟随：开始拖动即不再跟随；相机停下后蓝点离开中心（双指缩放、搜索跳转、卡片移图）也不再跟随
+    useEffect(() => {
+        const map = mapRef.current;
+        if (!mapReady || typeof map?.on !== "function") return undefined;
+        const onDragStart = () => trackingRef.current.setFollowing(false);
+        const onMoveEnd = () => {
+            const tracking = trackingRef.current;
+            const fix = trackedFixRef.current;
+            if (tracking.mode !== LOCATE_MODE.ON || !tracking.following || !fix) return;
+            if (dotFarFromCenter(map, [fix.lng, fix.lat])) tracking.setFollowing(false);
+        };
+        const onRotate = () => applyLocationHeading();
+        map.on("dragstart", onDragStart);
+        map.on("moveend", onMoveEnd);
+        map.on("rotatechange", onRotate);
+        return () => {
+            map.off?.("dragstart", onDragStart);
+            map.off?.("moveend", onMoveEnd);
+            map.off?.("rotatechange", onRotate);
+        };
+    }, [mapReady]);
+
+    // 打开地点卡片即不再跟随，关掉卡片后地图不会被拉回蓝点
+    useEffect(() => {
+        if (selectedPlace) trackingRef.current.setFollowing(false);
+    }, [selectedPlace]);
+
+    // 定位按钮：关 → 开始（获取中）；获取中 → 取消；开且跟随 → 关；开但地图已被拖走 → 回到蓝点并恢复跟随
+    const handleLocateButton = () => {
+        const map = mapRef.current;
+        if (!mapReady || !map) return;
+        const tracking = trackingRef.current;
+        if (tracking.mode === LOCATE_MODE.OFF) {
+            if (!isLocationAvailable()) {
+                const message = t('common:error.geolocationInsecure');
+                setLocationError(message);
+                showTip(message);
+                return;
+            }
+            // iOS Safari 的「动作与方向」授权必须在点按的同步调用栈里请求，放在一切 await 之前
+            const compassPermission = isNativeMap(map) ? null : requestCompassPermission();
+            // 启动时的自动定位还没结束：交给持续定位
+            locateAbortRef.current?.abort();
+            trackedFixRef.current = null;
+            setLocationError("");
+            tracking.start({ compassPermission });
+            return;
+        }
+        const fix = trackedFixRef.current;
+        if (tracking.mode === LOCATE_MODE.ON && !tracking.following && fix) {
+            zoomToLocation(map, fix);
+            tracking.setFollowing(true);
+            return;
+        }
+        tracking.stop();
+    };
 
     const openCreateFromPoi = () => {
         if (!selectedPlace) return;
@@ -2555,8 +2677,8 @@ export default function MapView({
                     handleMapPlaceClick(place);
                 }}
                 authPending={authPending}
-                handleLocateMe={handleLocateMe}
-                locating={locating}
+                onLocateButton={handleLocateButton}
+                locateState={locateState}
                 addMode={addMode}
                 handleToggleAddMode={handleToggleAddMode}
                 addPlaceTipText={addPlaceTipText}

@@ -58,6 +58,11 @@ final class NativeMapController: NSObject {
     private var cameraFit: NativeMapCameraFit?
     /// 试探期间的区域变化在同一帧内完成，不回传相机事件
     private var calibratingCamera = false
+    /// 系统指南针（见 updateHeadingUpdates）：只在有 heading 为 true 的「我的位置」、地图显示着、App 在前台时开着
+    private var headingManager: CLLocationManager?
+    private var heading: NativeMapHeading?
+    private var appActive = true
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     override init() {
         mapView = MKMapView(frame: .zero)
@@ -76,6 +81,25 @@ final class NativeMapController: NSObject {
         mapView.register(NativeMapNodeView.self, forAnnotationViewWithReuseIdentifier: NativeMapNodeView.reuseId)
         mapView.register(NativeMapOverlayView.self, forAnnotationViewWithReuseIdentifier: NativeMapOverlayView.reuseId)
         installTap()
+        appActive = UIApplication.shared.applicationState == .active
+        let center = NotificationCenter.default
+        lifecycleObservers = [
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.appActive = true
+                self?.updateHeadingUpdates()
+            },
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.appActive = false
+                self?.updateHeadingUpdates()
+            }
+        ]
+    }
+
+    deinit {
+        lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        headingManager?.stopUpdatingHeading()
+        headingManager?.stopUpdatingLocation()
+        headingManager?.delegate = nil
     }
 
     // MARK: - 显示
@@ -102,6 +126,7 @@ final class NativeMapController: NSObject {
         polylines.removeAll()
         selectedId = nil
         moving = false
+        updateHeadingUpdates()
     }
 
     // MARK: - 相机
@@ -422,9 +447,13 @@ final class NativeMapController: NSObject {
             if let existing = overlayAnnotations[input.id], existing.input.kind == input.kind {
                 if existing.input != input {
                     let moved = existing.coordinate.latitude != input.coordinate.latitude || existing.coordinate.longitude != input.coordinate.longitude
+                    let headingChanged = existing.input.heading != input.heading
                     existing.input = input
                     if moved { existing.coordinate = input.coordinate }
-                    (mapView.view(for: existing) as? NativeMapOverlayView)?.configure(existing, appearing: false)
+                    if let view = mapView.view(for: existing) as? NativeMapOverlayView {
+                        view.configure(existing, appearing: false)
+                        if headingChanged { view.setHeading(input.heading ? heading : nil, animated: true) }
+                    }
                 }
             } else {
                 if let old = overlayAnnotations[input.id] { replaced.append(old) }
@@ -437,6 +466,7 @@ final class NativeMapController: NSObject {
         for key in removed.keys { overlayAnnotations.removeValue(forKey: key) }
         if !removed.isEmpty || !replaced.isEmpty { mapView.removeAnnotations(Array(removed.values) + replaced) }
         if !added.isEmpty { mapView.addAnnotations(added) }
+        updateHeadingUpdates()
 
         // 路线：路径相同只改颜色、粗细（高亮切换不闪）；路径变了整条替换。按 zIndex 从低到高叠放
         var lineIds = Set<String>()
@@ -470,6 +500,47 @@ final class NativeMapController: NSObject {
             let ordered = polylines.values.sorted { $0.input.zIndex < $1.input.zIndex }
             mapView.removeOverlays(ordered.filter { !fresh.contains($0) })
             mapView.addOverlays(ordered, level: .aboveRoads)
+        }
+    }
+
+    // MARK: - 手机朝向（定位开关打开时蓝点下的光束，2026-11-30）
+
+    /// 有需要画光束的蓝点、地图显示着、App 在前台时读系统指南针，否则停掉。地图不旋转，光束角度就是指南针角度。
+    /// 同一个 manager 以千米级精度开着位置更新：只有这样 trueHeading 才有效（磁北与真北在国内差 3°–10°）；
+    /// 网页的持续定位（@capacitor/geolocation）同时在跑，系统共用定位硬件。没有定位权限时只用磁北。
+    private func updateHeadingUpdates() {
+        let wanted = appActive && !mapView.isHidden
+            && overlayAnnotations.values.contains { $0.input.kind == "location" && $0.input.heading }
+        if wanted {
+            guard headingManager == nil, CLLocationManager.headingAvailable() else { return }
+            let manager = CLLocationManager()
+            manager.delegate = self
+            manager.headingFilter = 2
+            // App 只支持竖屏（Info.plist），朝向按竖屏的机身顶端算
+            manager.headingOrientation = .portrait
+            headingManager = manager
+            manager.startUpdatingHeading()
+            switch manager.authorizationStatus {
+            case .authorizedWhenInUse, .authorizedAlways:
+                manager.desiredAccuracy = kCLLocationAccuracyKilometer
+                manager.distanceFilter = 1000
+                manager.startUpdatingLocation()
+            default:
+                break
+            }
+        } else if let manager = headingManager {
+            manager.stopUpdatingHeading()
+            manager.stopUpdatingLocation()
+            manager.delegate = nil
+            headingManager = nil
+            heading = nil
+            applyHeading()
+        }
+    }
+
+    private func applyHeading() {
+        for annotation in overlayAnnotations.values where annotation.input.kind == "location" {
+            (mapView.view(for: annotation) as? NativeMapOverlayView)?.setHeading(annotation.input.heading ? heading : nil, animated: true)
         }
     }
 
@@ -547,6 +618,28 @@ extension NativeMapController: UIGestureRecognizerDelegate {
     }
 }
 
+extension NativeMapController: CLLocationManagerDelegate {
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        guard manager === headingManager else { return }
+        // headingAccuracy < 0：方向无效（需要校准），隐藏光束
+        let next: NativeMapHeading? = newHeading.headingAccuracy < 0 ? nil : NativeMapHeading(
+            degrees: newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading,
+            accuracy: newHeading.headingAccuracy
+        )
+        guard next != heading else { return }
+        heading = next
+        applyHeading()
+    }
+
+    /// 位置更新只为让 trueHeading 有效，结果不用
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) { }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) { }
+
+    /// 不弹系统的「校准指南针」画面；方向无效时只是不画光束
+    func locationManagerShouldDisplayHeadingCalibration(_ manager: CLLocationManager) -> Bool { false }
+}
+
 extension NativeMapController: MKMapViewDelegate {
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
         if let node = annotation as? NativeMapNodeAnnotation {
@@ -556,7 +649,10 @@ extension NativeMapController: MKMapViewDelegate {
         }
         if let overlay = annotation as? NativeMapOverlayAnnotation {
             let view = mapView.dequeueReusableAnnotationView(withIdentifier: NativeMapOverlayView.reuseId, for: overlay)
-            (view as? NativeMapOverlayView)?.configure(overlay, appearing: true)
+            if let overlayView = view as? NativeMapOverlayView {
+                overlayView.configure(overlay, appearing: true)
+                overlayView.setHeading(overlay.input.heading ? heading : nil, animated: false)
+            }
             return view
         }
         return nil
@@ -775,13 +871,21 @@ struct NativeMapOverlayInput: Equatable {
     var size: CGFloat
     var zIndex: Int
     var label: String?
+    /// 只对 location：画手机朝向光束（定位开关打开时）
+    var heading = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.kind == rhs.kind && lhs.coordinate.latitude == rhs.coordinate.latitude
             && lhs.coordinate.longitude == rhs.coordinate.longitude && lhs.text == rhs.text && lhs.fill == rhs.fill
             && lhs.textColor == rhs.textColor && lhs.border == rhs.border && lhs.size == rhs.size && lhs.zIndex == rhs.zIndex
-            && lhs.label == rhs.label
+            && lhs.label == rhs.label && lhs.heading == rhs.heading
     }
+}
+
+/// 系统指南针的一次读数：degrees 为顺时针离正北的角度（有真北用真北），accuracy 为误差角（度）
+struct NativeMapHeading: Equatable {
+    let degrees: Double
+    let accuracy: Double
 }
 
 final class NativeMapOverlayAnnotation: NSObject, MKAnnotation {
@@ -1174,11 +1278,20 @@ final class NativeMapNodeView: MKAnnotationView {
 /// 覆盖物标记：不参与聚合、总在地点标记上方、不可点（点按交给地图）
 final class NativeMapOverlayView: MKAnnotationView {
     static let reuseId = "fm.overlay"
+    /// 朝向光束的半径（与网页 .fm-user-location__beam 的 76px 直径相同）
+    private static let beamRadius: CGFloat = 38
     private let pulse = CAShapeLayer()
+    /// 朝向光束：beam 负责旋转，beamGradient 是从中心淡出的定位蓝，beamMask 把它裁成扇形（以上方为中心）
+    private let beam = CALayer()
+    private let beamGradient = CAGradientLayer()
+    private let beamMask = CAShapeLayer()
+    private var beamWidth: CGFloat = 0
+    private var beamShown = false
     private let dot = UIView()
     private let symbolView = UIImageView()
     private let textLabel = UILabel()
     private var shownId: String?
+    private var shownKind: String?
 
     override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
@@ -1187,6 +1300,19 @@ final class NativeMapOverlayView: MKAnnotationView {
         canShowCallout = false
         isEnabled = false
         layer.addSublayer(pulse)
+        // 光束在呼吸光圈之上、蓝点之下
+        let side = Self.beamRadius * 2
+        beam.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        beam.opacity = 0
+        beamGradient.type = .radial
+        beamGradient.frame = beam.bounds
+        beamGradient.startPoint = CGPoint(x: 0.5, y: 0.5)
+        beamGradient.endPoint = CGPoint(x: 1, y: 1)
+        beamGradient.locations = [0.24, 1]
+        beamGradient.mask = beamMask
+        beamMask.frame = beam.bounds
+        beam.addSublayer(beamGradient)
+        layer.addSublayer(beam)
         addSubview(dot)
         addSubview(symbolView)
         dot.addSubview(textLabel)
@@ -1201,9 +1327,74 @@ final class NativeMapOverlayView: MKAnnotationView {
     override func prepareForReuse() {
         super.prepareForReuse()
         pulse.removeAllAnimations()
+        hideBeam(animated: false)
         transform = .identity
         alpha = 1
         shownId = nil
+        shownKind = nil
+    }
+
+    /// 手机朝向（控制器读系统指南针后调用）：nil 时隐藏光束。只对 location。
+    /// 旋转从当前显示的角度走最短方向（359° → 1° 只转 2°），「减少动态效果」时直接到位。
+    func setHeading(_ heading: NativeMapHeading?, animated: Bool) {
+        guard shownKind == "location", let heading else {
+            hideBeam(animated: animated)
+            return
+        }
+        let target = CGFloat(heading.degrees * .pi / 180)
+        let width = min(90, max(40, CGFloat(heading.accuracy) * 2 + 20))
+        let animate = animated && beamShown && !UIAccessibility.isReduceMotionEnabled
+        let shown = (beam.presentation() ?? beam).value(forKeyPath: "transform.rotation.z") as? NSNumber
+        let current = shown.map { CGFloat($0.doubleValue) } ?? target
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if abs(width - beamWidth) >= 1 {
+            beamWidth = width
+            beamMask.path = Self.wedgePath(width: width)
+        }
+        beam.setValue(target, forKeyPath: "transform.rotation.z")
+        CATransaction.commit()
+        if animate {
+            let delta = CGFloat(remainder(Double(target - current), 2 * .pi))
+            let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+            turn.fromValue = current
+            turn.toValue = current + delta
+            turn.duration = 0.15
+            turn.timingFunction = CAMediaTimingFunction(name: .linear)
+            beam.add(turn, forKey: "heading")
+        } else {
+            beam.removeAnimation(forKey: "heading")
+        }
+        if !beamShown {
+            beamShown = true
+            CATransaction.begin()
+            CATransaction.setDisableActions(!animated || UIAccessibility.isReduceMotionEnabled)
+            CATransaction.setAnimationDuration(0.16)
+            beam.opacity = 1
+            CATransaction.commit()
+        }
+    }
+
+    private func hideBeam(animated: Bool) {
+        guard beamShown || beam.opacity != 0 else { return }
+        beamShown = false
+        beam.removeAnimation(forKey: "heading")
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated || UIAccessibility.isReduceMotionEnabled)
+        CATransaction.setAnimationDuration(0.16)
+        beam.opacity = 0
+        CATransaction.commit()
+    }
+
+    /// 以上方为中心、张角 width（度）的扇形
+    private static func wedgePath(width: CGFloat) -> CGPath {
+        let center = CGPoint(x: beamRadius, y: beamRadius)
+        let half = width * .pi / 360
+        let path = UIBezierPath()
+        path.move(to: center)
+        path.addArc(withCenter: center, radius: beamRadius, startAngle: -.pi / 2 - half, endAngle: -.pi / 2 + half, clockwise: true)
+        path.close()
+        return path.cgPath
     }
 
     func configure(_ annotation: NativeMapOverlayAnnotation, appearing: Bool) {
@@ -1216,12 +1407,19 @@ final class NativeMapOverlayView: MKAnnotationView {
         pulse.isHidden = true
         dot.isHidden = true
         symbolView.isHidden = true
+        if input.kind != "location" { hideBeam(animated: false) }
+        shownKind = input.kind
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         switch input.kind {
         case "location":
-            // 与网页 .fm-user-location 相同：44 的呼吸光圈 + 18 的蓝点、3pt 白边
+            // 与网页 .fm-user-location 相同：44 的呼吸光圈 + 18 的蓝点、3pt 白边；朝向光束由 setHeading 显示
             bounds = CGRect(x: 0, y: 0, width: 44, height: 44)
             centerOffset = .zero
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            beam.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            beamGradient.colors = [input.fill.withAlphaComponent(0.55).cgColor, input.fill.withAlphaComponent(0).cgColor]
+            CATransaction.commit()
             pulse.isHidden = false
             pulse.frame = bounds
             pulse.path = UIBezierPath(ovalIn: bounds).cgPath

@@ -2,9 +2,10 @@
 //   网页：浏览器定位（WGS-84，本地转换为 GCJ-02），拿不到时用高德 IP 定位（已是 GCJ-02）补一个粗略位置
 //   Android：应用内高德定位 SDK 插件 AMapLocation（国内已是 GCJ-02；境外结果及高德失败时的系统定位兜底为 WGS-84，本地转换）
 //   iOS：系统定位插件的持续定位，先返回首个位置再逐步变准（结果为 WGS-84，本地转换为 GCJ-02）
+// getCurrentLocation 是一次定位（逐步变准后停止）；trackLocation 是地图定位开关打开时的持续定位（见文件后半）。
 
 import { getPlatform, isNativePlatform } from './env.js';
-import { wgs84ToGcj02 } from './coordTransform.js';
+import { distanceMeters, wgs84ToGcj02 } from './coordTransform.js';
 import { t } from '../i18n/index.js';
 
 export const LOCATION_ERROR = {
@@ -148,8 +149,9 @@ function classifyIosPlugin(errorLike) {
 }
 
 // 插件代理对任意属性（包括 then）都返回方法，不能直接作为 Promise 结果，包一层普通对象。
+// 手机朝向（compass.js）也用这个插件，共用同一次注册。
 let amapLocationPromise = null;
-function loadAmapLocation() {
+export function loadAmapLocation() {
     if (!amapLocationPromise) {
         amapLocationPromise = import('@capacitor/core').then(({ registerPlugin }) => ({ plugin: registerPlugin('AMapLocation') }));
         amapLocationPromise.catch(() => { amapLocationPromise = null; });
@@ -344,6 +346,16 @@ const hasLocationPermission = (permission) => permission?.location === 'granted'
 async function locateNative({ timeout: requested, onUpdate, signal, prompt }) {
     const { plugin, classify: toLocationError, timeout: platformTimeout, locate } = await nativeLocator();
     const timeout = requested ?? platformTimeout;
+    const permission = await ensureNativePermission({ plugin, toLocationError, timeout, signal, prompt });
+    try {
+        return await locate(permission, { timeout, onUpdate, signal });
+    } catch (error) {
+        throw toLocationError(error);
+    }
+}
+
+// App 的定位权限：没有时按 prompt 申请（Android 申请期间顶部显示用途说明），仍没有则报 PERMISSION_DENIED
+async function ensureNativePermission({ plugin, toLocationError, timeout, signal, prompt }) {
     let permission;
     try {
         permission = await nativeCall(() => plugin.checkPermissions(), { timeout, signal });
@@ -367,11 +379,7 @@ async function locateNative({ timeout: requested, onUpdate, signal, prompt }) {
     if (!hasLocationPermission(permission)) {
         throw new LocationError(LOCATION_ERROR.PERMISSION_DENIED);
     }
-    try {
-        return await locate(permission, { timeout, onUpdate, signal });
-    } catch (error) {
-        throw toLocationError(error);
-    }
+    return permission;
 }
 
 // 支付宝和安卓 UC 浏览器的 H5 定位已是 GCJ-02（与高德 JS 定位插件的判断一致），其余浏览器返回 WGS-84
@@ -624,6 +632,348 @@ function locateWeb({ map, timeout, onUpdate, signal }) {
 export async function getCurrentLocation({ map, timeout, onUpdate, signal, prompt = true } = {}) {
     if (isNativePlatform()) return locateNative({ timeout, onUpdate, signal, prompt });
     return locateWeb({ map, timeout: timeout ?? WEB_LOCATE_TIMEOUT_MS, onUpdate, signal });
+}
+
+// ---- 持续定位（地图的定位开关，map/locationTracking.js） ----
+// 开关打开后在前台一直定位，直到调用方取消 signal（关掉开关、切到后台、地图页被盖住）或出现致命错误（onError 之后不再回调）。
+//   网页：粗略单次定位与高精度 watchPosition 在同一条生命周期里，浏览器几秒没有结果时先用高德 IP 定位顶一个粗略位置；
+//   iOS：@capacitor/geolocation 的 watchPosition（系统 startUpdatingLocation）；
+//   Android：高德定位插件的连续定位（startWatch，事件 locationUpdate / locationError；高德连续失败时插件改用系统定位）。
+// 首个设备位置（IP 定位不算）期限内没到报错（有过暂时错误时报那个错误，否则 TIMEOUT）；之后不限时，暂时取不到位置不算致命。
+const TRACK_TIMEOUT_MS = { web: 30000, ios: IOS_LOCATE_TIMEOUT_MS, android: 15000 };
+const ANDROID_WATCH_INTERVAL_MS = 2000;
+const TRACK_JITTER_M = 2;
+const WORSE_ACCURACY_RATIO = 3;
+const WORSE_ACCURACY_HOLD_MS = 30000;
+
+/**
+ * 持续定位里是否采用新位置。last 为上一个采用的位置，acceptedAt 为采用它的时间。
+ *  - 离上一个不到 2 米、精度也没好 20%：抖动，丢掉；
+ *  - 精度差 3 倍以上、且两点的误差圈重叠（距离小于新位置的精度）：没有移动的证据，30 秒内丢掉，
+ *    免得 GPS 正常时被一次网络粗定位拉走；离得比新精度还远就采用（进隧道、上高架时人确实走远了）。
+ */
+export function acceptTrackingFix(next, last, acceptedAt = 0, now = Date.now()) {
+    if (!last) return true;
+    const distance = distanceMeters(last, next);
+    const nextAccuracy = accuracyRank(next);
+    const lastAccuracy = accuracyRank(last);
+    if (distance < TRACK_JITTER_M && nextAccuracy > lastAccuracy * MIN_IMPROVEMENT_RATIO) return false;
+    if (lastAccuracy !== Infinity && nextAccuracy > lastAccuracy * WORSE_ACCURACY_RATIO
+        && distance < nextAccuracy && now - acceptedAt < WORSE_ACCURACY_HOLD_MS) return false;
+    return true;
+}
+
+// 三种来源共用：首个设备位置的期限、位置过滤、致命错误只报一次、取消或出错后释放资源且不再回调
+function trackingSink({ onFix, onError, timeout, now, maxAge, signal }) {
+    let last = null;
+    let acceptedAt = 0;
+    let device = false;
+    let done = false;
+    let lastError = null;
+    let timer = null;
+    let release = () => undefined;
+    const finish = () => {
+        if (done) return false;
+        done = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        try { release(); } catch (e) { /* 释放失败不影响调用方 */ }
+        return true;
+    };
+    const onAbort = () => { finish(); };
+    const sink = {
+        get done() { return done; },
+        setRelease(fn) {
+            release = fn;
+            if (done) {
+                try { fn(); } catch (e) { /* ignore */ }
+            }
+        },
+        startDeadline() {
+            if (done || device || timer != null) return;
+            timer = setTimeout(() => sink.fail(lastError || new LocationError(LOCATION_ERROR.TIMEOUT)), timeout);
+        },
+        offer(position) {
+            if (done || !position) return;
+            const at = now();
+            if (maxAge != null && Number.isFinite(position.timestamp) && at - position.timestamp > maxAge) return;
+            if (!acceptTrackingFix(position, last, acceptedAt, at)) return;
+            last = position;
+            acceptedAt = at;
+            if (position.source !== 'ip' && !device) {
+                device = true;
+                clearTimeout(timer);
+            }
+            onFix?.(position);
+        },
+        transient(error) { lastError = error; },
+        fail(error) {
+            if (finish()) onError?.(error);
+        }
+    };
+    if (signal?.aborted) finish();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+    return sink;
+}
+
+/**
+ * 网页持续定位。导出供测试注入假的定位接口。
+ * @param {{ geolocation?: Geolocation|null, ipLocate?: () => Promise<object>, toPosition?: (raw: any) => object|null,
+ *           whenPermitted?: (signal?: AbortSignal) => Promise<void>, timeout?: number, ipDelay?: number, now?: () => number,
+ *           onFix?: (position: object) => void, onError?: (error: LocationError) => void, signal?: AbortSignal }} options
+ */
+export function trackWithBrowser({
+    geolocation,
+    ipLocate,
+    toPosition = fromBrowserPosition,
+    whenPermitted = whenGeolocationPermitted,
+    timeout = TRACK_TIMEOUT_MS.web,
+    ipDelay = IP_FALLBACK_DELAY_MS,
+    now = Date.now,
+    onFix,
+    onError,
+    signal
+}) {
+    let watchId = null;
+    let ipTimer = null;
+    let ipRequested = false;
+    let located = false;
+    let coarseFailed = !geolocation;
+    let watchFailed = !geolocation;
+    let ipFailed = !ipLocate;
+    let browserError = null;
+    const sink = trackingSink({
+        onFix: (position) => {
+            located = true;
+            clearTimeout(ipTimer);
+            onFix?.(position);
+        },
+        onError, timeout, now, maxAge: null, signal
+    });
+    sink.setRelease(() => {
+        clearTimeout(ipTimer);
+        if (watchId != null) geolocation.clearWatch(watchId);
+    });
+    if (sink.done) return;
+
+    // 浏览器定位不可用（没有接口或调用即抛错）且 IP 定位也失败时不再等到期限
+    const failIfExhausted = () => {
+        if (coarseFailed && watchFailed && ipFailed) sink.fail(browserError || new LocationError(LOCATION_ERROR.POSITION_UNAVAILABLE));
+    };
+    // 已经有位置时 IP 位置不可能更准，不再请求
+    const requestIp = () => {
+        if (ipRequested || sink.done || located || !ipLocate) return;
+        ipRequested = true;
+        clearTimeout(ipTimer);
+        Promise.resolve().then(ipLocate).then((position) => {
+            if (!located) sink.offer(position);
+        }, () => {
+            ipFailed = true;
+            failIfExhausted();
+        });
+    };
+    // 持续定位的错误只有拒绝授权是致命的；其余（暂时取不到、浏览器超时）watch 仍在进行
+    const onBrowserError = (error) => {
+        if (sink.done) return;
+        const reason = fromPositionError(error);
+        if (reason.code === LOCATION_ERROR.PERMISSION_DENIED) {
+            sink.fail(reason);
+            return;
+        }
+        browserError = reason;
+        sink.transient(reason);
+        requestIp();
+    };
+
+    if (geolocation) {
+        const onPosition = (raw) => sink.offer(toPosition(raw));
+        try {
+            geolocation.getCurrentPosition(onPosition, (error) => {
+                coarseFailed = true;
+                onBrowserError(error);
+            }, { enableHighAccuracy: false, maximumAge: COARSE_MAX_AGE_MS, timeout });
+            // 不给 watch 设 timeout：首个位置的期限由 sink 计时，之后长时间没有新位置也不算错
+            const id = geolocation.watchPosition(onPosition, onBrowserError, { enableHighAccuracy: true, maximumAge: 0 });
+            if (sink.done) geolocation.clearWatch(id);
+            else watchId = id;
+        } catch (error) {
+            coarseFailed = true;
+            watchFailed = true;
+            browserError = classify(error);
+            sink.transient(browserError);
+        }
+    }
+    if (sink.done) return;
+    if (coarseFailed && watchFailed) {
+        sink.startDeadline();
+        requestIp();
+        failIfExhausted();
+        return;
+    }
+    // 授权弹窗还没答复时不计时，也不拿 IP 位置顶替
+    Promise.resolve(whenPermitted(signal)).catch(() => undefined).then(() => {
+        if (sink.done) return;
+        sink.startDeadline();
+        if (!located) ipTimer = setTimeout(requestIp, ipDelay);
+    });
+}
+
+/**
+ * iOS 持续定位（插件 watchPosition）。导出供测试注入假的插件。
+ * @param {{ watch: (callback: (raw: any, error?: any) => void) => Promise<string>, clearWatch: (id: string) => Promise<void>,
+ *           toPosition?: (raw: any) => object, classifyError?: (error: any) => LocationError, timeout?: number, maxAge?: number,
+ *           now?: () => number, onFix?: (position: object) => void, onError?: (error: LocationError) => void, signal?: AbortSignal }} options
+ */
+export function trackWithWatch({
+    watch,
+    clearWatch,
+    toPosition = fromSystemPosition,
+    classifyError = classifyIosPlugin,
+    timeout = TRACK_TIMEOUT_MS.ios,
+    maxAge = COARSE_MAX_AGE_MS,
+    now = Date.now,
+    onFix,
+    onError,
+    signal
+}) {
+    let watchId = null;
+    const release = (id) => { Promise.resolve().then(() => clearWatch(id)).catch(() => undefined); };
+    const sink = trackingSink({ onFix, onError, timeout, now, maxAge, signal });
+    sink.setRelease(() => { if (watchId != null) release(watchId); });
+    if (sink.done) return Promise.resolve();
+    sink.startDeadline();
+    const onRaw = (raw, error) => {
+        if (sink.done) return;
+        if (!raw) {
+            // 一时取不到位置时插件仍在持续定位；无权限、定位关闭、插件首个位置超时（已停止）都是致命的
+            const reason = classifyError(error);
+            if (reason.code === LOCATION_ERROR.POSITION_UNAVAILABLE) sink.transient(reason);
+            else sink.fail(reason);
+            return;
+        }
+        let position;
+        try {
+            position = toPosition(raw);
+        } catch (e) {
+            sink.transient(classify(e));
+            return;
+        }
+        sink.offer(position);
+    };
+    return Promise.resolve()
+        .then(() => (sink.done ? undefined : Promise.resolve(watch(onRaw)).then((id) => {
+            if (sink.done) release(id);
+            else watchId = id;
+        })))
+        .catch((error) => sink.fail(classifyError(error)));
+}
+
+/**
+ * Android 持续定位（高德定位插件 startWatch / stopWatch 与事件）。导出供测试注入假的插件。
+ * @param {{ plugin: any, toPosition?: (raw: any) => object, classifyError?: (error: any) => LocationError, interval?: number,
+ *           timeout?: number, maxAge?: number, now?: () => number, onFix?: (position: object) => void,
+ *           onError?: (error: LocationError) => void, signal?: AbortSignal }} options
+ */
+export async function trackWithPlugin({
+    plugin,
+    toPosition = fromAmapPosition,
+    classifyError = classifyAmap,
+    interval = ANDROID_WATCH_INTERVAL_MS,
+    timeout = TRACK_TIMEOUT_MS.android,
+    maxAge = COARSE_MAX_AGE_MS,
+    now = Date.now,
+    onFix,
+    onError,
+    signal
+}) {
+    const handles = [];
+    let started = false;
+    const cleanup = () => {
+        for (const handle of handles.splice(0)) Promise.resolve().then(() => handle?.remove?.()).catch(() => undefined);
+        if (started) {
+            started = false;
+            Promise.resolve().then(() => plugin.stopWatch()).catch(() => undefined);
+        }
+    };
+    const sink = trackingSink({ onFix, onError, timeout, now, maxAge, signal });
+    sink.setRelease(cleanup);
+    if (sink.done) return;
+    const onRaw = (raw) => {
+        if (sink.done) return;
+        let position;
+        try {
+            position = toPosition(raw);
+        } catch (e) {
+            sink.transient(classify(e));
+            return;
+        }
+        sink.offer(position);
+    };
+    // 插件只把收回权限、关掉系统定位当作结束（之后自己停止）；高德的其他错误插件会继续重试或改用系统定位
+    const onFailure = (error) => {
+        if (sink.done) return;
+        const reason = classifyError(error);
+        if (reason.code === LOCATION_ERROR.PERMISSION_DENIED || reason.code === LOCATION_ERROR.SERVICES_DISABLED) sink.fail(reason);
+        else sink.transient(reason);
+    };
+    try {
+        handles.push(await plugin.addListener('locationUpdate', onRaw));
+        if (sink.done) return cleanup();
+        handles.push(await plugin.addListener('locationError', onFailure));
+        if (sink.done) return cleanup();
+        sink.startDeadline();
+        started = true;
+        await plugin.startWatch({ interval });
+        if (sink.done) cleanup();
+    } catch (error) {
+        sink.fail(classifyError(error));
+        cleanup();
+    }
+}
+
+/**
+ * 持续定位入口（GCJ-02，同 getCurrentLocation 的位置格式）。App 先检查权限，prompt 为 false 时没有权限直接报 PERMISSION_DENIED
+ * （回前台恢复时用，不弹授权）。位置依次交给 onFix；致命错误交给 onError 后自动停止；signal 取消后不再回调。
+ * @param {{ map?: any, prompt?: boolean, signal?: AbortSignal, onFix?: (position: object) => void, onError?: (error: LocationError) => void }} options
+ */
+export async function trackLocation({ map, prompt = true, signal, onFix, onError } = {}) {
+    let failed = false;
+    const fail = (error) => {
+        if (failed || signal?.aborted) return;
+        failed = true;
+        onError?.(error);
+    };
+    if (signal?.aborted) return;
+    if (!isNativePlatform()) {
+        if (!canUseBrowserLocation()) {
+            fail(new LocationError(LOCATION_ERROR.INSECURE_CONTEXT));
+            return;
+        }
+        trackWithBrowser({ geolocation: globalThis.navigator?.geolocation || null, ipLocate: () => locateByIp(map), onFix, onError: fail, signal });
+        return;
+    }
+    try {
+        const { plugin, classify: toLocationError, timeout } = await nativeLocator();
+        const permission = await ensureNativePermission({ plugin, toLocationError, timeout, signal, prompt });
+        if (signal?.aborted) return;
+        if (getPlatform() === 'android') {
+            await trackWithPlugin({ plugin, onFix, onError: fail, signal });
+            return;
+        }
+        // 插件的 timeout 只限制首个位置；之后由 trackWithWatch 的期限与 signal 控制
+        await trackWithWatch({
+            watch: (callback) => plugin.watchPosition({
+                enableHighAccuracy: permission.location === 'granted', timeout: TRACK_TIMEOUT_MS.ios, maximumAge: 0
+            }, callback),
+            clearWatch: (id) => plugin.clearWatch({ id }),
+            onFix,
+            onError: fail,
+            signal
+        });
+    } catch (error) {
+        if (error?.code === LOCATION_ERROR.ABORTED) return;
+        fail(error instanceof LocationError ? error : classify(error));
+    }
 }
 
 // Evidence sampling is separate from the map's cached/best-fix optimization.

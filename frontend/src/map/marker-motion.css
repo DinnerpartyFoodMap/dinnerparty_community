@@ -197,6 +197,31 @@
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 
+/* 手机朝向光束（定位开关打开时，userLocationDot.js 设置旋转角与张角）：定位蓝的扇形，从中心向外淡出，
+   画在呼吸光圈之上、蓝点之下（::after 在子元素之后绘制）。conic-gradient 的 0° 朝上，扇形以上方为中心。 */
+.fm-user-location__beam {
+    position: absolute;
+    left: -16px;
+    top: -16px;
+    width: 76px;
+    height: 76px;
+    border-radius: 50%;
+    background: conic-gradient(
+        from calc(var(--fm-beam-width, 60deg) / -2),
+        var(--color-location) 0deg var(--fm-beam-width, 60deg),
+        transparent var(--fm-beam-width, 60deg)
+    );
+    -webkit-mask-image: radial-gradient(closest-side, rgba(0, 0, 0, 0.55) 24%, rgba(0, 0, 0, 0) 100%);
+    mask-image: radial-gradient(closest-side, rgba(0, 0, 0, 0.55) 24%, rgba(0, 0, 0, 0) 100%);
+    opacity: 0;
+    transition: opacity 160ms ease, transform 120ms linear;
+    pointer-events: none;
+}
+
+.fm-user-location[data-heading="on"] .fm-user-location__beam {
+    opacity: 1;
+}
+
 @keyframes fm-user-location-pulse {
     from { transform: scale(0.35); opacity: 1; }
     to { transform: scale(1); opacity: 0; }
@@ -207,5 +232,9 @@
         animation: none;
         transform: scale(0.7);
         opacity: 0.6;
+    }
+
+    .fm-user-location__beam {
+        transition: none;
     }
 }

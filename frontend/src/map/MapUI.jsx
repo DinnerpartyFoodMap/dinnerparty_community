@@ -268,8 +268,8 @@ export default function MapUI(props) {
         onCloseClusterMembers,
         onSelectClusterMember,
         authPending,
-        handleLocateMe,
-        locating,
+        onLocateButton,
+        locateState = null,
         addMode,
         handleToggleAddMode,
         addPlaceTipText,
@@ -1159,6 +1159,25 @@ export default function MapUI(props) {
         }
     }) && !!nativeFormSpec;
 
+    // 定位开关的四种样子（locationTracking.js）：关 / 获取中（可点取消）/ 开·跟随（点按停止）/ 开·地图已拖走（点按回到蓝点）。
+    // 「开」的两种样子都有定位蓝外圈（原生为选中底），主题色接近定位蓝或用了皮肤图标时也分得清开关
+    const locateView = locateState?.mode === 'acquiring' ? 'acquiring'
+        : locateState?.mode === 'on' ? (locateState.following ? 'following' : 'free') : 'off';
+    const locateCopy = {
+        off: { title: t('map:ui.locate'), tip: t('map:ui.locateTooltip'), label: t('map:ui.locateLabel') },
+        acquiring: { title: t('map:ui.locating'), tip: t('map:ui.locatingTooltip'), label: t('map:ui.locatingLabel') },
+        following: { title: t('map:ui.locateStop'), tip: t('map:ui.locateFollowingTooltip'), label: t('map:ui.locateFollowingLabel') },
+        free: { title: t('map:ui.locateRecenter'), tip: t('map:ui.locateRecenter'), label: t('map:ui.locateRecenter') }
+    }[locateView];
+    const locateIconName = locateView === 'off' ? 'locate' : 'locateActive';
+    const locateButtonColors = {
+        off: { background: customThemeColor, color: mapControlIconColor, ring: false },
+        acquiring: { background: 'var(--color-success)', color: 'var(--color-on-emphasis)', ring: false },
+        following: { background: 'var(--color-location)', color: 'var(--color-on-scrim)', ring: true },
+        free: { background: customThemeColor, color: 'var(--color-location)', ring: true }
+    }[locateView];
+    const locateRing = '0 0 0 2px var(--color-bg-surface), 0 0 0 4px var(--color-location)';
+
     const chromeItems = [
         { id: 'journey', title: t('map:ui.diary'), symbol: sfSymbol('journey'), ...nativeIcon('toolbar.icons.journey'), disabled: authPending, opensOverlay: true },
         // iOS 的随机美食也在工具栏。
@@ -1187,7 +1206,18 @@ export default function MapUI(props) {
         // 列表 / 地图切换、筛选与定位在原生侧共用一个竖向圆角矩形（从上到下）
         { id: 'listView', title: listShown ? t('places:list.toMap') : t('places:list.toList'), symbol: listShown ? 'map' : 'list.bullet', placement: 'floating', selected: false, disabled: !mapReady, opensOverlay: false },
         { id: 'filter', title: filterActive ? t('places:filter.buttonActive') : t('places:filter.button'), symbol: filterActive ? sfSymbol('filterActive') : sfSymbol('filter'), placement: 'floating', selected: filterActive || filterOpen, disabled: !mapReady, opensOverlay: true },
-        { id: 'locate', title: locating ? t('map:ui.locating') : t('map:ui.locate'), symbol: locating ? 'location.fill' : 'location', ...nativeIcon('toolbar.icons.locate'), placement: 'floating', busy: locating, disabled: !mapReady || locating, opensOverlay: false }
+        // 定位开关：获取中转圈但仍可点（取消）；开时为选中底，跟随时图标实心
+        {
+            id: 'locate',
+            title: locateCopy.title,
+            symbol: sfSymbol(locateView === 'following' ? 'locateActive' : 'locate'),
+            ...nativeIcon('toolbar.icons.locate'),
+            placement: 'floating',
+            busy: locateView === 'acquiring',
+            selected: locateView === 'following' || locateView === 'free',
+            disabled: !mapReady,
+            opensOverlay: false
+        }
     ];
     const handleChromeAction = (actionId) => {
         switch (actionId) {
@@ -1228,7 +1258,7 @@ export default function MapUI(props) {
                     inputRef.current?.focus({ preventScroll: true });
                 }
                 return true;
-            case 'locate': handleLocateMe(); return true;
+            case 'locate': onLocateButton?.(); return true;
             case 'filter': toggleFilter(); return true;
             case 'listView': toggleListMode(); return true;
             default: return false;
@@ -2803,13 +2833,15 @@ export default function MapUI(props) {
 
             {!hideNonSearchButtons && isNarrow && !pickerMode && !webChromeHidden && !(compactSearch && searchExpanded) && (
                 <div data-native-cluster-occluder="" data-companion-perch="" style={{ position: 'absolute', right: 12, bottom: aboveBottomInset(mobileFloatingBottom), zIndex: 2000 }}>
-                    <Tooltip text={locating ? t('map:ui.locating') : t('map:ui.locateTooltip')} placement="top">
+                    <Tooltip text={locateCopy.tip} placement="top">
                         <div style={{ display: 'inline-block' }}>
                             <Button
                                 data-tour="locate"
-                                onClick={handleLocateMe}
-                                disabled={!mapReady || locating}
-                                aria-label={locating ? t('map:ui.locatingLabel') : t('map:ui.locateLabel')}
+                                data-locate-state={locateView}
+                                onClick={onLocateButton}
+                                disabled={!mapReady}
+                                aria-label={locateCopy.label}
+                                aria-pressed={locateView === 'following' || locateView === 'free'}
                                 style={{
                                     width: 44,
                                     height: 44,
@@ -2818,16 +2850,16 @@ export default function MapUI(props) {
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     justifyContent: 'center',
-                                    background: locating ? 'var(--color-success)' : customThemeColor,
-                                    color: locating ? 'var(--color-on-emphasis)' : mapControlIconColor,
+                                    background: locateButtonColors.background,
+                                    color: locateButtonColors.color,
                                     border: 'none',
-                                    boxShadow: 'var(--shadow-sm)',
-                                    opacity: (!mapReady || locating) ? 0.65 : 1
+                                    boxShadow: locateButtonColors.ring ? `${locateRing}, var(--shadow-sm)` : 'var(--shadow-sm)',
+                                    opacity: !mapReady ? 0.65 : 1
                                 }}
                             >
                                 <SkinIcon slot="toolbar.icons.locate" size={26}>
-                                    <span className="material-symbols-outlined" style={{ fontSize: 24 }}>
-                                        {locating ? 'my_location' : 'location_searching'}
+                                    <span className="material-symbols-outlined" style={{ fontSize: 24, fontVariationSettings: locateView === 'following' ? "'FILL' 1" : undefined }}>
+                                        {materialIcon(locateIconName)}
                                     </span>
                                 </SkinIcon>
                             </Button>
@@ -3038,13 +3070,15 @@ export default function MapUI(props) {
                         )}
 
                         {!pickerMode && (
-                            <Tooltip text={authPending ? t('map:ui.authPending') : t('map:ui.locateTooltip')}>
+                            <Tooltip text={locateCopy.tip}>
                                 <div style={{ display: "inline-block" }}>
                                     <Button
                                         data-tour="locate"
-                                        onClick={handleLocateMe}
-                                        disabled={!mapReady || locating}
-                                        aria-label={t('map:ui.addAtLocation')}
+                                        data-locate-state={locateView}
+                                        onClick={onLocateButton}
+                                        disabled={!mapReady}
+                                        aria-label={locateCopy.label}
+                                        aria-pressed={locateView === 'following' || locateView === 'free'}
                                         style={{
                                             width: 44,
                                             height: 44,
@@ -3053,20 +3087,19 @@ export default function MapUI(props) {
                                             display: 'inline-flex',
                                             alignItems: 'center',
                                             justifyContent: 'center',
-                                            background: locating ? 'var(--color-success)' : customThemeColor,
-                                            color: locating ? 'var(--color-on-emphasis)' : mapControlIconColor,
+                                            background: locateButtonColors.background,
+                                            color: locateButtonColors.color,
                                             border: 'none',
-                                            transition: 'background 180ms ease, transform 220ms ease',
-                                            cursor: (!mapReady || authPending) ? 'not-allowed' : 'pointer',
-                                            opacity: (!mapReady || authPending) ? 0.6 : 1
+                                            boxShadow: locateButtonColors.ring ? locateRing : undefined,
+                                            transition: 'background 180ms ease, box-shadow 180ms ease, transform 220ms ease',
+                                            cursor: !mapReady ? 'not-allowed' : 'pointer',
+                                            opacity: !mapReady ? 0.6 : 1
                                         }}
                                     >
                                         <SkinIcon slot="toolbar.icons.locate" size={28}>
-                                            {locating ? (
-                                                <span className="material-symbols-outlined" style={{ display: 'inline-block', fontSize: 28 }}>my_location</span>
-                                            ) : (
-                                                <span className="material-symbols-outlined" style={{ display: 'inline-block', fontSize: 28 }}>location_searching</span>
-                                            )}
+                                            <span className="material-symbols-outlined" style={{ display: 'inline-block', fontSize: 28, fontVariationSettings: locateView === 'following' ? "'FILL' 1" : undefined }}>
+                                                {materialIcon(locateIconName)}
+                                            </span>
                                         </SkinIcon>
                                     </Button>
                                 </div>

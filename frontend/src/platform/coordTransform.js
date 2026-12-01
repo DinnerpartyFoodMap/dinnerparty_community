@@ -9,6 +9,15 @@ import { isInAmapChinaRegion } from './chinaRegion.js';
 const A = 6378245.0;
 const EE = 0.00669342162296594323;
 
+/** 两点 { lng, lat } 间的地面距离（米）；只比较同一坐标系的两点（持续定位的抖动过滤、上报节流用） */
+export function distanceMeters(a, b) {
+    const rad = Math.PI / 180;
+    const dLat = (b.lat - a.lat) * rad;
+    const dLng = (b.lng - a.lng) * rad;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+    return 2 * 6371008.8 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
 export function isOutOfChina(lng, lat) {
     return !isInAmapChinaRegion(lng, lat);
 }

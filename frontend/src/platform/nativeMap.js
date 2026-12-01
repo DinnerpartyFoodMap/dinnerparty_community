@@ -150,6 +150,8 @@ export function sanitizeOverlayMarker(marker) {
     if (finite(marker.size)) out.size = Math.min(64, Math.max(12, marker.size));
     if (finite(marker.zIndex)) out.zIndex = Math.min(5000, Math.max(0, Math.round(marker.zIndex)));
     if (marker.label) out.label = text(String(marker.label));
+    // 我的位置：原生读系统指南针画朝向光束（定位开关打开时）
+    if (marker.kind === 'location' && marker.heading === true) out.heading = true;
     return out;
 }
 

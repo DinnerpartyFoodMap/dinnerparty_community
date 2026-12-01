@@ -131,13 +131,14 @@ class NativeOverlay {
 
 /**
  * 原生的点状覆盖物。kind：location（我的位置）/ pin（添加地点的图钉）/ badge（圆形徽记，路线起终点、日记站点序号）。
- * 颜色传 CSS 颜色（会转成 #RRGGBB），fill 缺省为定位蓝。
+ * 颜色传 CSS 颜色（会转成 #RRGGBB），fill 缺省为定位蓝。heading（只对 location）：为 true 时原生读系统指南针，
+ * 在蓝点下画手机朝向光束（定位开关打开时），角度不经过网页。
  */
 export class NativeMarkerOverlay extends NativeOverlay {
-    constructor({ position, kind = 'badge', text = '', fill, textColor, border, size = 28, zIndex = 100, label = '' }) {
+    constructor({ position, kind = 'badge', text = '', fill, textColor, border, size = 28, zIndex = 100, label = '', heading = false }) {
         super();
         this.CLASS_NAME = 'AMap.Marker';
-        this.options = { kind, text, fill, textColor, border, size, zIndex, label };
+        this.options = { kind, text, fill, textColor, border, size, zIndex, label, heading: !!heading };
         this.position = readPoint(position);
     }
 

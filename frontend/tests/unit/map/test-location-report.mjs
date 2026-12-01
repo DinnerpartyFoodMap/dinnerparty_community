@@ -46,6 +46,45 @@ try {
     await flush();
     assert.equal(sent.length, failedCount + 1, 'retried after a failure');
 
+    // Continuous location (the locate switch): small moves are not sent again; 200 m+ is.
+    const throttled = [];
+    const tracker = createLocationReporter(async (backendUrl, token, position) => { throttled.push(position); });
+    tracker.setAuth(signedIn('t3'));
+    const north = (m) => 31.2 + m / 111320;
+    tracker.located({ lat: north(0), lng: 121.4, accuracy: 15 });
+    await flush();
+    for (const m of [20, 60, 150]) {
+        tracker.located({ lat: north(m), lng: 121.4, accuracy: 10 });
+        await flush();
+    }
+    assert.equal(throttled.length, 1, 'moves under 200 m are not reported');
+    tracker.located({ lat: north(230), lng: 121.4, accuracy: 10 });
+    await flush();
+    assert.equal(throttled.length, 2, '230 m from the last report');
+    // A coarse first report (IP / network) is refined once a precise fix arrives nearby.
+    const coarse = [];
+    const refiner = createLocationReporter(async (backendUrl, token, position) => { coarse.push(position); });
+    refiner.setAuth(signedIn('t4'));
+    refiner.located({ lat: 31.2, lng: 121.4, accuracy: null });
+    await flush();
+    refiner.located({ lat: north(80), lng: 121.4, accuracy: 900 });
+    await flush();
+    assert.equal(coarse.length, 1, 'still coarse: not worth another report');
+    refiner.located({ lat: north(120), lng: 121.4, accuracy: 30 });
+    await flush();
+    assert.equal(coarse.length, 2, 'precise fix after a coarse report');
+    refiner.located({ lat: north(130), lng: 121.4, accuracy: 10 });
+    await flush();
+    assert.equal(coarse.length, 2);
+    // A failed report is not retried in a loop.
+    let attempts = 0;
+    const offline = createLocationReporter(async () => { attempts += 1; throw new Error('offline'); });
+    offline.setAuth(signedIn('t5'));
+    offline.located({ lat: 31.2, lng: 121.4, accuracy: 10 });
+    await flush();
+    await flush();
+    assert.equal(attempts, 1, 'no retry loop while offline');
+
     // Signed out or invalid fixes: nothing.
     reporter.setAuth({ isAuthenticated: false, token: null, backendUrl: 'https://api.test' });
     reporter.located({ lat: 23.08, lng: 113.43 });

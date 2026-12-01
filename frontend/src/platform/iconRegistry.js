@@ -15,6 +15,9 @@ const ICONS = Object.freeze({
     redraw: ['filter_center_focus', 'scope'],
     centerMap: ['map', 'map'],
     centerLocation: ['my_location', 'location'],
+    // 定位开关：关 / 开但地图已拖走（原生用选中底区分）与 获取中、开·跟随
+    locate: ['location_searching', 'location'],
+    locateActive: ['my_location', 'location.fill'],
     alongRoute: ['route', 'point.topleft.down.to.point.bottomright.curvepath'],
     journey: ['menu_book', 'book.closed'],
     dinners: ['restaurant', 'fork.knife'],
