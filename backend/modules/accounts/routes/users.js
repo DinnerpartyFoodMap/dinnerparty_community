@@ -17,7 +17,7 @@ const { sendPrivateText } = require('../../qqbot/runtime/directMessage');
 const { normalizeQQ } = require('../../qqbot/runtime/qqIdentity');
 const { normalizeLocation, saveUserLocation, setUserLocationCity } = require('../services/userLocation');
 const { reverseGeocodeCity } = require('../../maps/services/amapRegeo');
-const { getUserProfile, saveProfileWidgets, rejectedPlaceCount } = require('../services/userProfile');
+const { getUserProfile, saveProfileWidgets, rejectedPlaceCount, attentionPlaceCount } = require('../services/userProfile');
 const { avatarColumns, withAvatarFields, cleanupAvatarImage } = require('../services/userAvatar');
 const { requireWritableUser } = require('../services/userAccess');
 const { saveAvatarImage } = require('../../media/services/imageStorage');
@@ -572,15 +572,20 @@ router.post('/password-reset', async (req, res) => {
 });
 
 // 获取当前用户信息（JWT + Redis session 一致性校验）
-// rejected_place_count：自己被驳回的地点数（头像与“我创建的地点”上的小红点）
+// rejected_place_count：自己被驳回的地点数（旧版 App 用它显示小红点）
+// attention_place_count：需要自己处理的地点数（被 AI 拦下待管理员处理的 + 被驳回的），新版的小红点
 // phone_masked：绑定的手机号（中间四位打码），没绑定为 null；完整号码不下发
 router.get('/me', requireAuth, (req, res) => {
     res.set('Cache-Control', 'no-store');
     let rejected = 0;
+    let attention = 0;
     let phoneMasked = null;
-    try { rejected = rejectedPlaceCount(req.user.id); } catch (error) { res.locals.unhandledError = error; }
+    try {
+        rejected = rejectedPlaceCount(req.user.id);
+        attention = attentionPlaceCount(req.user.id);
+    } catch (error) { res.locals.unhandledError = error; }
     try { phoneMasked = phoneVerification.maskPhone(phoneVerification.userPhone(req.user.id)); } catch (error) { res.locals.unhandledError = error; }
-    res.json({ user: { ...req.user, rejected_place_count: rejected, phone_masked: phoneMasked } });
+    res.json({ user: { ...req.user, rejected_place_count: rejected, attention_place_count: attention, phone_masked: phoneMasked } });
 });
 
 // 换绑 / 绑定手机号：只验证新号码（不验证旧号码），一个手机号只能绑定一位住民。

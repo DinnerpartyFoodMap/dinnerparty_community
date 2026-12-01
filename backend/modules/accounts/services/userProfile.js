@@ -109,6 +109,13 @@ function saveProfileWidgets(userId, widgets, hiddenWidgets, database = db._raw) 
 }
 
 /** 自己被驳回的地点数：头像和“我创建的地点”上的小红点 */
+/** 需要创建者处理的地点数：被 AI 拦下、管理员还没处理的（pending + flagged），加上被驳回的。头像、工具栏和“我创建的地点”上的小红点 */
+function attentionPlaceCount(userId, database = db._raw) {
+    return Number(database.prepare(`SELECT COUNT(*) AS n FROM Place p WHERE p.creator_id = ? AND (p.moderation_status = 'rejected'
+        OR (p.moderation_status = 'pending' AND EXISTS (SELECT 1 FROM PlaceModeration m WHERE m.place_id = p.id AND m.status = 'flagged')))`)
+        .get(userId)?.n) || 0;
+}
+
 function rejectedPlaceCount(userId, database = db._raw) {
     return Number(database.prepare("SELECT COUNT(*) AS n FROM Place WHERE creator_id = ? AND moderation_status = 'rejected'").get(userId)?.n) || 0;
 }
@@ -119,5 +126,6 @@ module.exports = {
     normalizeWidgets,
     getUserProfile,
     saveProfileWidgets,
-    rejectedPlaceCount
+    rejectedPlaceCount,
+    attentionPlaceCount
 };

@@ -265,7 +265,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
     });
     assert.deepEqual(configured.hiddenWidgets, ['favorite']);
     assert.deepEqual(configured.sections.map((section) => section.kind), ['collection', 'recent']);
-    assert.match(configured.labels.rejectedPlaces, /2 个未通过审核/);
+    assert.match(configured.labels.rejectedPlaces, /2 个需要处理/);
     const legacyHidden = buildProfileViewModel({ ...profile, hidden_widgets: ['recent'] }, { currentUser: { id: 9 }, tokenPresent: true });
     assert.deepEqual(legacyHidden.hiddenWidgets, []);
     assert.ok(legacyHidden.sections.some((section) => section.kind === 'recent'), 'created places always show');

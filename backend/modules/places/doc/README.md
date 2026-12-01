@@ -59,7 +59,7 @@
 
 “待探索”标签（`ratings/services/ratingWarning.js` 的 `EXPLORE_TAG`，与前端 `places/rating.js` 保持一致；`seeds/categories.json` 里是常用标签）表示还没去过、先标记的地点：创建时不写创建者评分（`rating_input_kind = 'none'`），没人评价前地图上显示问号图标。
 
-入口：routes 下 places、placeRequests、categories、placeShare。新增地点和创建者修改自己的地点都先经 DeepSeek 初筛（文字和图片），明显不合规的新地点只给创建者看、修改先不生效，交管理员在地点申请页复核，流程、提示词与可见性规则见 [placeModeration.md](placeModeration.md)。公共业务入口 `services/placeService.js` 同时服务 Web/App 和 Bot；日记发布通过既有底层地图关联流程复用地点规则。`placeRequestService.js` 处理申请审核，`placeNotifications.js` 写持久通知并唤醒 Bot。`placeCard.js` 负责分享文本与图片规则，实际图像存储由 media 提供。地点描述支持 Markdown（规则见前端 [components 文档](../../../../frontend/src/components/doc/README.md)），后端只在不能显示格式的地方用 `markdownText.js`（marked，与前端锁定同一版本；marked 18 只有 ES 模块，需要 Node 22.12+ 才能 require，更旧的 Node 退回只去标签）转纯文本：分享页 `/p/:id` 的卡片与正文、QQ 机器人的搜索 / 随机 / 新地点推送与图文卡片。描述在所有写入路径上统一由 `normalizePlaceDescription()` 校验（去首尾空白、最多 1000 字、接受 HTML）：新增、编辑 `PUT /places/:id`、提交修改申请、批准修改申请（校验前提交的超长申请不能批准，可驳回）与 QQ 机器人草稿；店名、分类、地址、标签仍只接受纯文本。描述还至少要 15 个字（`PLACE_DESCRIPTION_MIN_LENGTH`，去掉所有空白后按字符数，emoji 算一个；`checkPlaceDescriptionMinLength()`）：新增地点（网页 / App、QQ 机器人）必须满足；编辑 `PUT /places/:id` 和提交修改申请只在描述有改动时检查（与现有描述去首尾空白后比较），老地点描述本来就短时改别的字段不受影响，太短的修改申请返回 `PLACE_DESCRIPTION_TOO_SHORT`；批准修改申请、打卡补充描述和公开日记建的标记不检查。前端同规则在 `frontend/src/places/placeDescription.js`。AI 初筛的「简略」规则仍在，管的是够字数但没内容的描述（如同一个字重复）。
+入口：routes 下 places、placeRequests、categories、placeShare。新增地点和创建者修改自己的地点都先经 AI 初筛（DeepSeek 看文字和图片，连锁店识别器判全国连锁；规则来自《饭联地图使用细则》re.1.0），明显不合规的新地点只给创建者看、修改先不生效，交管理员在地点申请页复核；创建者能看到被拦原因并直接修改。流程、提示词与可见性规则见 [placeModeration.md](placeModeration.md)。公共业务入口 `services/placeService.js` 同时服务 Web/App 和 Bot；日记发布通过既有底层地图关联流程复用地点规则。`placeRequestService.js` 处理申请审核，`placeNotifications.js` 写持久通知并唤醒 Bot。`placeCard.js` 负责分享文本与图片规则，实际图像存储由 media 提供。地点描述支持 Markdown（规则见前端 [components 文档](../../../../frontend/src/components/doc/README.md)），后端只在不能显示格式的地方用 `markdownText.js`（marked，与前端锁定同一版本；marked 18 只有 ES 模块，需要 Node 22.12+ 才能 require，更旧的 Node 退回只去标签）转纯文本：分享页 `/p/:id` 的卡片与正文、QQ 机器人的搜索 / 随机 / 新地点推送与图文卡片。描述在所有写入路径上统一由 `normalizePlaceDescription()` 校验（去首尾空白、最多 1000 字、接受 HTML）：新增、编辑 `PUT /places/:id`、提交修改申请、批准修改申请（校验前提交的超长申请不能批准，可驳回）与 QQ 机器人草稿；店名、分类、地址、标签仍只接受纯文本。描述还至少要 15 个字（`PLACE_DESCRIPTION_MIN_LENGTH`，Markdown/HTML 转纯文字后去掉空白、标点、符号（含表情）、零宽字符和变体选择符再按字符数，`placeDescriptionText.js`；`checkPlaceDescriptionMinLength()`）：新增地点（网页 / App、QQ 机器人）必须满足；编辑 `PUT /places/:id` 和提交修改申请只在描述有改动时检查（与现有描述去首尾空白后比较），老地点描述本来就短时改别的字段不受影响，太短的修改申请返回 `PLACE_DESCRIPTION_TOO_SHORT`；批准修改申请、打卡补充描述和公开日记建的标记不检查。前端同规则在 `frontend/src/places/placeDescription.js`。AI 初筛的「简略」规则仍在，管的是够字数但没内容的描述（如同一个字重复）。
 
 ```mermaid
 flowchart TD
@@ -104,6 +104,8 @@ flowchart TD
 - `off` 停止任务。未配置 DeepSeek key 时也不启动。
 - `observe`（默认）只记录判断。
 - `apply` 还给置信度达到门槛的公开连锁地点追加「连锁店」。门槛默认 `0.8`，模型默认跟随 `DEEPSEEK_MODEL`。
+
+新增地点的 AI 初筛复用这套判断（`knownChainVerdict` / `classifyPlaceWithModel`，单个地点，含还没公开的，输入多一个地址），判为全国连锁就交管理员复核（拦截类型 `chain`，见 [placeModeration.md](placeModeration.md#判定规则)）。初筛得到的结论在内容确认没变后写进 `PlaceChainCheck`（`storeChainVerdict`），地点公开后这里不再重复判；`PLACE_CHAIN_TAG_MODE` 只管打标签，`off` 时初筛照样判连锁。
 
 任何分类更新删掉这个标签时，SQLite 触发器锁定该地点的自动补标，即使还没有判断记录。人工加回或规范化店名变化后解除锁定。标签按完整边界匹配，识别中英文逗号、空白和旧版竖线分隔符。任务只追加标签，原来已标的地点和加入后分类总长度超限的地点跳过。地点可见性和 QQ 通知沿用现有流程。
 

@@ -50,6 +50,17 @@ const PLACE_CHECKS_SQL = `SELECT p.id, p.name, p.category, p.description, p.crea
     FROM Place p LEFT JOIN PlaceRegion r ON r.place_id = p.id
     LEFT JOIN PlaceChainCheck c ON c.place_id = p.id`;
 
+const SAVE_CHECK_SQL = `INSERT INTO PlaceChainCheck (place_id, name_key, rule_version, verdict, brand,
+    scope, confidence, source, model, status, attempts, next_retry_at, checked_at, updated_at)
+    VALUES (@id, @key, @version, @verdict, @brand, @scope, @confidence, @source, @model, @status, @attempts,
+        @retryAt, @finishedAt, @finishedAt)
+    ON CONFLICT(place_id) DO UPDATE SET name_key = excluded.name_key, rule_version = excluded.rule_version,
+        verdict = excluded.verdict, brand = excluded.brand, scope = excluded.scope, confidence = excluded.confidence,
+        source = excluded.source, model = excluded.model, status = excluded.status, attempts = excluded.attempts,
+        next_retry_at = excluded.next_retry_at, checked_at = excluded.checked_at, updated_at = excluded.updated_at,
+        suppressed = CASE WHEN @unlock THEN 0 ELSE suppressed END,
+        suppressed_name = CASE WHEN @unlock THEN NULL ELSE suppressed_name END`;
+
 function nameChanged(place, key = chainNameKey(place.name)) {
     const savedKey = place.name_key ?? (place.suppressed_name == null ? null : chainNameKey(place.suppressed_name));
     return savedKey !== null && savedKey !== key;
@@ -166,16 +177,7 @@ async function classifyPlaces(places, { complete = ai.completeDeepseekJson, data
     const ready = stats.requestStatus === 'failed' ? batch.filter((place) => decidedByRule.has(place.id)) : batch;
     if (!ready.length) return stats;
     const finishedAt = now ?? Date.now();
-    const save = database.prepare(`INSERT INTO PlaceChainCheck (place_id, name_key, rule_version, verdict, brand,
-        scope, confidence, source, model, status, attempts, next_retry_at, checked_at, updated_at)
-        VALUES (@id, @key, @version, @verdict, @brand, @scope, @confidence, @source, @model, @status, @attempts,
-            @retryAt, @finishedAt, @finishedAt)
-        ON CONFLICT(place_id) DO UPDATE SET name_key = excluded.name_key, rule_version = excluded.rule_version,
-            verdict = excluded.verdict, brand = excluded.brand, scope = excluded.scope, confidence = excluded.confidence,
-            source = excluded.source, model = excluded.model, status = excluded.status, attempts = excluded.attempts,
-            next_retry_at = excluded.next_retry_at, checked_at = excluded.checked_at, updated_at = excluded.updated_at,
-            suppressed = CASE WHEN @unlock THEN 0 ELSE suppressed END,
-            suppressed_name = CASE WHEN @unlock THEN NULL ELSE suppressed_name END`);
+    const save = database.prepare(SAVE_CHECK_SQL);
     database.transaction(() => {
         for (const place of ready) {
             const byRule = decidedByRule.has(place.id);
@@ -204,6 +206,62 @@ async function classifyPlaces(places, { complete = ai.completeDeepseekJson, data
     }).immediate();
     if (stats.error) logger.warn('Place chain checks need retry', { event: 'place.chain_tags.check_failed', count: stats.error });
     return stats;
+}
+
+// ---- 新增地点初筛（placeModeration.js）复用同一套判断：单个地点，含还没公开的 ----
+
+/** 不用调用模型就能给出的判断：这个地点同名（去掉分店名）已有的结果，或品类名规则。没有时返回 null */
+function knownChainVerdict(place, database = defaultDatabase()) {
+    const key = chainNameKey(place.name);
+    if (!key) return null;
+    const stored = place.id == null ? null : database.prepare(`SELECT name_key, verdict, brand, scope, confidence, status, rule_version
+        FROM PlaceChainCheck WHERE place_id = ?`).get(place.id);
+    if (stored && stored.status === 'done' && stored.verdict && stored.name_key === key
+        && !(stored.verdict === 'unknown' && stored.rule_version < rules.version)) {
+        return { key, verdict: stored.verdict, brand: stored.brand || '', scope: stored.scope, confidence: stored.confidence, source: 'stored' };
+    }
+    if (isCategoryName(key)) return { key, verdict: 'category_name', brand: '', scope: null, confidence: 1, source: 'rule' };
+    return null;
+}
+
+/** 调用模型判断一个地点；返回模型对这个地点的原始一项（加上 model），由调用方用 parseChainResult 校验 */
+async function classifyPlaceWithModel(place, { complete = ai.completeDeepseekJson, database = defaultDatabase(), timeoutMs = 30000 } = {}) {
+    const { model } = readChainTagConfig();
+    const key = chainNameKey(place.name);
+    const sameName = summarizeNames(database, new Set([key])).get(key);
+    // 新地点多半还没有逆地理结果，补上地址给模型参考
+    const city = place.id == null ? null : database.prepare('SELECT city FROM PlaceRegion WHERE place_id = ?').get(place.id)?.city ?? null;
+    const input = [{ id: place.id ?? 0, name: place.name, category: stripChainTag(place.category), city,
+        address: plainLine(place.address || '', 120) || null, description: plainLine(place.description, 120),
+        site_same_name: { places: sameName.places, cities: sameName.cities.size } }];
+    const answer = await complete({ system: CHAIN_SYSTEM_PROMPT, user: JSON.stringify(input), model,
+        temperature: 0, maxTokens: 400, timeoutMs });
+    if (!Array.isArray(answer?.results)) throw new Error('The model response is missing a results array');
+    const item = answer.results.find((result) => String(result?.id) === String(input[0].id)) ?? (answer.results.length === 1 ? answer.results[0] : null);
+    if (!item) throw new Error('The model response has no result for this place');
+    return { ...item, model };
+}
+
+/** 模型的一项 → { verdict, brand, scope, confidence }；不合格式返回 null */
+function parseChainResult(item) {
+    return parseModelResult(item);
+}
+
+/**
+ * 初筛确认内容没变后，把判断写进 PlaceChainCheck，打标签的 worker 不再重复判。
+ * result：{ key, verdict, brand, scope, confidence, source: 'rule' | 'model', model }。名称已变（key 对不上）时不写。
+ */
+function storeChainVerdict(database, placeId, result, now = Date.now()) {
+    if (!result || !['rule', 'model'].includes(result.source) || !VERDICTS.includes(result.verdict)) return false;
+    const current = database.prepare(`${PLACE_CHECKS_SQL} WHERE p.id = ?`).get(placeId);
+    if (!current || chainNameKey(current.name) !== result.key) return false;
+    const renamed = nameChanged(current, result.key);
+    const unlock = renamed && (current.suppressed_name == null || chainNameKey(current.suppressed_name) !== result.key);
+    database.prepare(SAVE_CHECK_SQL).run({ id: placeId, key: result.key, version: rules.version, verdict: result.verdict,
+        brand: result.verdict === 'chain' ? result.brand || '' : '', scope: result.verdict === 'chain' ? result.scope : null,
+        confidence: result.confidence, source: result.source, model: result.source === 'model' ? result.model || null : null,
+        status: 'done', attempts: 1, retryAt: null, finishedAt: now, unlock: +unlock });
+    return true;
 }
 
 function pendingTagCategory(place, minConfidence) {
@@ -306,4 +364,5 @@ function wakePlaceChainWorker() {
 
 module.exports = { CHAIN_TAG, CHAIN_SYSTEM_PROMPT, VERDICTS, BATCH_SIZE, chainNameKey, hasChainTag, stripChainTag,
     startPlaceChainWorker, wakePlaceChainWorker, classifyPlaces, applyPendingTags, readChainTagConfig,
-    selectPendingPlaces, pendingTagCategory, runPlaceChainRound };
+    selectPendingPlaces, pendingTagCategory, runPlaceChainRound,
+    knownChainVerdict, classifyPlaceWithModel, parseChainResult, storeChainVerdict };

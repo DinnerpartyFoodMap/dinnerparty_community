@@ -128,7 +128,7 @@ function promptFor(draft, ctx) {
             return { text: `${where}请发送店名。${hint}`, track: 'prompt' };
         }
         case 'description':
-            return { text: `请发送描述，至少 ${placeService.PLACE_DESCRIPTION_MIN_LENGTH} 个字（招牌菜、价格、营业时间或怎么找到）。${hint}`, track: 'prompt' };
+            return { text: `请发送描述，至少 ${placeService.PLACE_DESCRIPTION_MIN_LENGTH} 个字，不算标点和表情（招牌菜、价格、营业时间或怎么找到）。${hint}`, track: 'prompt' };
         default:
             return { text: '草稿已就绪，发送 !提交 查看核对信息。', track: 'prompt' };
     }

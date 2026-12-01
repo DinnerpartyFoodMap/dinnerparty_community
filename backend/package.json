@@ -50,7 +50,7 @@
         "test:admin-qq": "node tests/admin/test_admin_set_qq.js",
         "test:images": "node tests/media/test_image_storage.js",
         "test:place-share": "node tests/places/test_place_share.js",
-        "test:place-moderation": "node tests/places/test_place_moderation.js",
+        "test:place-moderation": "node tests/places/test_place_moderation.js && node tests/places/test_place_moderation_rules_independent.js",
         "test:chain-tags": "node tests/places/test_place_chain_tags.js && node tests/places/test_place_chain_tags_independent.js",
         "test:place-requests": "node tests/places/test_place_requests.js",
         "test:place-duplicates": "node tests/places/test_place_duplicates.js",

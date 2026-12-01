@@ -11,10 +11,11 @@ import LegalLinks from '../../auth/components/LegalLinks.jsx';
 import { resolveAvatarUrl } from '../../auth/avatarUrl.js';
 import SkinAvatarFrame, { useSkinDefaultAvatar } from '../../skins/SkinAvatar';
 import { preserveJourneyBeforeLeave } from '../../journey/navigation';
+import { attentionPlaceCount } from '../../places/placeModeration';
 
 const AuthPanel = forwardRef(function AuthPanel({ user, isAuth, isAdmin, onOpenAuth, onOpenAdmin, onOpenDinners, onOpenPosterExport, onOpenRandomFood, onOpenAlongRoute, onOpenGuide, onOpenFeedback, onOpenPlaceList, onOpenProfile, onGoHome, onMenuOpenChange, pathname, backendUrl, interactionDisabled = false }, forwardedRef) {
-    // 自己有被驳回的地点：头像与“我创建的地点”上的小红点
-    const rejectedCount = Number(user?.rejected_place_count) || 0;
+    // 自己有需要处理的地点（被 AI 拦下或被驳回）：头像上的小红点
+    const rejectedCount = attentionPlaceCount(user);
     const [moreOpen, setMoreOpen] = useState(false);
     const [showUsername, setShowUsername] = useState(true);
     const [showTitle, setShowTitle] = useState(true);

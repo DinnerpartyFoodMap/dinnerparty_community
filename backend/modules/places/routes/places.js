@@ -25,7 +25,7 @@ const { RATING_COLUMNS_SQL } = require('../../ratings/services/placeRatings');
 const { viewerPlaceSql, canViewPlace } = require('../services/placeVisibility');
 const { notBlockedSql } = require('../../accounts/services/userRelations');
 const { commentsForPlace } = require('../../community/services/residentComments');
-const { afterOwnerEdit, checkOwnerEdit, reviewNote, withdrawCreationRequests } = require('../services/placeModeration');
+const { ownerEditTransitionSync, ownModerationFields, scheduleModeration, checkOwnerEdit, reviewNote, withdrawCreationRequests } = require('../services/placeModeration');
 const { listPlaces } = require('../services/placeList');
 const { rateLimit } = require('../../../http/middleware/rateLimit');
 // 防爬限流的计数对象：地点 id（反复看同一家不扣额度）
@@ -144,7 +144,7 @@ router.get("/overlay", attachViewer, async (req, res) => {
                  JOIN UserBlock ub ON ub.blocked_id = p.creator_id
                  WHERE ub.user_id = ? AND p.moderation_status = 'visible'
                  ORDER BY p.id`).all(String(viewer.id)).map((row) => row.id);
-        res.json({ own: visibleProjectedRows(await projectRatingViews(own, viewer.id, { map: true }), viewer), hidden_ids: hiddenIds });
+        res.json({ own: ownModerationFields(visibleProjectedRows(await projectRatingViews(own, viewer.id, { map: true }), viewer), viewer.id), hidden_ids: hiddenIds });
     } catch (error) {
         res.locals.unhandledError = error;
         res.status(500).json({ error: '地点加载失败，请稍后重试' });
@@ -260,7 +260,7 @@ router.get("/:id", attachViewer, rateLimit('detail', { member: placeIdMember }),
         const projected=visibleProjectedRows(await projectRatingViews([row],req.viewer?.id),req.viewer,true)[0];
         if (!projected) return res.status(404).json({ error: '地点不存在', code: 'PLACE_NOT_FOUND' });
         try {
-            res.json({ ...projected, comments: commentsForPlace(projected.id, req.viewer?.id) });
+            res.json({ ...ownModerationFields([projected], req.viewer?.id)[0], comments: commentsForPlace(projected.id, req.viewer?.id) });
         } catch (error) {
             res.locals.unhandledError = error;
             res.status(500).json({ error: '地点评论读取失败，请稍后重试', code: 'COMMENT_READ_FAILED' });
@@ -426,6 +426,7 @@ router.put("/:id", requireAuth, (req, res) => {
         values.push(req.user.id);
         values.push(id);
         let tags;
+        let ownerStatus = null;
         try {
             await require('../../ratings/services/ratingSummaryAdapter').ensureRatingSummaries();
             db._raw.transaction(()=>{
@@ -440,14 +441,14 @@ router.put("/:id", requireAuth, (req, res) => {
                 if(Object.entries(updates).some(([key,value])=>current[key]!==value))require('../services/placeEditRating').commitEditRating(req.user.id,Number(id),intent);
                 db._raw.prepare(sql).run(...values);
                 require('../services/placeRevisions').recordPlaceRevision({placeId:Number(id),authorId:req.user.id,path:isCreator?'owner_edit':'admin_edit',before:current,noExperience:intent.noExperience});
+                // 创建者改了还没公开的地点（按事务里读到的最新状态）：被 AI 拦下的撤回旧申请并重新初筛，
+                // 只等人工复核或被驳回的转人工复核。和修改写在同一事务里，管理员同时审批也不会互相覆盖
+                if (isCreator && current.moderation_status !== 'visible') ownerStatus = ownerEditTransitionSync(Number(id));
             }).immediate();
         }catch(e){return res.status(e.status||500).json({error:e.publicMessage||e.message,...(e.status && e.code && { code: e.code })});}
         {
             try{await require('../../ratings/services/ratingSummaryAdapter').ensureRatingSummaries();}catch{/* The edit is committed; following reads rebuild the projection. */}
-            // 创建者改了复核中的地点：重新初筛；改了被驳回的地点：重新提交人工复核
-            if (isCreator && place.moderation_status !== 'visible') {
-                try { afterOwnerEdit(id); } catch (moderationError) { res.locals.unhandledError = moderationError; }
-            }
+            if (ownerStatus === 'checking') scheduleModeration([id]);
             const sel = `SELECT p.*, u.username AS creator_name, uu.username AS updated_by_name,${RATING_COLUMNS_SQL}
                          FROM Place p
                          LEFT JOIN User u ON p.creator_id = u.id
@@ -456,7 +457,7 @@ router.put("/:id", requireAuth, (req, res) => {
             db.get(sel, [id], (e2, row) => {
                 if (e2) return res.status(500).json({ error: e2.message });
                 if (updates.category !== undefined) wakeTagConsumers(db._raw);
-                res.json(withSavedTags(row, tags));
+                res.json(withSavedTags(ownModerationFields([row], req.user.id)[0], tags));
                 if (semanticChanged) setImmediate(() => queuePlaceVectorSync(id));
             });
         }

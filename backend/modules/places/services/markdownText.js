@@ -2,7 +2,8 @@
 // 解析用 marked，配置与纯文本规则和前端 frontend/src/components/markdown/markdownText.js 相同，改动时两边一起改；
 // frontend tests/unit/components/test-markdown.mjs 会对照两边的输出。
 // 结果可能含 <、& 等字符：输出到 HTML 时由调用方转义（placeShare 的 htmlEscape）。
-const logger = require('../../../infrastructure/logger');
+// 这是纯函数模块（小伙伴等纯模块经 placeSearchMaterial 间接加载它）：加载时不引入 logger，
+// logger 一加载就会清理旧日志、读时间；只在 marked 加载失败时才按需引入。
 
 // marked 18 只提供 ES 模块：Node 22.12 起可以直接 require。更旧的 Node 加载失败时退回只去标签与常见标记，不影响启动。
 let markdown = null;
@@ -10,7 +11,7 @@ try {
     const { Marked } = require('marked');
     markdown = new Marked({ gfm: true, breaks: true, tokenizer: { url: asciiUrl } });
 } catch (error) {
-    logger.warn('Markdown parser unavailable; falling back to tag stripping', { event: 'markdown.unavailable', error: error.message });
+    require('../../../infrastructure/logger').warn('Markdown parser unavailable; falling back to tag stripping', { event: 'markdown.unavailable', error: error.message });
 }
 
 // 与前端相同：裸网址只取到第一个非 ASCII 字符为止（只影响链接范围，不影响纯文字内容）

@@ -108,10 +108,11 @@
     "submit": "提交",
     "ratingLabel": "你的评价",
     "ratingRequired": "请选择你的评价",
-    "descriptionHint": "至少 {{min}} 个字，已写 {{count}} 个字",
-    "descriptionTooShort": "描述至少写 {{min}} 个字（不算空格），可以写招牌菜、价格、营业时间或怎么找到",
+    "descriptionHint": "至少 {{min}} 个字（不算空格、标点和表情），已写 {{count}} 个字",
+    "descriptionTooShort": "描述至少写 {{min}} 个字（不算空格、标点和表情），可以写招牌菜、价格、营业时间或怎么找到",
     "explore": "待探索：还没去过，先标记",
     "exploreHint": "带“待探索”标签的地点不需要评价，有人评价前地图上显示问号图标",
+    "rules": "只收吃饭的地方。全国连锁和中小学食堂一般不收录，大学食堂要确认对校外开放。想提醒避雷，请选「避雷」标签或评价「强烈拒绝」。",
     "draft": {
       "saved": "已自动保存草稿",
       "restored": "已恢复上次没提交的内容",
@@ -316,7 +317,28 @@
       "pendingOwn": "审核中，暂时只有你能看到。修改后会重新检查",
       "pending": "审核中，其他住民暂时看不到",
       "rejectedOwn": "未通过审核，只有你能看到。修改后会重新提交审核",
-      "rejected": "未通过审核，其他住民看不到"
+      "rejected": "未通过审核，其他住民看不到",
+      "heldOwn": "审核中，暂时只有你能看到：",
+      "recheck": "修改后会重新检查",
+      "manualOwn": "已提交人工复核，暂时只有你能看到",
+      "fix": "去修改",
+      "diaryHint": "这是日记里自动建的标记，不需要的话可以在修改里删掉，日记里的内容不受影响",
+      "reason": {
+        "brief": "描述里还缺具体内容，写写招牌菜、口味、价格或环境吧",
+        "unrelated": "地图现在只收吃饭的地方（机厅、谷子店等不再新增收录）",
+        "school": "大学食堂要等管理员确认校外能进才会显示，可以在描述里写清怎么进；中小学、幼儿园、托儿所的食堂不收录，请直接删掉",
+        "chain": "全国连锁店一般不收录，要等管理员确认。如果这家店真的惊艳，可以补一段详细的体验或几张好看的实拍图；普通打卡的话直接删掉就好",
+        "harmful": "文字里可能有不太合适的内容，改一下再提交吧",
+        "image": "有张图片不太合适，换一下试试"
+      },
+      "reasonShort": {
+        "brief": "描述太简略",
+        "unrelated": "与美食无关",
+        "school": "学校食堂",
+        "chain": "全国连锁店",
+        "harmful": "文字不合适",
+        "image": "图片不合适"
+      }
     },
     "diaryCount": "相关日记 {{diaryCount}} 篇",
     "exteriorImages": "菜品",
@@ -429,7 +451,7 @@
     "removePicked": "移除{{name}}",
     "thisPlaceShort": "此地点",
     "myPlaces": "我创建的地点",
-    "myPlacesRejected": "我创建的地点（{{count}} 个未通过审核）",
+    "myPlacesAttention": "我创建的地点（{{count}} 个需要处理）",
     "myProfile": "我的主页"
   },
   "marker": {
@@ -541,6 +563,8 @@
     "requestNote": "用户提交地点信息修改申请",
     "requestSubmitted": "申请已提交，等待管理员审核",
     "editPendingReview": "这次修改里有需要管理员审核的内容，已提交审核，通过后才会生效",
+    "editRechecking": "已重新提交检查",
+    "editManualReview": "已提交人工复核",
     "requestFailed": "提交申请失败：{{message}}",
     "commentBanned": "通行凭证已受限，无法发表评论",
     "commentsLoadFailed": "加载修改记录失败",
@@ -678,6 +702,7 @@
     "exit": "显示全部地点",
     "created": "创建于 {{date}}",
     "reviewing": "审核中",
+    "held": "审核中 · {{reasons}}",
     "open": "查看 {{name}} 创建的地点",
     "cardRow": "{{date}} · 查看 TA 创建的地点",
     "deletedUser": "已注销的住民",
@@ -690,7 +715,8 @@
     "blockFailed": "操作失败：{{message}}",
     "profile": "查看主页",
     "profileSelf": "我的主页",
-    "rejectedBadge": "未通过"
+    "rejectedBadge": "未通过",
+    "heldBadge": "需修改"
   },
   "editEvidence": {
     "history": "修改记录",

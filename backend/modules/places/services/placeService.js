@@ -7,13 +7,14 @@ const { parseCategoryNames, normalizeCategoryList,
     getCategoryNameLength, PLACE_CATEGORY_MAX_LENGTH, HTML_TAG_PATTERN } = require('./categoryMerges');
 const { publicTagNames, resolveTagInput } = require('./placeTags');
 const { hasExploreTag } = require('../../ratings/services/ratingWarning');
+const { placeDescriptionLength } = require('./placeDescriptionText');
 
 // Shared validation and creation for every path that adds a marker (web/App,
 // QQ Bot, public diaries). Insertion is synchronous so callers can run it
 // inside their own SQLite transaction; network work happens only after commit.
 const PLACE_NAME_MAX_LENGTH = 120;
 const PLACE_DESCRIPTION_MAX_LENGTH = 1000;
-// 描述最少字数，不算空白；与前端 src/places/placeDescription.js 一致
+// 描述最少字数，不算空白、标点和表情（placeDescriptionText.js）；与前端 src/places/placeDescription.js 一致
 const PLACE_DESCRIPTION_MIN_LENGTH = 15;
 const PLACE_ADDRESS_MAX_LENGTH = 250;
 // The map (Web Mercator) ends at ±85.0511°. Clicking the blank area beyond it still yields
@@ -67,15 +68,10 @@ function normalizePlaceDescription(value) {
     return normalizePlainTextField(value, { fieldLabel: '描述', maxLength: PLACE_DESCRIPTION_MAX_LENGTH, allowHtml: true });
 }
 
-/** 描述字数：去掉所有空白后按字符（码点）数，emoji 算一个 */
-function placeDescriptionLength(value) {
-    return Array.from(String(value ?? '').replace(/\s/g, '')).length;
-}
-
 /** 描述太短时返回 { error }，否则 null。新增地点必查；编辑、修改申请只在描述有改动时查（老地点改别的字段不受影响） */
 function checkPlaceDescriptionMinLength(value) {
     if (placeDescriptionLength(value) >= PLACE_DESCRIPTION_MIN_LENGTH) return null;
-    return { error: `描述至少写 ${PLACE_DESCRIPTION_MIN_LENGTH} 个字（不算空格），可以写招牌菜、价格、营业时间或怎么找到` };
+    return { error: `描述至少写 ${PLACE_DESCRIPTION_MIN_LENGTH} 个字（不算空格、标点和表情），可以写招牌菜、价格、营业时间或怎么找到` };
 }
 
 /** 编辑时描述是否改了：和现有描述比较（都去首尾空白） */

@@ -122,7 +122,9 @@
       "label": "AI 初筛",
       "reason": {
         "brief": "描述过于简略",
-        "unrelated": "与美食和东方无关",
+        "unrelated": "与美食无关",
+        "school": "学校食堂",
+        "chain": "全国连锁店",
         "harmful": "文字含不良信息",
         "image": "图片含不良信息",
         "commentUnrelated": "与地点无关"

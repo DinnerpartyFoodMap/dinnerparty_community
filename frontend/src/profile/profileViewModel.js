@@ -5,6 +5,7 @@ import { formatAverage, ratingTierFor, tierForAverage, tierLabel } from '../plac
 import { imageThumbnailUrl } from '../platform/runtimeConfig.js';
 import { resolveAvatarUrl } from '../auth/avatarUrl.js';
 import { t } from '../i18n/index.js';
+import { attentionPlaceCount } from '../places/placeModeration.js';
 
 export const PROFILE_WIDGET_KINDS = Object.freeze(['recent', 'favorite']);
 // “调整小组件”里能关闭的：“我创建的地点”（recent）始终显示，只有“最喜欢”可以隐藏（后端同样只保存 favorite）
@@ -31,9 +32,9 @@ export function hiddenProfileWidgets(profile) {
     return Array.isArray(hidden) ? HIDEABLE_PROFILE_WIDGETS.filter((kind) => hidden.includes(kind)) : [];
 }
 
+// 需要自己处理的地点数（被 AI 拦下的 + 被驳回的），“我创建的地点”标题上的小红点。原生住民主页沿用 rejectedPlaceCount 这个键
 export function profileRejectedPlaceCount(profile, currentUser) {
-    const count = Number(profile?.rejected_place_count ?? currentUser?.rejected_place_count);
-    return Number.isSafeInteger(count) && count > 0 ? count : 0;
+    return attentionPlaceCount(profile?.attention_place_count != null || profile?.rejected_place_count != null ? profile : currentUser);
 }
 
 export function profileSelfLevels() {
@@ -151,7 +152,7 @@ export function buildProfileViewModel(profile, { currentUser, tokenPresent, back
             companion: t('companion:title'),
             visitRoom: t('companion:room.visit'),
             logout: t('map:ui.logout'),
-            rejectedPlaces: rejectedPlaceCount ? t('map:ui.myPlacesRejected', { count: rejectedPlaceCount }) : '',
+            rejectedPlaces: rejectedPlaceCount ? t('map:ui.myPlacesAttention', { count: rejectedPlaceCount }) : '',
             collectionPublic: t('profile:widgets.collection.public'),
             collectionVisibilityFailed: t('profile:widgets.collection.saveVisibilityFailed'),
             save: t('common:action.save'),

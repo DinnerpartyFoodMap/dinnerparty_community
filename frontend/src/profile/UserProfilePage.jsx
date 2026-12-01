@@ -226,7 +226,7 @@ function ProfileWidget({ widget, self, data, onOpenPlace, onViewAll, headingActi
         <section className="fm-profile__widget" aria-label={title}>
             <div className="fm-profile__widget-heading">
                 <h3>{title}{rejectedPlaceCount > 0 && <span className="fm-profile__rejected-dot" role="img"
-                    aria-label={t('map:ui.myPlacesRejected', { count: rejectedPlaceCount })} />}</h3>
+                    aria-label={t('map:ui.myPlacesAttention', { count: rejectedPlaceCount })} />}</h3>
                 {headingAction}
             </div>
             {places.length ? <PlaceRow places={places} onOpenPlace={onOpenPlace} showOwnScore={widget === 'favorite'} />

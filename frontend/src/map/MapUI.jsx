@@ -71,6 +71,7 @@ import {
     userPlaceDetail, isHiddenPlace, userPlaceBadge, userPlaceRowId, userPlaceFromRowId, userPlacesActions, userPlacesChromeSheet
 } from './userPlaces';
 import './badges.css';
+import { attentionPlaceCount, isHeldPlace, isManualReviewPlace, moderationReasonTexts } from '../places/placeModeration';
 import { exhibitionIconSource } from '../components/primitives/ExhibitionIcon';
 import SkinIcon from '../skins/SkinIcon';
 import SkinAvatarFrame, { useSkinDefaultAvatar } from '../skins/SkinAvatar';
@@ -455,11 +456,21 @@ export default function MapUI(props) {
     const moderationStatus = selectedPlace?.moderation_status === 'pending' || selectedPlace?.moderation_status === 'rejected'
         ? selectedPlace.moderation_status : null;
     const moderationOwn = !!currentUser && !!moderationStatus && String(selectedPlace.creator_id) === String(currentUser.id);
+    // 创建者自己的：被 AI 拦下时按拦截类型显示固定文案（不含 AI 写的说明）并可直接“去修改”，修改后旧申请撤回、重新检查；
+    // 只等人工复核时只提示一句；被驳回的也可以“去修改”（转人工复核）
+    const moderationHeld = moderationOwn && isHeldPlace(selectedPlace);
+    const moderationReasons = moderationHeld ? moderationReasonTexts(selectedPlace) : [];
+    const moderationFixable = moderationOwn && !pickerMode && (moderationHeld || moderationStatus === 'rejected');
+    const moderationDiary = moderationHeld && selectedPlace?.moderation_source === 'diary';
     const moderationShort = moderationStatus === 'rejected' ? t('map:ui.moderation.rejectedShort')
         : (moderationStatus === 'pending' ? t('map:ui.moderation.pendingShort') : null);
     const moderationNote = moderationStatus === 'rejected'
         ? (moderationOwn ? t('map:ui.moderation.rejectedOwn') : t('map:ui.moderation.rejected'))
-        : (moderationStatus === 'pending' ? (moderationOwn ? t('map:ui.moderation.pendingOwn') : t('map:ui.moderation.pending')) : null);
+        : moderationStatus !== 'pending' ? null
+            : moderationHeld && moderationReasons.length
+                ? [t('map:ui.moderation.heldOwn') + moderationReasons.join(t('common:punctuation.semicolon')), t('map:ui.moderation.recheck'), moderationDiary ? t('map:ui.moderation.diaryHint') : null].filter(Boolean).join(t('common:punctuation.period'))
+                : moderationOwn && isManualReviewPlace(selectedPlace) ? t('map:ui.moderation.manualOwn')
+                    : (moderationOwn ? t('map:ui.moderation.pendingOwn') : t('map:ui.moderation.pending'));
     const reportPlace = () => { if (canReportPlace) onOpenFeedback(placeReportPrefill(selectedPlace)); };
     // “最近修改”的住民：点名字后地图只显示这位住民创建的地点（筛选状态在 MapView，见 userPlaces.js）。
     // 列表是临时面板，关闭后筛选仍在，由地图上的筛选条重新打开或退出
@@ -710,8 +721,8 @@ export default function MapUI(props) {
     const whiteMapControlIcons = platform === 'web' && !pickerMode
         && [DEFAULT_PRIMARY, DEFAULT_DARK_PRIMARY].includes(customThemeColor?.toUpperCase());
     const mapControlIconColor = whiteMapControlIcons ? 'white' : 'var(--theme-on-primary)';
-    // 自己有被驳回的地点：头像与“我创建的地点”上的小红点（GET /users/me 的 rejected_place_count）
-    const rejectedCount = isAuthenticated ? (Number(currentUser?.rejected_place_count) || 0) : 0;
+    // 自己有需要处理的地点（被 AI 拦下或被驳回）：头像上的小红点（GET /users/me 的 attention_place_count）
+    const rejectedCount = isAuthenticated ? attentionPlaceCount(currentUser) : 0;
     const { user: sessionUser } = useAuth();
     const accountUser = sessionUser || currentUser;
     const accountAvatarSrc = resolveAvatarUrl(isAuthenticated ? accountUser : null, backendUrl, {
@@ -1408,7 +1419,11 @@ export default function MapUI(props) {
                     footer: lastModifier && !lastModifier.clickable ? t('map:ui.lastModified', { modifier: lastModifierText(lastModifier) }) : undefined,
                     rows: [
                         checkInCount > 0 && { id: 'checkInCount', title: t('map:checkIn.count', { count: checkInCount }), symbol: sfSymbol('centerLocation'), disabled: true },
-                        moderationStatus && { id: 'moderation', title: moderationShort, subtitle: moderationNote, symbol: sfSymbol('hidden'), tone: 'warning', disabled: true },
+                        moderationStatus && {
+                            id: 'moderation', title: moderationFixable ? `${moderationShort} · ${t('map:ui.moderation.fix')}` : moderationShort,
+                            subtitle: moderationNote, symbol: sfSymbol('hidden'), tone: 'warning',
+                            ...(moderationFixable ? { keepsOpen: true } : { disabled: true })
+                        },
                         diaryCount > 0 && { id: 'diaries', title: t('map:ui.diaryCount', { diaryCount }), symbol: sfSymbol('diaries'), keepsOpen: true },
                         !unmarked && isAdmin && { id: 'comments', title: t('map:editEvidence.history'), symbol: sfSymbol('comments'), keepsOpen: true },
                         lastModifier?.clickable && {
@@ -1572,6 +1587,7 @@ export default function MapUI(props) {
                     break;
                 case 'create': openCreateFromPoi?.(); break;
                 case 'edit': openManagePanel?.(); break;
+                case 'moderation': if (moderationFixable) openManagePanel?.(); break;
                 case 'comments': if (isAdmin) openCommentPanel?.(); break;
                 case 'diaries': openDiaries(); break;
                 case 'checkIn': openCheckIn(); break;
@@ -2255,7 +2271,20 @@ export default function MapUI(props) {
             {moderationNote && (
                 <div role="note" style={{ marginTop: 6, display: 'flex', alignItems: 'flex-start', gap: 4, fontSize: 12, lineHeight: 1.5, color: 'var(--color-text-secondary)' }}>
                     <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 16, color: 'var(--color-warning)' }}>visibility_off</span>
-                    <span>{moderationNote}</span>
+                    {moderationHeld && moderationReasons.length ? (
+                        <span style={{ minWidth: 0 }}>
+                            <span style={{ display: 'block' }}>{t('map:ui.moderation.heldOwn')}</span>
+                            {moderationReasons.map((text) => <span key={text} style={{ display: 'block', color: 'var(--color-text-primary)' }}>{text}</span>)}
+                            <span style={{ display: 'block' }}>{t('map:ui.moderation.recheck')}</span>
+                            {moderationDiary && <span style={{ display: 'block' }}>{t('map:ui.moderation.diaryHint')}</span>}
+                        </span>
+                    ) : <span>{moderationNote}</span>}
+                    {moderationFixable && (
+                        <button type="button" onClick={() => openManagePanel?.()}
+                            style={{ flexShrink: 0, marginLeft: 'auto', padding: 0, border: 0, background: 'transparent', color: 'var(--theme-primary)', fontSize: 12, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                            {t('map:ui.moderation.fix')}
+                        </button>
+                    )}
                 </div>
             )}
             {!pickerMode && diaryCount > 0 && (

@@ -3,6 +3,7 @@
 // relation 来自 GET /users/:id/places（self：就是自己；blocked：已屏蔽 TA，此时不列出地点；can_block：已登录且不是自己）。
 import { t } from '../i18n/index.js';
 import { isAvoidedPlace } from '../places/rating.js';
+import { isHeldPlace, moderationReasonShort } from '../places/placeModeration.js';
 import { sfSymbol, materialIcon } from '../platform/iconRegistry.js';
 
 /**
@@ -74,7 +75,8 @@ export function userPlacesChipText(filter) {
 export function userPlaceDetail(place) {
     const created = formatPlaceDay(place.created_time);
     return [
-        isHiddenPlace(place) && !isRejectedPlace(place) ? t('map:userPlaces.reviewing') : null,
+        isHeldPlace(place) && moderationReasonShort(place) ? t('map:userPlaces.held', { reasons: moderationReasonShort(place) })
+            : (isHiddenPlace(place) && !isRejectedPlace(place) ? t('map:userPlaces.reviewing') : null),
         place.category || t('common:label.uncategorized'),
         place.per_person_cost != null ? t('map:ui.perPersonCost', { per_person_cost: place.per_person_cost }) : null,
         created ? t('map:userPlaces.created', { date: created }) : null
@@ -87,9 +89,10 @@ export const isHiddenPlace = (place) => !!place.moderation_status && place.moder
 /** 未通过审核（被驳回）的地点：列表行尾的小标识，头像与“我创建的地点”上的小红点 */
 export const isRejectedPlace = (place) => place?.moderation_status === 'rejected';
 
-/** 行尾小标识的文字；不是被驳回的地点时为空 */
+/** 行尾小标识的文字：被驳回为“未通过”，被 AI 拦下为“需修改”，其余为空 */
 export function userPlaceBadge(place) {
-    return isRejectedPlace(place) ? t('map:userPlaces.rejectedBadge') : '';
+    if (isRejectedPlace(place)) return t('map:userPlaces.rejectedBadge');
+    return isHeldPlace(place) ? t('map:userPlaces.heldBadge') : '';
 }
 
 const ROW_PREFIX = 'place-';

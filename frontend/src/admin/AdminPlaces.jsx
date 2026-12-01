@@ -234,6 +234,8 @@ export default function AdminPlaces({ backendUrl = null, onOpenPlace = null }) {
     const reasonLabels = {
         brief: t('admin:places.moderation.reason.brief'),
         unrelated: t('admin:places.moderation.reason.unrelated'),
+        school: t('admin:places.moderation.reason.school'),
+        chain: t('admin:places.moderation.reason.chain'),
         harmful: t('admin:places.moderation.reason.harmful'),
         image: t('admin:places.moderation.reason.image')
     };

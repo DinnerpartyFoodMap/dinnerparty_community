@@ -17,7 +17,8 @@ async function listCreatorPlaces(creatorId, viewerId = null, database = db._raw)
         LIMIT ?`).all(creatorId, viewerId, CREATOR_PLACES_LIMIT);
     const { total } = database.prepare(`SELECT COUNT(*) AS total FROM Place p WHERE p.creator_id = ? AND ${viewerPlaceSql('p')}`)
         .get(creatorId, viewerId);
-    return { places, total };
+    // 看自己的地点时附上被拦原因（只给本人，见 placeModeration.ownModerationFields）
+    return { places: require('./placeModeration').ownModerationFields(places, viewerId, database), total };
 }
 
 module.exports = { CREATOR_PLACES_LIMIT, listCreatorPlaces };

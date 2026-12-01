@@ -33,6 +33,7 @@ import { useMapFeedback } from "../journey/feedback";
 import CommentPanel from "../places/components/CommentPanel";
 import { buildManagePayload } from "../places/managePlacePayload";
 import { PLACE_DESCRIPTION_MIN_LENGTH, placeDescriptionTooShort } from "../places/placeDescription";
+import { placeNeedsAttention } from "../places/placeModeration";
 import { tagSaveTip } from '../places/tagSaveTips.js';
 import { useTips } from "../components/feedback/Tips";
 import { useConfirm } from "../components/feedback/Confirm";
@@ -1685,6 +1686,28 @@ export default function MapView({
         return run;
     };
     // announceTags：iOS 原生表单提交时把后端返回的标签结果（待审、只作搜索词、屏蔽）提示出来；网页表单选词时已提示过
+    // 自己的地点刚进入 AI 初筛（新增，或修改了被拦下的地点）：几秒后重新读一次自己的账户和地点，
+    // 被拦下时头像小红点和卡片上的原因及时出现，不用刷新页面（backend placeModeration.md）
+    const moderationFollowUpRef = useRef([]);
+    const refreshOwnModeration = async (placeId) => {
+        if (!token) return;
+        try {
+            const user = await Api.fetchCurrentUser(backendUrl, token);
+            if (user) {
+                setCurrentUser(user);
+                if (typeof setAuthUser === 'function') setAuthUser(user);
+            }
+        } catch (_) { /* 下次打开再读 */ }
+        if (placeId != null) await refreshPlace(placeId);
+        refreshOverlay();
+        refreshUserFilterRef.current?.();
+    };
+    const followUpModeration = (placeId) => {
+        moderationFollowUpRef.current.forEach(clearTimeout);
+        moderationFollowUpRef.current = [4000, 12000].map((delay) => setTimeout(() => { refreshOwnModeration(placeId); }, delay));
+    };
+    useEffect(() => () => moderationFollowUpRef.current.forEach(clearTimeout), []);
+
     const submitPlaceOnce = async (payload, { onCreated, silent = false, announceTags = false } = {}) => {
         if (!token) {
             onRequireAuth && onRequireAuth();
@@ -1718,6 +1741,7 @@ export default function MapView({
             setAiRecommendations([]);
             if (created?.id != null) await refreshPlace(created.id, { ...created, marker_only: true });
             await refreshNearby();
+            if (created?.moderation_status === 'checking') followUpModeration(created.id);
             setAddMode(false);
             return { ok: true };
         } catch (e) {
@@ -1929,11 +1953,13 @@ export default function MapView({
         };
     };
 
-    // 看的是自己的地点时，顺便更新头像上“有被驳回的地点”的小红点（列表不全时以 /users/me 为准）
+    // 看的是自己的地点时，顺便更新头像上“有需要处理的地点”的小红点（列表不全时以 /users/me 为准）
     const syncRejectedCount = (filter) => {
         if (!filter?.relation?.self || filter.total > filter.places.length) return;
-        const count = filter.places.filter((place) => place.moderation_status === 'rejected').length;
-        setCurrentUser((user) => (user && user.rejected_place_count !== count ? { ...user, rejected_place_count: count } : user));
+        const count = filter.places.filter(placeNeedsAttention).length;
+        const rejected = filter.places.filter((place) => place.moderation_status === 'rejected').length;
+        setCurrentUser((user) => (user && (user.attention_place_count !== count || user.rejected_place_count !== rejected)
+            ? { ...user, attention_place_count: count, rejected_place_count: rejected } : user));
     };
 
     // 按住民筛选：退出搜索与沿途、收起卡片，读取这位住民创建的地点后视野调整到全部地点
@@ -2539,13 +2565,20 @@ export default function MapView({
             }
             setManageMessage(t('map:main.updated'));
             const tagTip = announceTags ? tagSaveTip(result) : '';
+            // 改的是自己还没公开的地点：重新进入 AI 初筛，或转人工复核（旧申请都已撤回）
+            const wasHidden = ['pending', 'rejected'].includes(selectedPlace.moderation_status);
+            const moderationTip = result?.moderation_status === 'checking' && wasHidden ? t('map:main.editRechecking')
+                : (result?.moderation_status === 'pending' && wasHidden ? t('map:main.editManualReview') : '');
             if (tagTip) showTip(tagTip, { duration: 6000 });
+            else if (moderationTip) showTip(moderationTip);
             setManageOpen(false);
             const updatedId = selectedPlace.id;
             closePopup();
             await refreshPlace(updatedId);
             await refreshNearby();
             refreshUserFilter();
+            if (result?.moderation_status === 'checking') followUpModeration(updatedId);
+            else if (wasHidden) refreshOwnModeration(null);
             return { ok: true };
         } catch (e) {
             console.error("更新失败", e);

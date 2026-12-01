@@ -24,6 +24,16 @@ function initPlaceModerationSchema(database) {
         updated_at TEXT NOT NULL
       );
     `);
+    // PlaceModeration.status：checking / passed / flagged（被 AI 拦下，等管理员）/ manual（只等人工复核）/ rejected。
+    // 2026-12 以前，驳回后创建者修改、重新提交的地点仍记为 flagged；改成 manual，免得在创建者那里亮“需要处理”的小红点
+    database.prepare(`UPDATE PlaceModeration SET status = 'manual'
+        WHERE status = 'flagged' AND place_id IN (
+          SELECT p.id FROM Place p JOIN PlaceRequest r ON r.place_id = p.id
+          WHERE p.moderation_status = 'pending' AND r.request_type = 'create' AND r.status = 'pending' AND r.note = ?)`)
+        .run('驳回后创建者修改，重新提交复核');
+    // 驳回的地点以前也记为 flagged
+    database.exec(`UPDATE PlaceModeration SET status = 'rejected'
+        WHERE status = 'flagged' AND place_id IN (SELECT id FROM Place WHERE moderation_status = 'rejected')`);
 }
 
 module.exports = { initPlaceModerationSchema };

@@ -128,7 +128,7 @@ export default function AddForm({ backendUrl, token, userId, defaultPos, default
                 />
             </div>
             <div style={{ marginTop: 8 }}>
-                {/* 描述可以写多行，支持基础 Markdown（与后端一致 15–1000 字，最少字数不算空白） */}
+                {/* 描述可以写多行，支持基础 Markdown（与后端一致 15–1000 字，最少字数不算空白、标点和表情） */}
                 <TextArea markdown rows={3} maxLength={1000} placeholder={t('map:common.label.description')} value={description}
                     onChange={(e) => { setDescription(e.target.value); if (descriptionMissing && !placeDescriptionTooShort(e.target.value)) setDescriptionMissing(false); }}
                     aria-invalid={descriptionMissing || undefined} aria-describedby="add-place-description-hint"
@@ -194,6 +194,7 @@ export default function AddForm({ backendUrl, token, userId, defaultPos, default
                 <PlaceImageInputs backendUrl={backendUrl} token={token} images={exteriorImages} setImages={setExteriorImages} label={t('map:addForm.exteriorImages')} />
                 <PlaceImageInputs backendUrl={backendUrl} token={token} images={menuImages} setImages={setMenuImages} label={t('map:addForm.menuImages')} />
             </ScrollableView>
+            <div style={{ marginTop: 8, fontSize: 12, lineHeight: 1.5, color: 'var(--color-text-muted)' }}>{t('map:addForm.rules')}</div>
             {draftSaved && <div role="status" style={{ marginTop: 8, fontSize: 12, color: 'var(--color-text-muted)' }}>{t('map:addForm.draft.saved')}</div>}
         </div>
     );

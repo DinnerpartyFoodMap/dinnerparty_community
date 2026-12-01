@@ -63,7 +63,9 @@
     "perPersonCost": " · 人均 ¥{{per_person_cost}}"
   },
   "punctuation": {
-    "listSeparator": "、"
+    "listSeparator": "、",
+    "semicolon": "；",
+    "period": "。"
   },
   "app": {
     "verifyingSession": "正在核验通行凭证...",

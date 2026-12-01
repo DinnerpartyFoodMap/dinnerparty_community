@@ -41,12 +41,31 @@ function unitChecks() {
     assert.deepEqual(parseVisionVerdict({ flagged: true, images: [3, 1, 9, '2', 0, 1], confidence: 0.8, summary: '二维码' }, 3),
         { flagged: true, images: [1, 2, 3], confidence: 0.8, summary: '二维码' });
 
+    assert.deepEqual(parseTextVerdict({ flagged: true, reasons: ['school', 'chain'], confidence: 0.9, summary: '大学食堂' }, 'web').reasons, ['school'],
+        'chain comes from the chain classifier, not the text model');
+
     const ok = (extra) => ({ status: 'ok', flagged: false, reasons: [], confidence: 0, summary: '', ...extra });
     assert.deepEqual(decide({ rule: { brief: false }, text: ok({ flagged: true, reasons: ['harmful'], confidence: 0.69 }), vision: { status: 'skipped' } }, 0.7),
         { flagged: false, reasons: [] }, 'below the confidence threshold');
     assert.deepEqual(decide({ rule: { brief: true }, text: ok({ flagged: true, reasons: ['unrelated'], confidence: 0.9 }), vision: ok({ flagged: true, confidence: 0.95 }) }, 0.7),
         { flagged: true, reasons: ['brief', 'unrelated', 'image'] });
-    assert.deepEqual(decide({ rule: { brief: false }, text: { status: 'error' }, vision: { status: 'error' } }, 0.7), { flagged: false, reasons: [] }, 'failures pass');
+    assert.deepEqual(decide({ rule: { brief: false }, text: { status: 'error' }, vision: { status: 'error' }, chain: { status: 'error' } }, 0.7), { flagged: false, reasons: [] }, 'failures pass');
+    const chain = (extra) => ({ status: 'ok', verdict: 'chain', brand: '麦当劳', scope: 'national', confidence: 0.9, min_confidence: 0.8, ...extra });
+    const withChain = (extra) => decide({ rule: { brief: false }, text: ok({ flagged: true, reasons: ['harmful'], confidence: 0.9 }), vision: { status: 'skipped' }, chain: chain(extra) }, 0.7);
+    assert.deepEqual(withChain({}), { flagged: true, reasons: ['chain', 'harmful'] }, 'several reasons at once, in display order');
+    assert.deepEqual(withChain({ scope: 'regional' }).reasons, ['harmful'], 'regional chains pass');
+    assert.deepEqual(withChain({ confidence: 0.79 }).reasons, ['harmful'], 'chain threshold');
+    assert.deepEqual(withChain({ verdict: 'independent', scope: null }).reasons, ['harmful']);
+    assert.deepEqual(moderation.REASONS, ['brief', 'unrelated', 'school', 'chain', 'harmful', 'image']);
+
+    // 描述字数：Markdown/HTML 转纯文字后，不算空白、标点、符号、表情、零宽字符
+    const { placeDescriptionLength, checkPlaceDescriptionMinLength } = require('../../modules/places/services/placeService');
+    for (const [text, length] of [
+        ['好吃！！！！！！！！！！！！！！', 2], ['😋'.repeat(20), 0], ['👨‍👩‍👧 ❤️', 0], ['**牛肉面**很好吃，汤底浓', 9],
+        ['<p>招牌</p>', 2], ['a‍b️', 2], ['Ramen 很好吃', 8], ['示例描述：饭堂三楼，两荤一素十二元', 15], ['', 0], [null, 0]
+    ]) assert.equal(placeDescriptionLength(text), length, `length of ${JSON.stringify(text)}`);
+    assert.match(checkPlaceDescriptionMinLength('好吃！'.repeat(7)).error, /不算空格、标点和表情/);
+    assert.equal(checkPlaceDescriptionMinLength('示例描述：饭堂三楼，两荤一素十二元'), null);
 
     const config = readConfig({ PLACE_MODERATION_MIN_CONFIDENCE: '2', PLACE_MODERATION_MAX_CHECKS: 'x', PLACE_MODERATION_MODEL: ' deepseek-flash ' });
     assert.deepEqual([config.enabled, config.minConfidence, config.maxChecks, config.model], [true, 1, 4, 'deepseek-flash']);
@@ -63,8 +82,9 @@ function unitChecks() {
 }
 
 // 模型替身：按店名决定回答，记录每次调用
-const calls = { text: [], vision: [] };
+const calls = { text: [], vision: [], chain: [] };
 let textBehavior = null;
+let chainBehavior = null;
 let textGate = null; // 未释放前模型不回答，用来观察 checking 状态
 let server = null;
 function useFakeModels() {
@@ -79,7 +99,8 @@ function useFakeModels() {
             calls.text.push(input);
             if (textGate) await textGate.promise;
             if (textBehavior) return textBehavior(input);
-            if (input.name.includes('电影院')) return { flagged: true, reasons: ['unrelated'], confidence: 0.9, summary: '电影院与美食和东方无关' };
+            if (input.name.includes('电影院')) return { flagged: true, reasons: ['unrelated'], confidence: 0.9, summary: '电影院与美食无关' };
+            if (input.name.includes('大学') && input.name.includes('食堂')) return { flagged: true, reasons: ['school'], confidence: 0.9, summary: '大学食堂' };
             if (input.name.includes('广告')) return { flagged: true, reasons: ['harmful'], confidence: 0.95, summary: '加微信引流' };
             if (input.name.includes('拿不准')) return { flagged: true, reasons: ['harmful'], confidence: 0.5, summary: '可能有问题' };
             return { flagged: false, reasons: [], confidence: 0.05, summary: '' };
@@ -93,6 +114,16 @@ function useFakeModels() {
             return text.includes('菜单')
                 ? { flagged: true, images: [images.length], confidence: 0.9, summary: `第 ${images.length} 张有个人二维码` }
                 : { flagged: false, images: [], confidence: 0.02, summary: '' };
+        },
+        chainAvailable: () => true,
+        // 连锁店识别器：回答格式与 placeChainTags 的 results 里的一项相同
+        chain: async ({ place }) => {
+            calls.chain.push(place.name);
+            if (chainBehavior) return chainBehavior(place);
+            if (place.name.includes('故障连锁')) throw new Error('chain classifier timed out');
+            if (place.name.includes('麦当劳')) return { id: place.id, verdict: 'chain', brand: '麦当劳', scope: 'national', confidence: 0.95, model: 'fake' };
+            if (place.name.includes('点都德')) return { id: place.id, verdict: 'chain', brand: '点都德', scope: 'regional', confidence: 0.9, model: 'fake' };
+            return { id: place.id, verdict: 'independent', brand: '', scope: null, confidence: 0.9, model: 'fake' };
         }
     });
 }
@@ -104,7 +135,7 @@ async function main() {
     useFakeModels();
 
     const users = {}, tokens = {};
-    for (const [name, level] of [['owner', null], ['other', null], ['admin', 'YOUMU']]) {
+    for (const [name, level] of [['owner', null], ['other', null], ['admin', 'YOUMU'], ['third', null]]) {
         users[name] = randomUUID();
         sql.prepare('INSERT INTO User (id, username, password, admin_level) VALUES (?, ?, ?, ?)').run(users[name], name, 'x', level);
         tokens[name] = jwt.sign({ id: users[name] }, process.env.JWT_SECRET || 'yuyuko_secret_key');
@@ -135,7 +166,7 @@ async function main() {
     const notified = (id) => sql.prepare('SELECT COUNT(*) AS n FROM QQBotNotification WHERE place_id = ?').get(id).n;
     const openRequest = (id) => sql.prepare("SELECT * FROM PlaceRequest WHERE place_id = ? AND request_type = 'create' AND status = 'pending'").get(id);
     const create = async (who, fields) => {
-        const res = await call('POST', '/places', who, { latitude: 23.1, longitude: 113.3, description: '招牌牛肉面，汤底浓，人均二十元', ...fields });
+        const res = await call('POST', '/places', who, { latitude: 23.1, longitude: 113.3, description: '招牌牛肉面，汤底很浓，人均二十元左右', ...fields });
         assert.equal(res.status, 200, res.text);
         return res.body;
     };
@@ -175,8 +206,13 @@ async function main() {
     assert.deepEqual(await nearbyIds('owner'), [good.id, cinema.id]);
     assert.equal((await call('GET', `/places/${cinema.id}`, 'other')).status, 404);
     assert.equal((await call('GET', `/places/${cinema.id}`, null)).status, 404);
-    assert.equal((await call('GET', `/places/${cinema.id}`, 'owner')).body.moderation_status, 'pending');
-    assert.equal((await call('GET', `/places/${cinema.id}`, 'admin')).status, 200, 'admins can open it from the review list');
+    const ownView = (await call('GET', `/places/${cinema.id}`, 'owner')).body;
+    assert.deepEqual([ownView.moderation_status, ownView.moderation_held, ownView.moderation_reasons], ['pending', true, ['unrelated']],
+        'the creator sees why it is held (codes only)');
+    assert.equal(JSON.stringify(ownView).includes('电影院与美食无关'), false, 'the AI summary stays with admins');
+    const adminView = await call('GET', `/places/${cinema.id}`, 'admin');
+    assert.equal(adminView.status, 200, 'admins can open it from the review list');
+    assert.equal('moderation_reasons' in adminView.body || 'moderation_held' in adminView.body, false, 'only the creator gets the held fields');
     assert.equal((await nearbyIds('other')).includes(cinema.id), false);
     assert.equal((await call('GET', '/places', 'other')).status, 410, 'the old list-everything endpoint is retired');
     assert.equal((await call('GET', `/api/places/search/fast?q=${encodeURIComponent('电影院')}`, 'other')).body.length, 0);
@@ -215,9 +251,16 @@ async function main() {
     const briefRequest = openRequest(brief.id);
     assert.deepEqual(JSON.parse(briefRequest.moderation).decision.reasons, ['brief']);
     assert.match(briefRequest.note, /描述为空/);
+    textGate = { promise: new Promise((resolve) => { release = resolve; }) };
     const edited = await call('PUT', `/places/${brief.id}`, 'owner', { description: '拌面和蒸饺都不错，十块钱就能吃饱' });
     assert.equal(edited.status, 200);
-    assert.equal(edited.body.moderation_status, 'checking');
+    assert.deepEqual([edited.body.moderation_status, edited.body.moderation_held], ['checking', undefined]);
+    assert.equal(sql.prepare('SELECT status FROM PlaceRequest WHERE id = ?').get(briefRequest.id).status, 'withdrawn',
+        'the old review request is withdrawn as soon as the creator saves, before the new check finishes');
+    assert.equal((await call('GET', '/place-requests', 'admin')).body.find((r) => r.id === briefRequest.id).status, 'withdrawn',
+        'it leaves the pending list');
+    textGate = null;
+    release();
     await idle();
     assert.equal(statusOf(brief.id), 'visible');
     assert.equal(sql.prepare('SELECT status FROM PlaceRequest WHERE id = ?').get(briefRequest.id).status, 'withdrawn');
@@ -242,7 +285,19 @@ async function main() {
     const second = openRequest(ad.id);
     assert.ok(second && second.id !== adRequest.id, 'a fresh review request');
     assert.match(second.note, /重新提交/);
-    assert.equal((await call('POST', `/place-requests/${second.id}/review`, 'admin', { action: 'approve' })).status, 200);
+    const jobStatus = (id) => sql.prepare('SELECT status FROM PlaceModeration WHERE place_id = ?').get(id)?.status;
+    assert.equal(jobStatus(ad.id), 'manual');
+    assert.equal(resubmitted.body.moderation_held, false, 'waiting for a human only: no red dot');
+    // 只等人工复核时再改：撤回旧申请、按新内容开一条新的，仍不调用 AI（不能借这一步绕回 AI 自动公开）
+    const againEdit = await call('PUT', `/places/${ad.id}`, 'owner', { description: '炭烤生蚝和羊肉串，人均八十元左右，周末要排队' });
+    assert.equal(againEdit.body.moderation_status, 'pending');
+    await idle();
+    assert.equal(calls.text.length, textCallsBefore, 'still no model call');
+    assert.equal(sql.prepare('SELECT status FROM PlaceRequest WHERE id = ?').get(second.id).status, 'withdrawn');
+    const third = openRequest(ad.id);
+    assert.ok(third && third.id !== second.id);
+    assert.match(JSON.parse(third.proposed).description, /周末要排队/, 'the new request carries the new content');
+    assert.equal((await call('POST', `/place-requests/${third.id}/review`, 'admin', { action: 'approve' })).status, 200);
     assert.equal(statusOf(ad.id), 'visible');
 
     // 6. 图片：门面 + 菜单，菜单里的个人二维码被拦下，报告里带出对应图片地址
@@ -285,8 +340,15 @@ async function main() {
     process.env.PLACE_MODERATION_MAX_CHECKS = '1';
     const capped = await create('owner', { name: '另一家电影院' });
     await idle();
+    const cappedFirst = openRequest(capped.id);
+    const textBeforeCap = calls.text.length;
     const cappedEdit = await call('PUT', `/places/${capped.id}`, 'owner', { name: '另一家电影院小吃部' });
-    assert.equal(cappedEdit.body.moderation_status, 'pending');
+    assert.deepEqual([cappedEdit.body.moderation_status, cappedEdit.body.moderation_held], ['pending', false]);
+    await idle();
+    assert.equal(calls.text.length, textBeforeCap, 'no model call after the limit');
+    assert.equal(sql.prepare('SELECT status FROM PlaceRequest WHERE id = ?').get(cappedFirst.id).status, 'withdrawn');
+    assert.match(openRequest(capped.id).note, /次数已用完/);
+    assert.equal(jobStatus(capped.id), 'manual');
     delete process.env.PLACE_MODERATION_MAX_CHECKS;
 
     // 10. 删除复核中的地点：申请记为撤回
@@ -325,7 +387,7 @@ async function main() {
     const textCalls = () => calls.text.length;
     const placeRow = (id) => sql.prepare('SELECT * FROM Place WHERE id = ?').get(id);
     let before = textCalls();
-    const priceOnly = await call('PUT', `/places/${good.id}`, 'owner', { name: '好吃牛肉面', description: '招牌牛肉面，汤底浓，人均二十元', per_person_cost: 25 });
+    const priceOnly = await call('PUT', `/places/${good.id}`, 'owner', { name: '好吃牛肉面', description: '招牌牛肉面，汤底很浓，人均二十元左右', per_person_cost: 25 });
     assert.equal(priceOnly.status, 200, priceOnly.text);
     assert.equal(priceOnly.body.per_person_cost, 25);
     assert.equal(textCalls(), before, 'unchanged text is not sent to the model');
@@ -374,7 +436,7 @@ async function main() {
     assert.equal((await call('PUT', `/places/${good.id}`, 'admin', { name: '管理员改的电影院',no_experience:true })).status, 200);
     assert.equal(textCalls(), before);
     textBehavior = () => { throw new Error('upstream timed out'); };
-    const failedEdit = await call('PUT', `/places/${failing.id}`, 'owner', { description: '新写的描述：汤底浓郁，面条筋道' });
+    const failedEdit = await call('PUT', `/places/${failing.id}`, 'owner', { description: '新写的描述：汤底浓郁，面条很筋道有嚼劲' });
     textBehavior = null;
     assert.equal(failedEdit.status, 200);
     assert.equal(textCalls(), before + 1, 'edits are not retried while the user waits');
@@ -382,8 +444,114 @@ async function main() {
     assert.equal((await call('PUT', `/places/${failing.id}`, 'owner', { name: '关闭时改成电影院' })).status, 200);
     process.env.PLACE_MODERATION_ENABLED = 'true';
 
+    // 16. 描述字数不算标点和表情：在提交前就挡住
+    const tooShort = await call('POST', '/places', 'third', { name: '凑字数店', latitude: 23.1, longitude: 113.3, description: '好吃！'.repeat(7) });
+    assert.equal(tooShort.status, 400, tooShort.text);
+    assert.match(tooShort.body.error, /不算空格、标点和表情/);
+
+    // 17. 学校食堂与全国连锁：拦下等管理员；地方连锁、品类名放行；识别器失败放行；结论写进 PlaceChainCheck
+    const canteen = await create('third', { name: '三峡大学（中区）食堂', description: '二楼的热干面三块五，校外人员刷身份证可以进' });
+    const mcd = await create('third', { name: '麦当劳(体育西路店)', description: '新出的板烧鸡腿堡很好吃，早上的猪柳蛋堡也不错' });
+    const regional = await create('third', { name: '点都德(北京路店)', description: '虾饺和凤爪不错，周末早茶要排半小时' });
+    const lanzhou = await create('third', { name: '兰州拉面(天河店)', description: '牛肉面加蛋十五块，面条可以选毛细' });
+    const flaky = await create('third', { name: '故障连锁快餐', description: '炸鸡腿饭十八块，份量很足，出餐也很快' });
+    await idle();
+    assert.equal(statusOf(canteen.id), 'pending');
+    assert.deepEqual(JSON.parse(openRequest(canteen.id).moderation).decision.reasons, ['school']);
+    assert.equal(statusOf(mcd.id), 'pending');
+    const mcdRequest = openRequest(mcd.id);
+    assert.deepEqual(JSON.parse(mcdRequest.moderation).decision.reasons, ['chain']);
+    assert.match(mcdRequest.note, /全国连锁店（麦当劳）：描述 \d+ 字，图片 0 张/);
+    assert.equal(statusOf(regional.id), 'visible', 'regional chains pass');
+    assert.equal(statusOf(lanzhou.id), 'visible');
+    assert.equal(calls.chain.includes('兰州拉面(天河店)'), false, 'category names are decided by rule without the model');
+    assert.equal(statusOf(flaky.id), 'visible', 'a failed chain check passes');
+    assert.equal(JSON.parse(sql.prepare('SELECT report FROM PlaceModeration WHERE place_id = ?').get(flaky.id).report).chain.status, 'error');
+    const chainRow = (id) => sql.prepare('SELECT verdict, scope, source, status, name_key FROM PlaceChainCheck WHERE place_id = ?').get(id);
+    assert.deepEqual({ ...chainRow(mcd.id) }, { verdict: 'chain', scope: 'national', source: 'model', status: 'done', name_key: '麦当劳' });
+    assert.equal(chainRow(regional.id).scope, 'regional');
+    assert.equal(chainRow(lanzhou.id).source, 'rule');
+    assert.equal(chainRow(flaky.id), undefined, 'failures are not stored');
+    const chainTags = require('../../modules/places/services/placeChainTags');
+    const pendingChain = chainTags.selectPendingPlaces({ limit: 1000, now: Date.now() + 3600000 }).map((p) => p.id);
+    assert.equal(pendingChain.includes(regional.id), false, 'the tag worker reuses the stored verdict');
+    assert.equal(pendingChain.includes(flaky.id), true, 'and checks the failed one itself');
+
+    // 18. 创建者那一侧：小红点计数、地点行里的拦截原因（只给本人）
+    const { attentionPlaceCount, rejectedPlaceCount } = require('../../modules/accounts/services/userProfile');
+    assert.equal(attentionPlaceCount(users.third), 2, 'the canteen and the chain');
+    const overlayOwn = (await call('GET', '/places/overlay', 'third')).body.own;
+    assert.deepEqual(overlayOwn.find((p) => p.id === mcd.id).moderation_reasons, ['chain']);
+    const { listCreatorPlaces } = require('../../modules/places/services/creatorPlaces');
+    const mine = await listCreatorPlaces(users.third, users.third);
+    assert.deepEqual(mine.places.find((p) => p.id === canteen.id).moderation_reasons, ['school']);
+    assert.equal(mine.places.find((p) => p.id === regional.id).moderation_reasons, undefined, 'public places carry nothing');
+    const seenByAdmin = await listCreatorPlaces(users.third, users.admin);
+    assert.equal(seenByAdmin.places.some((p) => 'moderation_reasons' in p), false);
+
+    // 19. 被判为全国连锁后改名：旧申请立即撤回；AI 复查没再拦下也转人工确认，不自动公开
+    const renamedMcd = await call('PUT', `/places/${mcd.id}`, 'third', { name: '金拱门汉堡店' });
+    assert.equal(renamedMcd.body.moderation_status, 'checking');
+    assert.equal(sql.prepare('SELECT status FROM PlaceRequest WHERE id = ?').get(mcdRequest.id).status, 'withdrawn');
+    await idle();
+    assert.equal(statusOf(mcd.id), 'pending', 'not published automatically');
+    assert.equal(jobStatus(mcd.id), 'manual');
+    const carried = openRequest(mcd.id);
+    assert.deepEqual(JSON.parse(carried.moderation).decision, { flagged: true, reasons: ['chain'], carried_over: true });
+    assert.match(carried.note, /曾被判为全国连锁店/);
+    assert.equal(notified(mcd.id), 0);
+    assert.equal((await call('GET', `/places/${mcd.id}`, 'third')).body.moderation_held, false);
+    assert.equal(attentionPlaceCount(users.third), 1, 'the chain now waits for a human only');
+    // 中间夹一次别的原因也绕不过去：先被判连锁 → 改名后因描述简略又被拦 → 补好描述，仍转人工
+    const sneaky = await create('third', { name: '麦当劳(珠江新城店)', description: '新出的板烧鸡腿堡很好吃，早上的猪柳蛋堡也不错' });
+    await idle();
+    assert.equal(jobStatus(sneaky.id), 'flagged');
+    await call('PUT', `/places/${sneaky.id}`, 'third', { name: '汉堡小店', description: '好'.repeat(15) });
+    await idle();
+    assert.deepEqual([jobStatus(sneaky.id), JSON.parse(openRequest(sneaky.id).moderation).decision.reasons], ['flagged', ['brief']]);
+    await call('PUT', `/places/${sneaky.id}`, 'third', { description: '鸡腿堡二十块，薯条现炸，周末人多要排队' });
+    await idle();
+    assert.deepEqual([statusOf(sneaky.id), jobStatus(sneaky.id)], ['pending', 'manual'], 'the chain verdict is remembered across rechecks');
+    assert.deepEqual(JSON.parse(openRequest(sneaky.id).moderation).decision.reasons, ['chain']);
+    assert.equal((await call('DELETE', `/places/${sneaky.id}`, 'third')).status, 200);
+
+    // 学校食堂改了描述、复查仍被拦：新开一条申请，仍是需要处理
+    const canteenRequest = openRequest(canteen.id);
+    await call('PUT', `/places/${canteen.id}`, 'third', { description: '二楼的热干面三块五，校外人员刷身份证可以进，东门最近' });
+    await idle();
+    const canteenAgain = openRequest(canteen.id);
+    assert.ok(canteenAgain && canteenAgain.id !== canteenRequest.id);
+    assert.equal(sql.prepare('SELECT status FROM PlaceRequest WHERE id = ?').get(canteenRequest.id).status, 'withdrawn');
+    assert.equal(jobStatus(canteen.id), 'flagged');
+    assert.equal(attentionPlaceCount(users.third), 1);
+    assert.equal((await call('POST', `/place-requests/${canteenAgain.id}/review`, 'admin', { action: 'reject' })).status, 200);
+    assert.deepEqual([attentionPlaceCount(users.third), rejectedPlaceCount(users.third), jobStatus(canteen.id)], [1, 1, 'rejected']);
+
+    // 20. 改已公开地点的名字：改成全国连锁转修改申请；只改分店名不重新判断
+    const chainBefore = calls.chain.length;
+    assert.equal((await call('PUT', `/places/${regional.id}`, 'third', { name: '点都德(北京路二店)' })).status, 200);
+    assert.equal(calls.chain.length, chainBefore, 'same name apart from the branch: no new check');
+    const toChain = await call('PUT', `/places/${lanzhou.id}`, 'third', { name: '麦当劳(天河城店)' });
+    assert.deepEqual([toChain.status, toChain.body.reasons], [202, ['chain']]);
+    assert.equal(placeRow(lanzhou.id).name, '兰州拉面(天河店)');
+
+    // 21. 启动迁移：以前驳回后重新提交的地点记为 flagged，改成 manual；驳回的改成 rejected
+    const legacyRow = (name, status) => Number(sql.prepare(`INSERT INTO Place (name, description, latitude, longitude, creator_id, moderation_status)
+        VALUES (?, '鱼粥很鲜，人均三十', 23.5, 113.5, ?, ?)`).run(name, users.other, status).lastInsertRowid);
+    const legacyResubmit = legacyRow('旧的重新提交', 'pending');
+    const legacyRejected = legacyRow('旧的驳回', 'rejected');
+    for (const id of [legacyResubmit, legacyRejected]) {
+        sql.prepare("INSERT INTO PlaceModeration (place_id, source, status, checks, created_at, updated_at) VALUES (?, 'web', 'flagged', 1, 'x', 'x')").run(id);
+    }
+    sql.prepare("INSERT INTO PlaceRequest (place_id, requester_id, proposed, note, status, request_type) VALUES (?, ?, '{}', ?, 'pending', 'create')")
+        .run(legacyResubmit, users.other, moderation.RESUBMIT_NOTE);
+    assert.equal(attentionPlaceCount(users.other), 2);
+    require('../../modules/places/services/placeModerationSchema').initPlaceModerationSchema(sql);
+    assert.deepEqual([jobStatus(legacyResubmit), jobStatus(legacyRejected)], ['manual', 'rejected']);
+    assert.equal(attentionPlaceCount(users.other), 1, 'only the rejected one needs the creator');
+
     moderation.setClientsForTesting(null);
-    console.log('place moderation tests passed: rules, verdict parsing, prompt/doc sync, pass/flag/recheck/reject/resubmit/delete, images, failures, races, limits, admin and diary paths, visibility, deferred group pushes and owner edits held for review.');
+    console.log('place moderation tests passed: rules, description length, verdict parsing, prompt/doc sync, pass/flag/recheck/reject/resubmit/delete, images, school canteens, chains, failures, races, limits, sticky chain/school rechecks, held fields only for the creator, attention count, migration, admin and diary paths, visibility, deferred group pushes and owner edits held for review.');
 }
 
 main().catch((error) => {
