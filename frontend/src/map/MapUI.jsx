@@ -2624,9 +2624,11 @@ export default function MapUI(props) {
     };
 
     const companionSearching = compactSearch && searchExpanded;
+    // 按布局而不是平台判断：网页和 Android 窄屏的搜索框常驻在底栏上方，小伙伴站在它上面；
+    // iOS 紧凑搜索（原生控件不可用时的网页版）只有一条底栏
     let companionBottom = nativeChrome
         ? chrome.bottomOccupied + 4
-        : aboveBottomInset(platform === 'web' ? mobileFloatingBottom + (userFilter ? 52 : 0) : 52);
+        : aboveBottomInset(compactSearch ? 52 : mobileFloatingBottom + (userFilter ? 52 : 0));
     if (companionSearching) {
         // 旧原生壳只回传 72pt 工具栏。52pt 搜索输入框在其中垂直居中。
         companionBottom = nativeChrome
