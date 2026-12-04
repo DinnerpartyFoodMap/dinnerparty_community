@@ -743,6 +743,7 @@ function init() {
         require('../modules/ratings/services/algorithmSchema').initAlgorithmSchema(rawDb);
         require('../modules/qqbot/services/qqBotSchema').initQQBotSchema(rawDb);
         require('../modules/accounts/services/userLocation').initUserLocationSchema(rawDb);
+        require('../modules/accounts/services/profileLikes').initProfileLikeSchema(rawDb);
         require('../modules/accounts/services/phoneVerification').initPhoneVerificationSchema(rawDb);
         require('../modules/skins/services/skinSchema').initSkinSchema(rawDb);
         require('../modules/feedback/services/feedbackSchema').initFeedbackSchema(rawDb);

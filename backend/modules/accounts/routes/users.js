@@ -968,6 +968,12 @@ router.put('/me/taste', requireAuth, async (req, res, next) => {
 });
 
 // 住民主页：头像、六类餐饮偏好、上次定位的城市与两个小组件；relation 决定是否显示屏蔽 / 解除屏蔽
+router.post('/:id/likes', requireAuth, (req, res) => {
+    const result = require('../services/profileLikes').changeProfileLike(db._raw, req.user.id, req.params.id);
+    res.set('Cache-Control', 'no-store');
+    return result.error ? res.status(result.status).json({ error: result.error }) : res.json(result);
+});
+
 router.get('/:id/profile', attachViewer, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {

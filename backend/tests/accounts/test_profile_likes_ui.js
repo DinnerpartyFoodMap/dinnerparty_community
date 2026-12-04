@@ -1,0 +1,113 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { pathToFileURL } = require('node:url');
+const { randomUUID } = require('node:crypto');
+const express = require('express');
+const jwt = require('jsonwebtoken');
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-like-ui-'));
+process.env.DB_FILE = path.join(directory, 'ui.sqlite');
+process.env.LOG_TO_FILE = 'false'; process.env.LOG_TO_CONSOLE = 'false';
+require.cache[require.resolve('../../infrastructure/redis')] = { exports: { isReady: () => false } };
+const { db, init } = require('../../infrastructure/database');
+const { JWT_SECRET } = require('../../modules/accounts/services/jwtSecret');
+let browser, server, vite;
+async function main() {
+    init();
+    const actor = { id: randomUUID(), username: '验收住民' };
+    const target = { id: randomUUID(), username: '小林的美食足迹' };
+    for (const user of [actor, target]) db._raw.prepare('INSERT INTO User (id, username, password) VALUES (?, ?, ?)').run(user.id, user.username, 'unused');
+    const config = { actor, target, token: jwt.sign({ id: actor.id }, JWT_SECRET) };
+    const frontend = path.resolve(__dirname, '../../../frontend');
+    const { createServer } = await import(pathToFileURL(path.join(frontend, 'node_modules/vite/dist/node/index.js')).href);
+    vite = await createServer({ root: frontend, server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'warn' });
+    const app = express(); app.use(express.json()); app.use('/users', require('../../modules/accounts/routes/users'));
+    app.get('/__profile_likes', async (req, res) => res.type('html').send(await vite.transformIndexHtml(req.url,
+        `<!doctype html><html lang="zh-CN"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fonts/material-symbols.css"><style>body{margin:0;font-family:var(--font-sans)}</style></head><body><div id="root"></div><script>window.__PROFILE_CONFIG=${JSON.stringify(config)}</script><script type="module" src="/tests/integration/profile-likes-harness.jsx"></script></body></html>`)));
+    app.use(vite.middlewares);
+    server = await new Promise(resolve => { const running = app.listen(0, '127.0.0.1', () => resolve(running)); });
+    const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+    browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || 'msedge' });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/__profile_likes`);
+    await page.getByRole('heading', { name: target.username, exact: true }).waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const like = page.getByRole('button', { name: '点赞', exact: true });
+    const more = page.getByRole('button', { name: /^更多(?:功能)?$/ });
+    assert.equal(await like.evaluate(el => getComputedStyle(el).borderTopWidth), '0px');
+    assert.equal(await page.getByRole('menuitem', { name: '屏蔽并举报' }).count(), 0);
+    const snapshot = async name => {
+        if (!process.env.PROFILE_LIKE_ARTIFACT_DIR) return;
+        fs.mkdirSync(process.env.PROFILE_LIKE_ARTIFACT_DIR, { recursive: true });
+        await page.screenshot({ path: path.join(process.env.PROFILE_LIKE_ARTIFACT_DIR, `${name}.png`), fullPage: true });
+    };
+    await snapshot('desktop-before');
+    for (let count = 1; count <= 3; count++) {
+        await like.click();
+        await page.waitForFunction(count => document.querySelector('.fm-profile__like-count')?.textContent === String(count), count);
+    }
+    assert.ok(await like.evaluate(el => el.classList.contains('is-liked')));
+    assert.ok((await like.locator('.material-symbols-outlined').evaluate(el => getComputedStyle(el).fontVariationSettings)).includes('1'));
+    assert.equal(db._raw.prepare('SELECT COUNT(*) AS n FROM UserProfileLike').get().n, 3);
+    await snapshot('desktop-liked');
+    await more.click();
+    await page.getByRole('menuitem', { name: '屏蔽并举报', exact: true }).waitFor();
+    await snapshot('desktop-more');
+    await page.keyboard.press('Escape');
+    await page.getByRole('menuitem', { name: '屏蔽并举报', exact: true }).waitFor({ state: 'hidden' });
+    await page.locator('.fm-profile__name').click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: '更多功能', exact: true }).waitFor();
+    const rects = await Promise.all([like.boundingBox(), more.boundingBox()]);
+    assert.ok(rects[1].y >= rects[0].y + rects[0].height, '更多功能独占下一行');
+    assert.ok(rects[1].width > 300, '更多功能为通栏按钮');
+    assert.ok(await page.locator('.fm-profile__name').evaluate(el => el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).whiteSpace === 'nowrap'), '让出更多空间后名字单行完整显示');
+    await more.click();
+    await page.getByRole('menuitem', { name: '屏蔽并举报', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('menuitem', { name: '屏蔽并举报', exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await snapshot('mobile-liked');
+    for (let count = 4; count <= 10; count++) {
+        await like.click();
+        await page.waitForFunction(count => document.querySelector('.fm-profile__like-count')?.textContent === String(count), count);
+    }
+    await like.click();
+    await page.getByRole('status').filter({ hasText: '每天最多点 10 个赞' }).waitFor();
+    assert.equal(db._raw.prepare('SELECT COUNT(*) AS n FROM UserProfileLike').get().n, 10);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('.fm-profile__like-count')?.textContent === '10');
+    await page.evaluate(({ actor, token }) => window.__PROFILE_VIEW({ userId: actor.id, token }), config);
+    await page.getByRole('heading', { name: actor.username, exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: '不能给自己点赞' }).isDisabled(), true);
+    await snapshot('mobile-self');
+    await page.evaluate(target => window.__PROFILE_VIEW({ userId: target.id, token: null }), target);
+    await page.getByRole('button', { name: '点赞', exact: true }).waitFor();
+    await like.click();
+    assert.equal(await page.evaluate(() => window.__PROFILE_LOGIN_REQUESTED), true);
+    await page.evaluate(config => window.__PROFILE_VIEW({ userId: config.target.id, token: config.token }), config);
+    await like.waitFor();
+    let releaseRequest, requestStarted;
+    const held = new Promise(resolve => { releaseRequest = resolve; });
+    const started = new Promise(resolve => { requestStarted = resolve; });
+    await page.route(`**/users/${target.id}/likes`, async route => {
+        requestStarted(); await held;
+        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: '迟到的失败' }) });
+    });
+    await like.click(); await started;
+    await page.evaluate(() => window.__PROFILE_VIEW({ userId: null, token: null }));
+    await page.getByTestId('profile-closed').waitFor({ state: 'attached' });
+    const failed = page.waitForResponse(response => response.url().endsWith('/likes') && response.status() === 500);
+    releaseRequest(); await failed;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.getByText('迟到的失败', { exact: true }).count(), 0, '离开主页后不显示旧请求错误');
+    assert.deepEqual(errors, []);
+    console.log('主页点赞浏览器通过：重复赞、主题填充、更多屏蔽、日限额、刷新保持、自赞禁用、游客登录与窄屏');
+}
+main().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
+    await browser?.close(); await vite?.close();
+    if (server) await new Promise(resolve => server.close(resolve));
+    db._raw.close(); fs.rmSync(directory, { recursive: true, force: true });
+});

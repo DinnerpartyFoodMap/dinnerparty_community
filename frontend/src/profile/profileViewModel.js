@@ -6,6 +6,7 @@ import { imageThumbnailUrl } from '../platform/runtimeConfig.js';
 import { resolveAvatarUrl } from '../auth/avatarUrl.js';
 import { t } from '../i18n/index.js';
 import { attentionPlaceCount } from '../places/placeModeration.js';
+import { sfSymbol } from '../platform/iconRegistry.js';
 
 export const PROFILE_WIDGET_KINDS = Object.freeze(['recent', 'favorite']);
 // “调整小组件”里能关闭的：“我创建的地点”（recent）始终显示，只有“最喜欢”可以隐藏（后端同样只保存 favorite）
@@ -116,6 +117,10 @@ export function buildProfileViewModel(profile, { currentUser, tokenPresent, back
         avatarURL: resolveAvatarUrl(user, backendUrl, { serverFallback: true }),
         city: profile?.city ? t('profile:city', { city: profile.city }) : t('profile:cityUnknown'),
         self,
+        likeCount: profile?.likes?.count || 0,
+        myLikes: self ? 0 : profile?.likes?.mine || 0,
+        canLike: !self && profile?.likes?.can_like !== false,
+        likeSymbol: sfSymbol(profile?.likes?.mine > 0 && !self ? 'thumbUpFill' : 'thumbUp'),
         canEditTaste: canUseAccountActions,
         canEditWidgets: canUseAccountActions,
         canOpenCommunity: canUseAccountActions,
@@ -139,6 +144,9 @@ export function buildProfileViewModel(profile, { currentUser, tokenPresent, back
         labels: {
             ...labels,
             blockConfirm: t('profile:blockConfirm', { name }),
+            like: self ? t('profile:likes.self') : t('profile:likes.add'),
+            likeCount: t('profile:likes.count', { count: profile?.likes?.count || 0 }),
+            likeHint: t('profile:likes.hint'),
             blockedNote: t('profile:blockedNote'),
             tasteTitle: t('profile:taste.title'),
             tasteHint: t('profile:taste.hint'),

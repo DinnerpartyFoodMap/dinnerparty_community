@@ -1,5 +1,11 @@
 # 账号与访问
 
+## 主页点赞
+
+`POST /users/:id/likes` 需登录，每次新增 1 个赞，可重复给同一住民点赞，不可取消，不能赞自己。成功返回 `{ likes: { count, mine, remaining, can_like } }`，同结构也随 `GET /users/:id/profile` 返回。`count` 为该住民累计获赞数，`mine` 为查看者送出的数量，`remaining` 为当日剩余额度（游客为 null）。
+
+`services/profileLikes.js` 使用 SQLite immediate 事务同时写点赞和每日计数。按北京时间零点换日，每人每日全站总计最多 10 个；超限 429，自赞 400，不存在目标 404。没有取消接口。UserProfileLike 随任一相关住民注销级联清理；每日额度独立存在 UserProfileLikeDaily，删除被赞住民也不会返还点赞者额度。重复初始化不清空记录。测试入口：`node tests/accounts/test_profile_likes.js`、浏览器 `node tests/accounts/test_profile_likes_ui.js`。
+
 `GET /users/:id/profile` 支持匿名访问，返回住民名、头像 URL、观看者关系、城市、六类餐饮偏好，以及 `collection`、`recent`、`favorite` 三类预览，每类最多 5 个地点。收藏按公开设置返回，只有本人收到 `collection_visibility`。`favorite` 来自住民自己评为「均线之上」及以上的地点。`PUT /users/me/profile { widgets, hidden_widgets }` 保存地点栏的显隐。「我创建的地点」（`recent`）不能关闭（2026-11-20）：`hidden_widgets` 只保存 `favorite`，旧客户端发来的 `recent` 照常接受但不保存，旧数据里隐藏的 `recent` 读取时重新显示，访客也总能看到公开的创建地点。缺省设置下两栏都显示。`widgets` 保留旧版第二栏选择，旧客户端只更新这个字段时会保留显隐设置。`PUT /users/me/taste { axis, level }` 保存自己的偏好等级，`null` 恢复自动推断。访客的偏好数据不含收藏明细。屏蔽对象的主页不返回小组件。`GET /users/me` 的 `attention_place_count`（被 AI 拦下待管理员处理的 + 被驳回的地点数）用于头像和创建地点栏的小红点；`rejected_place_count`（只算被驳回的）保留给旧版 App，见 [地点初筛](../../places/doc/placeModeration.md#创建者看到的拦截原因)。 [六类餐饮偏好](../../preferences/doc/TASTE_AXES.md)
 
 `GET /users/:id/profile` 的布尔字段 `room` 表示当前登录查看者可打开对方的小伙伴页面。本人已入住且在功能开放范围内时为真，游客为假；互访遵守住民可见性、地图开关、封禁和双向屏蔽规则。 [小伙伴披露规则](../../rooms/doc/README.md#披露和取消)

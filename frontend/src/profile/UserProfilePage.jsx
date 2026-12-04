@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ScrollableView from '../components/layout/ScrollableView';
 import Button from '../components/primitives/Button';
 import PageHeading from '../components/layout/PageHeading';
@@ -7,7 +7,9 @@ import { useConfirm } from '../components/feedback/Confirm';
 import TasteRadar from './TasteRadar';
 import { axisLabel, normalizeTaste, SELF_LEVELS, selfLevelLabel, axisValueWord } from './tasteAxes';
 import { hiddenProfileWidgets, HIDEABLE_PROFILE_WIDGETS, PROFILE_WIDGET_KINDS, profileRejectedPlaceCount, profileWidgetEmpty, profileWidgetTitle } from './profileViewModel';
-import { fetchUserProfile, saveFavoriteVisibility, saveProfileWidgets, saveTasteLevel, setUserBlocked } from '../api/client';
+import { fetchUserProfile, likeUserProfile, saveFavoriteVisibility, saveProfileWidgets, saveTasteLevel, setUserBlocked } from '../api/client';
+import AnchoredPopover from '../components/overlay/AnchoredPopover';
+import { materialIcon } from '../platform/iconRegistry.js';
 import { userReportPrefill } from '../feedback/feedbackTypes';
 import { formatAverage, ratingTierFor, tierForAverage, tierLabel } from '../places/rating';
 import { imageThumbnailUrl } from '../platform/runtimeConfig';
@@ -27,20 +29,67 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
     const [selectedAxis, setSelectedAxis] = useState(null);
     const [editingWidgets, setEditingWidgets] = useState(null);
     const [busy, setBusy] = useState(false);
+    const [moreOpen, setMoreOpen] = useState(false);
+    const [moreBelow, setMoreBelow] = useState(false);
+    const headerRef = useRef(null);
+    const moreAnchor = useRef(null);
+    const viewerContext = useRef(null);
+    const loadRequest = useRef(null);
+    const mounted = useRef(true);
+    viewerContext.current = `${backendUrl}:${userId}:${token || ''}`;
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
 
     const load = useCallback(async () => {
+        loadRequest.current?.abort();
+        const controller = new AbortController();
+        loadRequest.current = controller;
         setLoading(true);
         setError('');
         try {
-            setProfile(await fetchUserProfile(backendUrl, userId, { token }));
+            const data = await fetchUserProfile(backendUrl, userId, { token, signal: controller.signal });
+            if (!controller.signal.aborted) setProfile(data);
         } catch (e) {
-            setError(e.status === 404 ? t('profile:notFound') : (e.message || t('profile:loadFailed')));
+            if (!controller.signal.aborted) setError(e.status === 404 ? t('profile:notFound') : (e.message || t('profile:loadFailed')));
         } finally {
-            setLoading(false);
+            if (!controller.signal.aborted) setLoading(false);
         }
     }, [backendUrl, userId, token]);
 
-    useEffect(() => { load(); }, [load]);
+    useEffect(() => {
+        setBusy(false); setMoreOpen(false); setProfile(null);
+        load();
+        return () => loadRequest.current?.abort();
+    }, [load]);
+
+    useLayoutEffect(() => {
+        const header = headerRef.current;
+        const more = moreAnchor.current;
+        if (!header || !more) { setMoreBelow(false); return; }
+        const name = header.querySelector('.fm-profile__name');
+        const avatar = header.querySelector('.fm-profile__avatar');
+        const like = header.querySelector('.fm-profile__like');
+        const measure = () => {
+            const range = document.createRange();
+            range.selectNodeContents(name);
+            const nameWidth = range.getBoundingClientRect().width;
+            const style = getComputedStyle(header);
+            const identityGap = parseFloat(getComputedStyle(avatar.parentElement).columnGap) || 0;
+            const available = header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            const required = avatar.getBoundingClientRect().width + identityGap + nameWidth
+                + (parseFloat(style.columnGap) || 0) + like.getBoundingClientRect().width
+                + (parseFloat(getComputedStyle(more).minWidth) || 44) + 4;
+            setMoreBelow(required > available + 1);
+        };
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(header); observer.observe(name); observer.observe(like);
+        let active = true;
+        document.fonts?.ready.then(() => { if (active) measure(); });
+        return () => { active = false; observer.disconnect(); };
+    }, [profile?.user?.id, profile?.user?.username, profile?.relation?.can_block]);
 
     if (loading && !profile) return <ProfileShell onBack={onBack}><div className="fm-profile__message" role="status">{t('common:status.loading')}</div></ProfileShell>;
     if (error && !profile) {
@@ -63,6 +112,20 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
     const axes = normalizeTaste(profile.taste);
     const axis = axes.find((item) => item.key === selectedAxis) || null;
     const avatar = resolveAvatarUrl(user, backendUrl, { defaultUrl: defaultAvatar });
+    const addLike = async () => {
+        if (self || busy) return;
+        if (!token) { onRequireAuth?.(); return; }
+        const context = viewerContext.current;
+        setBusy(true);
+        try {
+            const likes = await likeUserProfile(backendUrl, token, user.id);
+            if (mounted.current && context === viewerContext.current) setProfile(current => current?.user.id === user.id ? { ...current, likes } : current);
+        } catch (error) {
+            if (mounted.current && context === viewerContext.current) showTip(error.message || t('profile:likes.failed'));
+        } finally {
+            if (mounted.current && context === viewerContext.current) setBusy(false);
+        }
+    };
 
     const setBlocked = async (blocked) => {
         if (!token) { onRequireAuth?.(); return; }
@@ -120,7 +183,7 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
 
     return (
         <ProfileShell onBack={onBack}>
-            <header className="fm-profile__header">
+            <header ref={headerRef} className={`fm-profile__header${moreBelow ? ' is-more-below' : ''}`}>
                 <div className="fm-profile__identity">
                     <img className="fm-profile__avatar" src={avatar} alt="" onError={(event) => { event.currentTarget.src = defaultAvatar; }} />
                     <div className="fm-profile__identity-text">
@@ -133,11 +196,29 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
                 </div>
                 {self && token && onOpenCommunity && <Button className="fm-profile__header-action" variant="secondary" onClick={onOpenCommunity}>{t('journey:common.feature.community')}</Button>}
                 {/* 对方的小伙伴对你可见时（后端 profile.room）：去看 Ta 的小伙伴 */}
-                {!self && profile.room === true && !relation.blocked && onOpenRoom && <Button className="fm-profile__header-action" variant="secondary"
+                {!self && profile.room === true && !relation.blocked && onOpenRoom && <Button className="fm-profile__header-action fm-profile__visit-room" variant="secondary"
                     onClick={() => onOpenRoom(user.id)}>{t('companion:room.visit')}</Button>}
-                {relation.can_block && (relation.blocked
-                    ? <Button className="fm-profile__header-action" onClick={() => setBlocked(false)} disabled={busy}>{t('profile:unblock')}</Button>
-                    : <Button className="fm-profile__header-action" variant="destructive" onClick={() => setBlocked(true)} disabled={busy}>{t('profile:blockAndReport')}</Button>)}
+                <div className="fm-profile__header-controls">
+                    <button type="button" className={`fm-profile__like fm-pressable${profile.likes?.mine > 0 ? ' is-liked' : ''}`}
+                        aria-label={self ? t('profile:likes.self') : t('profile:likes.add')}
+                        title={t('profile:likes.hint')} disabled={self || busy} onClick={addLike}>
+                        <span className="material-symbols-outlined" aria-hidden="true">{materialIcon('thumbUp')}</span>
+                        <span className="fm-profile__like-count" aria-label={t('profile:likes.count', { count: profile.likes?.count || 0 })}>{profile.likes?.count || 0}</span>
+                    </button>
+                    {relation.can_block && <>
+                        <button ref={moreAnchor} type="button" className="fm-profile__more fm-pressable" aria-label={moreBelow ? t('profile:moreFeatures') : t('common:action.more')}
+                            aria-haspopup="menu" aria-expanded={moreOpen} disabled={busy} onClick={() => setMoreOpen(value => !value)}>
+                            <span className="material-symbols-outlined" aria-hidden="true">{materialIcon('profileMore')}</span>
+                            {moreBelow && <span>{t('profile:moreFeatures')}</span>}
+                        </button>
+                        <AnchoredPopover open={moreOpen} onClose={() => setMoreOpen(false)} anchorRef={moreAnchor}
+                            placement="bottom-end" label={t('common:action.more')} title={t('common:action.more')}>
+                            <Button variant="menu" full role="menuitem" disabled={busy} onClick={() => {
+                                setMoreOpen(false); void setBlocked(!relation.blocked);
+                            }}>{relation.blocked ? t('profile:unblock') : t('profile:blockAndReport')}</Button>
+                        </AnchoredPopover>
+                    </>}
+                </div>
             </header>
 
             <section className="fm-profile__widget fm-profile__radar-section" aria-label={t('profile:taste.title')}>

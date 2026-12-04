@@ -7,7 +7,8 @@ import {
     saveFavoriteVisibility,
     saveProfileWidgets,
     saveTasteLevel,
-    setUserBlocked
+    setUserBlocked,
+    likeUserProfile
 } from '../api/client.js';
 import { createNativeProfileSession } from '../platform/nativeProfile.js';
 import { nativeThemeColors } from '../theme/theme.js';
@@ -241,6 +242,16 @@ export default function useNativeProfile({
                 const data = await saveFavoriteVisibility(backendUrl, latest.current.token, values.isPublic);
                 profile = { ...profile, collection_visibility: data.is_public };
                 return { ok: true, profile: view(profile) };
+            }
+            if (type === 'likeProfile') {
+                const target = values.userId ? String(values.userId) : String(userId);
+                const nested = target !== String(userId);
+                const known = nested ? others.get(target) : profile;
+                const likes = await likeUserProfile(backendUrl, latest.current.token, target);
+                const data = known ? { ...known, likes } : { ...await fetchProfile(target), likes };
+                if (nested) others.set(target, data);
+                else profile = data;
+                return { ok: true, profile: view(data) };
             }
             if (type === 'setBlocked') {
                 const target = values.userId ? String(values.userId) : String(userId);

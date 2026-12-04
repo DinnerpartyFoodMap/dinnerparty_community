@@ -47,6 +47,23 @@ class FakePlugin {
     emit(name, data) { this.listeners.get(name)?.(data); }
 }
 
+assert.deepEqual(pickNativeProfileValues('likeProfile', {}), {});
+assert.deepEqual(pickNativeProfileValues('likeProfile', { userId: 'other-user', ignored: true }), { userId: 'other-user' });
+assert.equal(pickNativeProfileValues('likeProfile', { userId: '' }), null);
+assert.ok(PROFILE_EVENTS.includes('likeProfile'));
+{
+    const profile = { user: { id: 'target' }, likes: { count: 12, mine: 3, can_like: true } };
+    const liked = buildProfileViewModel(profile, { currentUser: { id: 'viewer' }, tokenPresent: true });
+    assert.equal(liked.likeCount, 12);
+    assert.equal(liked.myLikes, 3);
+    assert.equal(liked.likeSymbol, 'hand.thumbsup.fill');
+    assert.equal(liked.canLike, true);
+    const own = buildProfileViewModel(profile, { currentUser: { id: 'target' }, tokenPresent: true });
+    assert.equal(own.canLike, false);
+    assert.equal(own.myLikes, 0);
+    assert.equal(own.likeSymbol, 'hand.thumbsup');
+}
+
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 // 原生只接受白名单字段

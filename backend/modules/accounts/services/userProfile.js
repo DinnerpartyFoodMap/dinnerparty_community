@@ -5,6 +5,7 @@ const { getUserCity } = require('./userLocation');
 const { viewerRelation } = require('./userRelations');
 const { userTasteAxes } = require('../../preferences/services/tasteAxes');
 const { avatarColumns, avatarFields } = require('./userAvatar');
+const { readProfileLikes } = require('./profileLikes');
 
 // 住民主页（GET /users/:id/profile，见 ../doc/README.md）：头像、六类餐饮偏好雷达（preferences/services/tasteAxes.js）、上次定位的城市，
 // 以及固定的收藏、创建地点和最喜欢地点的预览。
@@ -62,6 +63,7 @@ async function getUserProfile(userId, viewer = null, database = db._raw) {
     const profile = {
         user: { id: user.id, username: user.username, ...avatarFields(user), created_time: user.created_time },
         relation,
+        likes: readProfileLikes(database, user.id, viewer?.id),
         city: getUserCity(user.id),
         taste: await userTasteAxes(user.id, database),
         ...readWidgetSettings(user.profile_widgets),

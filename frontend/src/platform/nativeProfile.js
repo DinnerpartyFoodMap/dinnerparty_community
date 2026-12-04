@@ -12,7 +12,7 @@ export const PROFILE_EVENTS = Object.freeze([
     'setTasteLevel', 'saveWidgets', 'setBlocked', 'setCollectionVisibility', 'reload',
     'loadProfile', 'loadCommunity', 'loadCommunitySettings', 'saveCommunitySettings', 'clearInteractions',
     'loadCompanion', 'setCompanionEnabled', 'chooseCompanion', 'openSettings', 'roomNavigate', 'loadRoom', 'reportUser',
-    'editCompanion'
+    'editCompanion', 'likeProfile'
 ]);
 const TASTE_AXES = ['homestyle', 'noodles', 'hotpotBbq', 'dessert', 'drinks', 'foreign'];
 const WIDGET_KINDS = ['collection', 'recent', 'favorite'];
@@ -23,6 +23,11 @@ const clip = (value, limit) => (typeof value === 'string' ? value.slice(0, limit
 /** 只保留白名单字段；level 为 1–4 或 null（回到自动推断）。 */
 export function pickNativeProfileValues(type, values) {
     if (!values || typeof values !== 'object') return null;
+    if (type === 'likeProfile') {
+        if (values.userId === undefined) return {};
+        const userId = clip(values.userId, 64);
+        return userId ? { userId } : null;
+    }
     if (type === 'setTasteLevel') {
         const key = clip(values.key, 24);
         if (!TASTE_AXES.includes(key)) return null;

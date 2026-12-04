@@ -1,5 +1,13 @@
 {
   "title": "住民主页",
+  "moreFeatures": "更多功能",
+  "likes": {
+    "add": "点赞",
+    "self": "不能给自己点赞",
+    "count": "{{count}} 个赞",
+    "hint": "每天最多点 10 个赞，可重复点赞，不可取消",
+    "failed": "点赞失败，请稍后重试"
+  },
   "loadFailed": "住民主页加载失败",
   "notFound": "这位住民不存在",
   "retry": "重试",

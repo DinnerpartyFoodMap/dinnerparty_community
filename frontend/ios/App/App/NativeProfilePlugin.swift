@@ -446,6 +446,10 @@ final class NativeProfileModel: ObservableObject {
         let rejectedPlaceCount: Int
         let collectionVisibility: Bool?
         let canBlock: Bool
+        let likeCount: Int
+        let myLikes: Int
+        let canLike: Bool
+        let likeSymbol: String
         let blocked: Bool
         let canOpenRoom: Bool
         let widgets: [String]
@@ -576,6 +580,10 @@ final class NativeProfileModel: ObservableObject {
             rejectedPlaceCount: max(0, (object["rejectedPlaceCount"] as? NSNumber)?.intValue ?? 0),
             collectionVisibility: object["collectionVisibility"] as? Bool,
             canBlock: (object["canBlock"] as? Bool) ?? false,
+            likeCount: max(0, (object["likeCount"] as? NSNumber)?.intValue ?? 0),
+            myLikes: max(0, (object["myLikes"] as? NSNumber)?.intValue ?? 0),
+            canLike: (object["canLike"] as? Bool) ?? false,
+            likeSymbol: object["likeSymbol"] as? String ?? "hand.thumbsup",
             blocked: (object["blocked"] as? Bool) ?? false,
             canOpenRoom: (object["canOpenRoom"] as? Bool) ?? false,
             widgets: (object["widgets"] as? JSArray ?? []).compactMap { $0 as? String },
@@ -621,7 +629,7 @@ final class NativeProfileModel: ObservableObject {
         guard !busy else { return }
         busy = true
         var values = values
-        if let userId, type == "setBlocked" { values["userId"] = userId }
+        if let userId, type == "setBlocked" || type == "likeProfile" { values["userId"] = userId }
         session.request(type, values: values, timeout: seconds) { [weak self] ok, message, payload in
             self?.complete(type: type, blocked: blocked, ok: ok, message: message, payload: payload)
         }
@@ -659,6 +667,11 @@ final class NativeProfileModel: ObservableObject {
 
     func setBlocked(_ blocked: Bool) {
         start("setBlocked", values: ["blocked": blocked], blocked: blocked)
+    }
+
+    func likeProfile() {
+        guard view.canLike else { return }
+        start("likeProfile", values: [:])
     }
 
     func setCollectionVisibility(_ isPublic: Bool) {
@@ -1820,6 +1833,7 @@ private struct NativeProfilePage: View {
                         Text(model.view.name)
                             .font(.title3.weight(.semibold))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         HStack(spacing: 4) {
                             Image(systemName: "location.fill")
                                 .font(.caption2)
@@ -1830,6 +1844,7 @@ private struct NativeProfilePage: View {
                                 .lineLimit(1)
                         }
                     }
+                    .layoutPriority(1)
                     Spacer(minLength: 0)
                     if model.view.canOpenCommunity {
                         Button {
@@ -1845,6 +1860,20 @@ private struct NativeProfilePage: View {
                         .buttonStyle(.plain)
                         .fixedSize()
                     }
+                    Button { model.likeProfile() } label: {
+                        HStack(spacing: FM.Space.s1) {
+                            Image(systemName: model.view.likeSymbol).font(.system(size: 24))
+                            Text(String(model.view.likeCount)).font(.footnote).monospacedDigit()
+                        }
+                        .foregroundStyle(model.view.myLikes > 0 ? session.tint : Color.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.busy || !model.view.canLike)
+                    .accessibilityLabel(model.text("like", "点赞"))
+                    .accessibilityValue(model.text("likeCount", ""))
+                    .accessibilityHint(model.text("likeHint", ""))
                 }
                 if model.view.canOpenRoom {
                     Button {

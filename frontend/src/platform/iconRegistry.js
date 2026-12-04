@@ -52,6 +52,7 @@ const ICONS = Object.freeze({
     // 评价四档（设计参考 1.4）
     thumbUp: ['thumb_up', 'hand.thumbsup'],
     thumbUpFill: ['thumb_up', 'hand.thumbsup.fill'],
+    profileMore: ['more_horiz', 'ellipsis'],
     thumbDown: ['thumb_down', 'hand.thumbsdown'],
     thumbDownFill: ['thumb_down', 'hand.thumbsdown.fill'],
     // 账号与住民

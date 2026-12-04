@@ -478,6 +478,15 @@ export async function fetchUserProfile(backendUrl, userId, { token, signal } = {
     return data;
 }
 
+export async function likeUserProfile(backendUrl, token, userId) {
+    const res = await fetch(`${backendUrl}/users/${encodeURIComponent(userId)}/likes`, {
+        method: 'POST', ...authHeaders(token)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(data.error || t('profile:likes.failed')), { status: res.status });
+    return data.likes;
+}
+
 export async function fetchProfileFavorites(backendUrl, userId, { token, signal } = {}) {
     const res = await fetch(`${backendUrl}/users/${encodeURIComponent(userId)}/favorites`, { signal, cache: 'no-store', ...authHeaders(token) });
     const data = await res.json().catch(() => ({}));
