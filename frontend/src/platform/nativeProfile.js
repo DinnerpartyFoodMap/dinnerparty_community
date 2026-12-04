@@ -110,8 +110,8 @@ export function pickNativeProfileValues(type, values) {
     return null;
 }
 
-/** 回传原生的视图模型：只转发这几个对象 */
-const RESPONSE_MODELS = ['profile', 'community', 'companion', 'room'];
+/** 回传原生的视图模型：只转发这几个对象。NativeProfilePlugin.swift 的 respond 按同一份名单取（test-native-profile.mjs 比对） */
+export const RESPONSE_MODELS = Object.freeze(['profile', 'community', 'companion', 'room']);
 
 // 每次打开都有独立 id：关闭旧主页不会收起新主页，异步完成后不再处理已经离开的主页。
 export function createNativeProfileSession(plugin, snapshot, { onEvent, onBack, onOpenPlace, onOpenCommunity, onAction, onError, retryDelay = 100 }) {

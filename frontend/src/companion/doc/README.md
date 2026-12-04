@@ -41,7 +41,7 @@
   - 熟悉的小伙伴、口味像你的小伙伴。
 - **大头照**：后端给站内路径（`/api/skins/packs/avatar/<grant>`）或 `null`；`fetchRoomDay` / `fetchRoomNeighbors` 补上接口地址（`roomAvatarUrl`），`null` 用饭桶的 `avatar.png`。
 - **iOS**：
-  - 别人的小伙伴是原生主页里推入的页面（路由 `.room(userId)`，`NativeOtherRoomView`），数据由事件 `loadRoom { userId, date, filter }` 取，网页用 `buildOtherRoomNativeModel` 算好回传 `room`。
+  - 别人的小伙伴是原生主页里推入的页面（路由 `.room(userId)`，`NativeOtherRoomView`），数据由事件 `loadRoom { userId, date, filter }` 取，网页用 `buildOtherRoomNativeModel` 算好回传 `room`。原生 `respond` 只转发 `NativeProfilePlugin.responseModels` 里的模型，名单要和 `nativeProfile.js` 的 `RESPONSE_MODELS` 一致（`test:native-panels` 比对）；2026-12-04 前漏了 `room`，这一页一直显示加载失败。
   - 推入它的地方：别人主页的「去看 Ta 的小伙伴」（视图模型 `canOpenRoom`）、时间线头像（行里的 `avatars` 带 `userId`）、自己小伙伴页的熟悉的小伙伴和口味像你的小伙伴（快照 `friends` / `neighbors`）。点主人名回到对方主页（上一页就是时直接返回）。
   - 举报是事件 `reportUser`，网页打开预填的举报表，原生先收起主页；屏蔽走 `setBlocked`，带 `report: false` 时只屏蔽不打开举报，成功后退回上一页。
   - 组标题带店时（行的 `placeId`）点了回地图开这家店（结束动作 `openPlace`）。

@@ -4,7 +4,8 @@ import {
     createNativeProfileSession
 } from '../../../src/platform/nativeProfile.js';
 import { buildOtherRoomNativeModel, buildRoomNativeModel } from '../../../src/companion/roomNativeModel.js';
-import { PROFILE_ACTIONS, PROFILE_EVENTS } from '../../../src/platform/nativeProfile.js';
+import { PROFILE_ACTIONS, PROFILE_EVENTS, RESPONSE_MODELS } from '../../../src/platform/nativeProfile.js';
+import { readFileSync } from 'node:fs';
 import {
     buildProfileViewModel,
     profileSelfLevels,
@@ -523,6 +524,14 @@ assert.equal(pickNativeProfileValues('editCompanion', {}), null);
 
 // 别人的小伙伴：原生推入页的取数、举报白名单，只屏蔽不打开举报
 assert.ok(PROFILE_EVENTS.includes('loadRoom') && PROFILE_EVENTS.includes('reportUser'));
+{
+    // 原生 respond 只取名单里的模型：漏了 room 时别人的小伙伴页拿不到数据，一直显示加载失败
+    const swift = readFileSync(new URL('../../../ios/App/App/NativeProfilePlugin.swift', import.meta.url), 'utf8');
+    const list = swift.match(/static let responseModels = \[([^\]]*)\]/);
+    assert.ok(list, 'Swift 有 responseModels 名单');
+    assert.deepEqual([...list[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort(), [...RESPONSE_MODELS].sort());
+    assert.ok(swift.includes('for key in NativeProfilePlugin.responseModels'), 'respond 按名单转发');
+}
 assert.deepEqual(pickNativeProfileValues('loadRoom', { userId: 'u-2', date: '', filter: 'meets', extra: 1 }), { userId: 'u-2', date: null, filter: 'meets' });
 assert.equal(pickNativeProfileValues('loadRoom', { date: '2026-11-24' }), null, '必须带住民编号');
 assert.equal(pickNativeProfileValues('loadRoom', { userId: '../me', date: '' }), null);

@@ -489,6 +489,13 @@ async function main() {
     assert.equal(neighbors.body.neighbors.length, 5);
     assert.deepEqual(Object.keys(neighbors.body.neighbors[0]).sort(), ['avatar', 'name', 'owner_name', 'user_id']);
     assert.ok(neighbors.body.neighbors.every(({ user_id }) => neighborIds.includes(user_id)));
+    // 列出来的每一只都能点进去看时间线
+    for (const { user_id } of neighbors.body.neighbors) {
+        const visit = await api(`/api/rooms/${user_id}/day`, { who: 'viewer' });
+        assert.equal(visit.status, 200, `口味像你的小伙伴 ${user_id} 能打开`);
+        assert.equal(visit.body.owner.user_id, user_id);
+        assert.ok(Array.isArray(visit.body.events));
+    }
     sql.prepare("UPDATE MapConsent SET discovery = 0 WHERE user_id = ?").run(ids.viewer);
     assert.deepEqual((await api('/api/rooms/me/neighbors', { who: 'viewer' })).body, { neighbors: [] });
     sql.prepare("UPDATE MapConsent SET discovery = 1 WHERE user_id = ?").run(ids.viewer);

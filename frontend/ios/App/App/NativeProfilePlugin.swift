@@ -153,14 +153,18 @@ public class NativeProfilePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// 网页处理完请求后回传最新视图模型（主页 / 同好 / 小伙伴）
+    /// 网页回传的视图模型名单，和 nativeProfile.js 的 RESPONSE_MODELS 一致（测试比对）。
+    /// room 是别人的小伙伴页（loadRoom）：漏掉它时那一页永远显示加载失败
+    static let responseModels = ["profile", "community", "companion", "room"]
+
+    /// 网页处理完请求后回传最新视图模型（主页 / 同好 / 小伙伴 / 别人的小伙伴）
     @objc func respond(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             defer { call.resolve() }
             guard let id = call.getString("id"), id == self.requestID,
                   let requestId = call.getString("requestId") else { return }
             var payload: JSObject = [:]
-            for key in ["profile", "community", "companion"] {
+            for key in NativeProfilePlugin.responseModels {
                 if let object = call.getObject(key) { payload[key] = object }
             }
             self.session?.finish(requestId: requestId, ok: call.getBool("ok", false),
