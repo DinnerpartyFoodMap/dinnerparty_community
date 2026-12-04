@@ -302,6 +302,7 @@
       "venues": "展会场馆",
       "tasteAxes": "店铺口味分类",
       "qqWhitelist": "QQ 白名单",
+      "qqBindings": "QQ 机器人绑定",
       "notices": "公告",
       "exhibitions": "展会",
       "skinCodes": "角色与皮肤兑换码",
@@ -537,5 +538,39 @@
     "nativeKeepNo": "不留",
     "nativeMerged": "已并入，改了 {{count}} 家店的标签",
     "nativeAxesSaved": "已保存，{{count}} 家店的口味轴变了"
+  },
+  "qqBindings": {
+    "intro": "住民在群里申请的 QQ 绑定。群里的管理员可以直接按核对卡上的按钮处理，这里用来补处理和解绑。改绑必须先在这里解绑，再让住民重新绑定。",
+    "all": "全部",
+    "searchPlaceholder": "按 QQ 号查",
+    "invalidQq": "QQ 号是 5–15 位数字",
+    "empty": "没有符合条件的绑定",
+    "loadFailed": "读取 QQ 绑定失败",
+    "actionFailed": "操作失败，请刷新后再试",
+    "done": "已处理",
+    "approve": "通过",
+    "reject": "驳回",
+    "revoke": "解绑",
+    "confirmApprove": "确认通过 #{{id}}？请先核对申请人的 QQ 号确实是 {{qq}}。",
+    "confirmReject": "驳回 #{{id}}？",
+    "confirmRevoke": "解除 QQ {{qq}} 的机器人绑定？解绑后此人需要重新绑定才能使用机器人。",
+    "col": {
+      "applicant": "群昵称",
+      "resident": "住民",
+      "source": "方式",
+      "status": "状态",
+      "time": "时间"
+    },
+    "source": {
+      "self": "网站绑定码",
+      "review": "管理员核对"
+    },
+    "status": {
+      "pending": "待核对",
+      "verified": "已绑定",
+      "rejected": "已驳回",
+      "revoked": "已解绑",
+      "expired": "已过期"
+    }
   }
 }

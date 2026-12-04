@@ -105,12 +105,13 @@ function isForwardMessage(message) {
 }
 
 class NotificationWorker {
-    constructor({ client, getConfig, logger, now = () => new Date(), resolveRegions = ensurePlaceRegions }) {
+    constructor({ client, getConfig, logger, now = () => new Date(), resolveRegions = ensurePlaceRegions, delivery = null }) {
         this.client = client;
         this.getConfig = getConfig;
         this.logger = logger;
         this.now = now;
         this.resolveRegions = resolveRegions;
+        this.delivery = delivery;
         this.timer = null;
         this.running = false;
         this.again = false;
@@ -154,26 +155,29 @@ class NotificationWorker {
 
     async runOnce() {
         if (!this.client.connected) return;
-        await this.verifyUnknown();
+        if (!this.delivery) await this.verifyUnknown();
         // Switching pushes off, or dropping a group, holds its queued tasks instead of sending them.
         const { enabled, groupIds } = this.getConfig().notify;
         if (!enabled) return;
         const now = this.now();
         // Only tasks queued before the current half hour began; retries also wait for their own time.
+        if (!groupIds.length) return;
         const due = sql.prepare(`SELECT * FROM QQBotNotification WHERE status = 'pending' AND next_attempt_at <= ? AND created_at < ?
-            ORDER BY next_attempt_at, id LIMIT 200`).all(iso(now), iso(slotStart(now))).filter((task) => groupIds.includes(task.group_id));
+            AND group_id IN (${groupIds.map(() => '?').join(',')}) ORDER BY next_attempt_at, id LIMIT 200`)
+            .all(iso(now), iso(slotStart(now)), ...groupIds);
         const byGroup = new Map();
         for (const task of due) {
             if (!byGroup.has(task.group_id)) byGroup.set(task.group_id, []);
             byGroup.get(task.group_id).push(task);
         }
+        const batchSize = this.delivery?.batchSize ?? MAX_PER_FORWARD;
         for (const [groupId, tasks] of byGroup) {
-            for (let i = 0; i < tasks.length; i += MAX_PER_FORWARD) {
+            for (let i = 0; i < tasks.length; i += batchSize) {
                 if (!this.client.connected) return;
-                await this.sendBatch(groupId, tasks.slice(i, i + MAX_PER_FORWARD));
+                await this.sendBatch(groupId, tasks.slice(i, i + batchSize));
             }
         }
-        await sendDueDiaryNotifications({ client: this.client, groupIds, logger: this.logger, now: this.now });
+        await sendDueDiaryNotifications({ client: this.client, groupIds, logger: this.logger, now: this.now, sendDiary: this.delivery?.sendDiary });
     }
 
     async sendBatch(groupId, tasks) {
@@ -196,16 +200,17 @@ class NotificationWorker {
         if (!live.length) return;
 
         // Claim the batch; another worker tick cannot pick it up while it is "sending".
-        const claim = sql.prepare("UPDATE QQBotNotification SET status = 'sending', attempts = attempts + 1, attempted_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'");
-        const claimed = sql.transaction(() => live.filter((task) => claim.run(time, time, task.id).changes === 1))();
+        const claim = sql.prepare("UPDATE QQBotNotification SET status = 'sending', attempts = attempts + 1, attempted_at = ?, updated_at = ?, transport = ? WHERE id = ? AND status = 'pending'");
+        const claimed = sql.transaction(() => live.filter((task) => claim.run(time, time, this.delivery ? 'official' : 'napcat', task.id).changes === 1))();
         if (!claimed.length) return;
 
         const gap = GROUP_SEND_GAP_MS - (Date.now() - (this.lastSentAt.get(groupId) || 0));
         if (gap > 0) await sleep(gap);
-        const payload = buildForward(groupId, claimed.map((task) => places.get(task.place_id)), this.client.selfId);
+        const batch = claimed.map((task) => places.get(task.place_id));
         const ids = claimed.map((task) => task.id);
         try {
-            const result = await this.client.call('send_group_forward_msg', payload, { timeoutMs: SEND_TIMEOUT_MS });
+            const result = this.delivery ? await this.delivery.sendPlaces(groupId, batch) :
+                await this.client.call('send_group_forward_msg', buildForward(groupId, batch, this.client.selfId), { timeoutMs: SEND_TIMEOUT_MS });
             this.lastSentAt.set(groupId, Date.now());
             this.mark(ids, { status: 'sent', message_id: result && result.message_id != null ? String(result.message_id) : null, last_error: null });
             this.logger.info('QQ new-place notification sent', { event: 'qqbot.notify.sent', groupId, placeIds: claimed.map((t) => t.place_id) });
@@ -248,7 +253,7 @@ class NotificationWorker {
     // Found → sent; not found → stays "unknown" for an administrator to retry or mark.
     async verifyUnknown() {
         const cutoff = iso(new Date(this.now().getTime() - UNKNOWN_CHECK_AFTER_MS));
-        const rows = sql.prepare(`SELECT * FROM QQBotNotification WHERE status = 'unknown' AND updated_at <= ?
+        const rows = sql.prepare(`SELECT * FROM QQBotNotification WHERE status = 'unknown' AND transport = 'napcat' AND updated_at <= ?
             AND (last_error IS NULL OR last_error NOT LIKE '%已核对%') ORDER BY id LIMIT 50`).all(cutoff);
         const byGroup = new Map();
         rows.forEach((row) => byGroup.set(row.group_id, [...(byGroup.get(row.group_id) || []), row]));

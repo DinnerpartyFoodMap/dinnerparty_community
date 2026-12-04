@@ -128,6 +128,51 @@ function initQQBotSchema(db) {
     // When a push batch was handed to NapCat; an unconfirmed send is matched against the group history by this time.
     const notificationColumns = db.prepare('PRAGMA table_info(QQBotNotification)').all().map((column) => column.name);
     if (!notificationColumns.includes('attempted_at')) db.exec('ALTER TABLE QQBotNotification ADD COLUMN attempted_at TEXT');
+    if (!notificationColumns.includes('transport')) db.exec("ALTER TABLE QQBotNotification ADD COLUMN transport TEXT NOT NULL DEFAULT 'napcat'");
+
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS QQBotBinding (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        openid TEXT NOT NULL, qq TEXT NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL,
+        group_openid TEXT NOT NULL, group_id TEXT NOT NULL, applicant_nickname TEXT NOT NULL,
+        challenge_id TEXT, card_message_id TEXT,
+        decided_by_openid TEXT, decided_by_user_id TEXT, decided_via TEXT, reject_reason TEXT,
+        created_at TEXT NOT NULL, decided_at TEXT, expires_at TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_qqbot_binding_verified_openid ON QQBotBinding(openid) WHERE status = 'verified';
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_qqbot_binding_verified_qq ON QQBotBinding(qq) WHERE status = 'verified';
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_qqbot_binding_pending ON QQBotBinding(openid) WHERE status = 'pending';
+      CREATE INDEX IF NOT EXISTS idx_qqbot_binding_status_qq ON QQBotBinding(status, qq);
+      CREATE TABLE IF NOT EXISTS QQBotGroupRole (
+        group_openid TEXT NOT NULL, member_openid TEXT NOT NULL, role TEXT NOT NULL, seen_at TEXT NOT NULL,
+        PRIMARY KEY (group_openid, member_openid)
+      );
+      CREATE TABLE IF NOT EXISTS QQBotSeenGroup (
+        group_openid TEXT PRIMARY KEY, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS QQChallenge (
+        id TEXT PRIMARY KEY, purpose TEXT NOT NULL, qq TEXT NOT NULL, user_id TEXT,
+        code_hash TEXT NOT NULL, poll_token_hash TEXT, status TEXT NOT NULL, claimed_openid TEXT,
+        binding_id INTEGER, issued_code TEXT, issued_code_expires_at TEXT,
+        ip TEXT, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, verified_at TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_qq_challenge_active_code ON QQChallenge(code_hash) WHERE status IN ('waiting', 'pending_admin', 'verified');
+      CREATE INDEX IF NOT EXISTS idx_qq_challenge_qq_purpose ON QQChallenge(qq, purpose, status);
+      CREATE INDEX IF NOT EXISTS idx_qq_challenge_created ON QQChallenge(created_at);
+      CREATE INDEX IF NOT EXISTS idx_qq_challenge_binding ON QQChallenge(binding_id);
+      CREATE TABLE IF NOT EXISTS QQChallengeMiss (
+        openid TEXT NOT NULL, attempted_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_qq_challenge_miss_openid ON QQChallengeMiss(openid, attempted_at);
+    `);
+    if (!db.prepare('PRAGMA table_info(User)').all().some(({ name }) => name === 'qq_openid')) {
+        db.exec('ALTER TABLE User ADD COLUMN qq_openid TEXT');
+    }
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_user_qq_openid ON User(qq_openid) WHERE qq_openid IS NOT NULL');
+    if (!db.prepare('PRAGMA table_info(QQVerificationCode)').all().some(({ name }) => name === 'challenge_id')) {
+        db.exec('ALTER TABLE QQVerificationCode ADD COLUMN challenge_id TEXT');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_qq_verification_challenge ON QQVerificationCode(challenge_id) WHERE challenge_id IS NOT NULL');
 }
 
 module.exports = { initQQBotSchema };

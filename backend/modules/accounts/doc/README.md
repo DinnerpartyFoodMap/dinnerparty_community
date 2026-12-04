@@ -1,5 +1,12 @@
 # 账号与访问
 
+## 群内 QQ 验证与绑定
+
+- `POST /users/qq-challenge {qq, purpose}` 接受 `register` 和 `reset_password`。返回 `challengeId`、`pollToken`、六位数字 `code`、`command`、`expiresIn: 600` 和 `groupLabel`。注册先检查 QQ 是否已被住民使用，管理员审核通过时才加白名单。找回要求 QQ 对应恰好一位住民，且发指令的 openid 已验证并绑定该 QQ。
+- `GET /users/qq-challenge/:id` 和 `DELETE /users/qq-challenge/:id` 用 `X-Poll-Token` 鉴权。状态有 `waiting`、`pending_admin`、`verified`、`rejected`、`expired`、`cancelled`、`used`。首次注册可进入 24 小时核对期。通过后 30 分钟内，轮询返回当前有效的 `verificationCode`，过期或失效则换发。网页提交短信发码、注册或密码重置前再轮询一次。注册和重置的写事务消费对应码并关闭挑战。
+- `POST /users/me/qq-bind-code` 需登录且账号已填 QQ，返回 `code`、`command`、`expiresIn: 600` 和 `groupLabel`。新码使旧码失效。`GET /users/me/qq-binding` 返回 `{bound,pendingCode}`。`GET /users/me` 返回 `user.qq_bot_bound`。这些响应只公开绑定状态。
+- 群内挑战的 QQ / IP / 全站配额独立记录。旧客户端仍使用 `/users/verification-code` 和 NapCat 私信验证。后台 `manage_invites` 住民可在 `/admin/qq-bot/bindings` 按状态和 QQ 查绑定，并调用 `/:id/approve`、`/:id/reject`、`/:id/revoke`。审批和撤销写入 `AdminAudit`。账号注销保留 QQ 与 openid 绑定记录。
+
 ## 主页点赞
 
 `POST /users/:id/likes` 需登录，每次新增 1 个赞，可重复给同一住民点赞，不可取消，不能赞自己。成功返回 `{ likes: { count, mine, remaining, can_like } }`，同结构也随 `GET /users/:id/profile` 返回。`count` 为该住民累计获赞数，`mine` 为查看者送出的数量，`remaining` 为当日剩余额度（游客为 null）。

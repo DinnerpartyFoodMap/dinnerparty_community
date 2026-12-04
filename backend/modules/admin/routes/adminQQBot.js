@@ -7,6 +7,7 @@ const { retryNotification, markNotificationSent } = require("../../qqbot/runtime
 const { wakeNotificationWorker } = require("../../places/services/placeNotifications");
 const randomCenter = require("../../qqbot/runtime/randomCenter");
 const botConfig = require("../../qqbot/runtime/config");
+const bindings = require("../../qqbot/official/bindings");
 
 // QQ Bot operations: connection, whitelist sync results (incl. dry-run diff),
 // and new-place notifications. Failed and unknown deliveries are listed separately.
@@ -14,6 +15,31 @@ router.get("/status", requireAdmin("manage_invites"), (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json(getQQBotStatus());
 });
+
+router.get('/bindings', requireAdmin('manage_invites'), (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const { status, qq } = req.query;
+    if ((status && !['pending', 'verified', 'rejected', 'revoked', 'expired'].includes(status)) ||
+        (qq && (typeof qq !== 'string' || !/^\d{5,15}$/.test(qq)))) {
+        return res.status(400).json({ error: '绑定状态或 QQ 号无效' });
+    }
+    return res.json({ bindings: bindings.listBindings({ status: status || null, qq: qq || null }) });
+});
+
+for (const action of ['approve', 'reject', 'revoke']) {
+    router.post(`/bindings/:id/${action}`, requireAdmin('manage_invites'), (req, res, next) => {
+        const id = Number(req.params.id);
+        if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: '绑定编号无效' });
+        const reason = action === 'reject' && typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) || null : null;
+        try {
+            const result = bindings.decide({ id, action, reason, actor: { via: 'web', userId: req.user.id } });
+            return res.json({ status: result.status });
+        } catch (error) {
+            if (!(error instanceof bindings.ChallengeError)) return next(error);
+            return res.status(error.status).json({ code: error.code, error: error.message });
+        }
+    });
+}
 
 router.post("/sync", requireAdmin("manage_invites"), async (req, res) => {
     const bot = getQQBot();

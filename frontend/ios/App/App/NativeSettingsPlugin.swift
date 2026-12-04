@@ -367,6 +367,10 @@ final class NativeSettingsStore: ObservableObject {
     let phone: String?
     /// 网页包支持 phone 动作（下发了 phoneTitle）时才显示“绑定手机号”
     let phoneAvailable: Bool
+    /// QQ 机器人是否已绑定（nil = 网页还不知道，只显示标题）
+    let qqBotBound: Bool?
+    /// 网页包支持 qqBot 动作（下发了 qqBotTitle）时才显示“QQ 机器人”
+    let qqBotAvailable: Bool
     private let labels: [String: String]
     private let mapLabels: [String: String]
     private let send: ([String: Any]) -> Void
@@ -387,6 +391,8 @@ final class NativeSettingsStore: ObservableObject {
         pagesAvailable = !labels.isEmpty
         phone = call.getString("phone").map { String($0.prefix(32)) }
         phoneAvailable = labels["phoneTitle"] != nil
+        qqBotBound = call.getBool("qqBotBound")
+        qqBotAvailable = labels["qqBotTitle"] != nil
 
         let themes = call.getObject("themes") ?? [:]
         dark = (themes["dark"] as? Bool) ?? call.getBool("dark", false)
@@ -610,6 +616,19 @@ private struct NativeSettingsView: View {
                                 if let phone = store.phone {
                                     Text(phone.isEmpty ? store.text("phoneUnbound", "未绑定") : phone)
                                         .foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                                }
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    if store.qqBotAvailable {
+                        // QQ 机器人绑定码是网页页面：交回网页打开，返回时再回到这里
+                        Button { perform("qqBot") } label: {
+                            HStack(spacing: 10) {
+                                settingLabel(store.text("qqBotTitle", "QQ 机器人"), symbol: "bubble.left.and.bubble.right.fill", color: .brown)
+                                if let bound = store.qqBotBound {
+                                    Text(bound ? store.text("qqBotBound", "已绑定") : store.text("qqBotUnbound", "未绑定"))
+                                        .foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                             }

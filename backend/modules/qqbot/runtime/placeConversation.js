@@ -122,7 +122,9 @@ function promptFor(draft, ctx) {
     const hint = ctx.isGroup ? GROUP_REPLY_HINT : '';
     switch (draft.step) {
         case 'location':
-            return { text: '请通过 QQ 的“位置”功能发送想添加的店铺定位。', track: 'prompt' };
+            return { text: ctx.findLocation
+                ? `请发送店铺位置，或发送「城市 店名」搜索。${hint}`
+                : '请通过 QQ 的“位置”功能发送想添加的店铺定位。', track: 'prompt' };
         case 'name': {
             const where = draft.fields.location_name ? `已收到“${draft.fields.location_name}”的位置，` : '已收到定位，';
             return { text: `${where}请发送店名。${hint}`, track: 'prompt' };
@@ -365,7 +367,8 @@ function requestPersonalLocation(ctx) {
         for (const [key, expiresAt] of pendingPersonalLocate) if (expiresAt <= now) pendingPersonalLocate.delete(key);
     }
     pendingPersonalLocate.set(conversationKey(ctx), now + PERSONAL_LOCATE_TTL_MS);
-    return [{ text: '请通过 QQ 的“位置”功能发送你现在的位置，之后 !随机 会以这里为中心推荐 5 km 内的地点。' }];
+    const hint = ctx.findLocation ? `也可以发送「城市 店名」。${ctx.isGroup ? GROUP_REPLY_HINT : ''}` : '';
+    return [{ text: `请通过 QQ 的“位置”功能发送你现在的位置，之后 !随机 会以这里为中心推荐 5 km 内的地点。${hint}` }];
 }
 
 /** A location card outside a draft: in private chat, or in a group right after `!定位`. */
@@ -375,6 +378,7 @@ function recordPersonalLocation(ctx) {
     const requested = !!expiresAt && expiresAt > ctx.now.getTime();
     if (ctx.isGroup && !requested) return [];
     const location = ctx.parsed.location;
+    if (location.needsGeocode) return resolveLocation(ctx, null);
     if (location.invalid) return [{ text: '这条位置没有可用的坐标，请重新通过 QQ 的“位置”功能发送。' }];
     pendingPersonalLocate.delete(key);
     const identity = resolveQQUser(ctx.senderQq);
@@ -384,6 +388,30 @@ function recordPersonalLocation(ctx) {
     const label = location.name || location.address || '';
     saveUserLocation(identity.user.id, { lat: location.lat, lng: location.lng, label, source: 'qq' }, ctx.now);
     return [{ text: `已记录你的位置${label ? `「${shorten(label, 30)}」` : ''}，发送 !随机 会以这里为中心推荐 5 km 内的地点。如需添加地点，请先发送 !添加地点。` }];
+}
+
+function pendingPersonalLocation(ctx) {
+    return (pendingPersonalLocate.get(conversationKey(ctx)) || 0) > ctx.now.getTime();
+}
+
+async function resolveLocation(ctx, draft) {
+    const location = await ctx.findLocation(ctx.parsed.location);
+    if (!location) {
+        const reply = { text: '没有找到可用的定位，请发「城市 店名」重新搜，或重新发位置。', track: 'prompt' };
+        return [draft ? withDraft(reply, draft) : reply];
+    }
+    const located = { ...ctx, parsed: { ...ctx.parsed, location } };
+    const replies = draft ? onLocation(located, draft) : recordPersonalLocation(located);
+    if (!replies.length) return replies;
+    const found = `按名称和地址找到：${location.name}（${location.address || '暂无地址'}）。不对的话直接发「城市 店名」重新搜，或重新发位置。`;
+    if (!draft) pendingPersonalLocate.set(conversationKey(ctx), ctx.now.getTime() + PERSONAL_LOCATE_TTL_MS);
+    return [{ ...replies[0], text: `${found}\n${replies[0].text}` }, ...replies.slice(1)];
+}
+
+function textLocation(ctx, draft) {
+    const [, city, name] = /^(\S{1,60})\s+(.{1,100})$/u.exec(ctx.parsed.text) || [];
+    if (!city || !name) return [{ text: '请发「城市 店名」搜索，或重新发位置。' }];
+    return resolveLocation({ ...ctx, parsed: { ...ctx.parsed, location: { name, city, needsGeocode: true } } }, draft);
 }
 
 function requestLocation(ctx) {
@@ -412,10 +440,11 @@ function onLocation(ctx, draft) {
     const location = ctx.parsed.location;
     if (!draft) return recordPersonalLocation(ctx);
     const addressed = !ctx.isGroup || ctx.parsed.atSelf || isReplyToDraft(draft, ctx.parsed.replyId);
-    if (draft.step !== 'location') {
+    if (draft.step !== 'location' && !(addressed && ctx.findLocation && draft.fields.location_source === 'qq_poi')) {
         return addressed ? [withDraft({ text: '如需更换定位，请先发送 !定位，再发送新的位置。' }, draft)] : [];
     }
     if (isPaused(draft, ctx.now)) return addressed ? [pausedReply(draft)] : [];
+    if (location.needsGeocode) return resolveLocation(ctx, draft);
     if (location.invalid) {
         return [withDraft({ text: '这条位置没有可用的坐标，请重新通过 QQ 的“位置”功能发送；不会根据名称猜测坐标。', track: 'prompt' }, draft)];
     }
@@ -426,7 +455,9 @@ function onLocation(ctx, draft) {
         lat: location.lat,
         lng: location.lng,
         address: location.address || '',
-        location_name: location.name || ''
+        location_name: location.name || '',
+        location_source: location.source === 'qq_poi' ? 'qq_poi' : undefined,
+        location_city: location.source === 'qq_poi' ? location.city : undefined
     };
     const saved = saveFields(draft, fields, { now: ctx.now, step: computeStep(fields) });
     // A replaced location on a named draft is announced; otherwise just ask the next question.
@@ -443,7 +474,10 @@ function onLocation(ctx, draft) {
 /** Plain text answers the current question (name / description). */
 function onText(ctx, draft) {
     const text = ctx.parsed.rawText;
-    if (!draft) return null;
+    if (!draft) {
+        if (ctx.findLocation && pendingPersonalLocation(ctx) && (!ctx.isGroup || ctx.parsed.atSelf)) return textLocation(ctx, null);
+        return null;
+    }
     const addressed = !ctx.isGroup || ctx.parsed.atSelf || isReplyToDraft(draft, ctx.parsed.replyId);
     if (!addressed) return [];
     if (isPaused(draft, ctx.now)) return [pausedReply(draft)];
@@ -452,9 +486,16 @@ function onText(ctx, draft) {
             ? '请引用最新的预览消息回复“确认提交”，或发送 !确认提交 确认码。'
             : '还没有可确认的预览，请先发送 !提交。' }, draft)];
     }
+    const locationCity = draft.fields.location_city?.replace(/市$/, '');
+    const [firstWord, ...rest] = ctx.parsed.text.split(' ');
+    if (ctx.findLocation && draft.fields.location_source === 'qq_poi' && rest.length
+        && (firstWord.replace(/市$/, '') === locationCity || /(?:市|区|县|自治州)$/.test(firstWord))) {
+        return textLocation(ctx, draft);
+    }
     if (draft.step === 'name') return setField(ctx, 'name', text);
     if (draft.step === 'description') return setField(ctx, 'description', text);
     if (draft.step === 'location') {
+        if (ctx.findLocation) return textLocation(ctx, draft);
         return [withDraft({ text: '现在需要的是 QQ 原生“位置”消息；文字地址不能代替定位。', track: 'prompt' }, draft)];
     }
     return [withDraft({ text: '草稿已就绪。修改请用 !店名、!描述、!人均、!tag 等指令，或发送 !提交 查看预览。' }, draft)];

@@ -1114,7 +1114,8 @@ async function testRandomCenterRoute() {
         await new Promise((resolve) => server.close(resolve));
     }
 }
-main().then(() => {
+const numericFixture = await require('../helpers/qqBotNumericFixture').startQQBotNumericFixture();
+main().finally(() => numericFixture.close()).then(() => {
     db.close();
     fs.rmSync(temp, { recursive: true, force: true });
     process.exitCode = 0;

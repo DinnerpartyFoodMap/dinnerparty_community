@@ -2,6 +2,11 @@
 
 遵循 [执行协议](../../../doc/TESTING.md)。下列除注明外均已有自动化；现有入口 `npm run test:session-store`、`test:sessions`、`test:qq-verification`、`test:phone-verification`。使用临时 SQLite、FakeRedis、假 OneBot、假短信发送端与假 fetch，不向真实 QQ 或手机发送消息。
 
+### ACC-C14 官方群内验证
+
+- 自动化 `test:qq-verification`。在真实账号路由、临时 SQLite 和假 QQ/SMS 边界验证无白名单可发起、新挑战替换旧等待挑战、轮询令牌错误为 404、取消、连接不可用为 503、按 QQ 限流独立于 NapCat。注册核对通过后轮询、过期换发、双验证码注册写入 openid，同时消费挑战。错误用途保持等待，匹配身份可重置密码。
+- 自动化 `test:qq-official`。覆盖网站绑定码替换、群角色审批、绑定冲突、撤销和长时间待核对。待自动化包括客户端切换 Tab 时取消、批量独立配额边界以及官网与旧版客户端同时刷新验证码。
+
 ### ACC-C01 多设备与旧 token
 
 - 前置：同一用户，两个客户端信息；另有 sid-less 旧会话。

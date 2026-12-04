@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const logger = require('../../infrastructure/logger');
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
-const SENSITIVE_QUERY_KEY = /password|passwd|pwd|token|authorization|secret|invite.?code|verification.?code|jwt|api.?key|^(q|query|keywords|t|(?:view)?(?:minLat|maxLat|minLng|maxLng)|lat|lng|latitude|longitude|location|center|bounds|city|address|origin|destination)$/i;
+const SENSITIVE_QUERY_KEY = /password|passwd|pwd|token|authorization|secret|invite.?code|verification.?code|jwt|api.?key|^(q|qq|query|keywords|t|(?:view)?(?:minLat|maxLat|minLng|maxLng)|lat|lng|latitude|longitude|location|center|bounds|city|address|origin|destination)$/i;
 const DEFAULT_NOISY_PREFIXES = ['/_AMapService', '/uploads', '/diagnostics/client-auth'];
 
 // 请求日志里的用户：必须登录的接口是 req.user；可选登录的接口（地点详情、列表、搜索等，attachViewer）是 req.viewer；

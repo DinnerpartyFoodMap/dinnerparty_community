@@ -15,6 +15,8 @@ const { getQQBot } = require('../../qqbot/runtime/index');
 const botConfig = require('../../qqbot/runtime/config');
 const { sendPrivateText } = require('../../qqbot/runtime/directMessage');
 const { normalizeQQ } = require('../../qqbot/runtime/qqIdentity');
+const qqBindings = require('../../qqbot/official/bindings');
+const officialConfig = require('../../qqbot/official/config');
 const { normalizeLocation, saveUserLocation, setUserLocationCity } = require('../services/userLocation');
 const { reverseGeocodeCity } = require('../../maps/services/amapRegeo');
 const { getUserProfile, saveProfileWidgets, rejectedPlaceCount, attentionPlaceCount } = require('../services/userProfile');
@@ -144,11 +146,11 @@ function findUsersByQQ(qq) {
 
 // Registration needs a whitelisted QQ that no resident has bound yet. Checked
 // before a code is sent and again inside the registration transaction.
-function assertQQCanRegister(qq) {
+function assertQQCanRegister(qq, { requireWhitelist = true } = {}) {
     if (db._raw.prepare('SELECT id FROM User WHERE qq = ?').get(qq)) {
         throw registrationFailure(400, 'qq_already_bound', '该QQ号已被其他住民绑定');
     }
-    if (!db._raw.prepare('SELECT id FROM QQWhitelist WHERE qq = ?').get(qq)) {
+    if (requireWhitelist && !db._raw.prepare('SELECT id FROM QQWhitelist WHERE qq = ?').get(qq)) {
         throw registrationFailure(400, 'qq_not_whitelisted', '该QQ号不在注册白名单中：请先加入饭联QQ群，刚入群请稍等几分钟再试');
     }
 }
@@ -192,8 +194,8 @@ const registerUserTransaction = db._raw.transaction(({ username, passwordHash, q
     if (phoneCheck) phoneVerification.consumeCode(phoneCheck.id);
 
     db._raw.prepare(
-        'INSERT INTO User (id, username, password, qq, phone) VALUES (?, ?, ?, ?, ?)'
-    ).run(userId, username, passwordHash, qq, phone);
+        'INSERT INTO User (id, username, password, qq, phone, qq_openid) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(userId, username, passwordHash, qq, phone, qqBindings.openidForQQ(qq));
     return {
         user: db._raw.prepare(
             `SELECT ${USER_FIELDS} FROM User WHERE id = ?`
@@ -643,6 +645,49 @@ router.post('/password-reset', async (req, res) => {
 // rejected_place_count：自己被驳回的地点数（旧版 App 用它显示小红点）
 // attention_place_count：需要自己处理的地点数（被 AI 拦下待管理员处理的 + 被驳回的），新版的小红点
 // phone_masked：绑定的手机号（中间四位打码），没绑定为 null；完整号码不下发
+function challengeRoute(handler) {
+    return (req, res, next) => {
+        res.set('Cache-Control', 'no-store');
+        try {
+            return res.json(handler(req));
+        } catch (error) {
+            if (error instanceof qqBindings.ChallengeError || (error.status && error.reason)) {
+                return res.status(error.status).json({ code: error.reason || error.code, error: error.publicMessage || error.message });
+            }
+            return next(error);
+        }
+    };
+}
+
+router.post('/qq-challenge', challengeRoute((req) => {
+    const qq = normalizeQQ(req.body?.qq);
+    const purpose = req.body?.purpose;
+    if (!qq) throw new qqBindings.ChallengeError(400, 'qq_invalid', '请输入正确的QQ号');
+    if (!verification.PURPOSE_VALUES.has(purpose)) {
+        throw new qqBindings.ChallengeError(400, 'purpose_invalid', '验证码用途无效');
+    }
+    const config = officialConfig.get();
+    const result = qqBindings.issueReverse({
+        qq, purpose, ip: req.ip,
+        checkEligibility() {
+            if (purpose === verification.PURPOSES.register) assertQQCanRegister(qq, { requireWhitelist: false });
+            else resolveResetAccount(qq);
+            const { getOfficialBot } = require('../../qqbot/official');
+            if (!config.enabled || !config.verifyGroupIds.length || !getOfficialBot()?.client.connected) {
+                throw new qqBindings.ChallengeError(503, 'group_verify_unavailable', '群内验证暂不可用，请稍后重试');
+            }
+        }
+    });
+    return { ...result, groupLabel: config.groupLabel };
+}));
+
+router.get('/qq-challenge/:id', challengeRoute((req) => qqBindings.readReverse(req.params.id, req.get('X-Poll-Token'))));
+router.delete('/qq-challenge/:id', challengeRoute((req) => qqBindings.cancelReverse(req.params.id, req.get('X-Poll-Token'))));
+router.post('/me/qq-bind-code', requireAuth, challengeRoute((req) => ({
+    ...qqBindings.issueBindCode(req.user.id), groupLabel: officialConfig.get().groupLabel
+})));
+router.get('/me/qq-binding', requireAuth, challengeRoute((req) => qqBindings.boundStatus(req.user.id)));
+
 router.get('/me', requireAuth, (req, res) => {
     res.set('Cache-Control', 'no-store');
     let rejected = 0;
@@ -653,7 +698,8 @@ router.get('/me', requireAuth, (req, res) => {
         attention = attentionPlaceCount(req.user.id);
     } catch (error) { res.locals.unhandledError = error; }
     try { phoneMasked = phoneVerification.maskPhone(phoneVerification.userPhone(req.user.id)); } catch (error) { res.locals.unhandledError = error; }
-    res.json({ user: { ...req.user, rejected_place_count: rejected, attention_place_count: attention, phone_masked: phoneMasked } });
+    const { bound } = qqBindings.boundStatus(req.user.id);
+    res.json({ user: { ...req.user, rejected_place_count: rejected, attention_place_count: attention, phone_masked: phoneMasked, qq_bot_bound: bound } });
 });
 
 // 换绑 / 绑定手机号：只验证新号码（不验证旧号码），一个手机号只能绑定一位住民。

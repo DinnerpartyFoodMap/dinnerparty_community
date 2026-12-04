@@ -73,6 +73,9 @@ function buildLabels() {
         passwordTitle: t('common:nav.editPassword'),
         phoneTitle: t('common:nav.editPhone'),
         phoneUnbound: t('settings:editPhone.unbound'),
+        qqBotTitle: t('common:nav.qqBot'),
+        qqBotBound: t('settings:qqBot.bound'),
+        qqBotUnbound: t('settings:qqBot.unbound'),
         passwordCurrent: t('settings:editPassword.current'),
         passwordNew: t('settings:editPassword.new'),
         passwordConfirm: t('settings:editPassword.confirm'),
@@ -199,6 +202,8 @@ export default function useNativeSettings({ user, backendUrl, token, onUpdateUse
                 username: current?.username || '', dark: latest.current.dark,
                 // 绑定的手机号（打码）；还不知道时不下发，原生行只显示标题
                 ...(current && current.phone_masked !== undefined ? { phone: current.phone_masked || '' } : {}),
+                // QQ 机器人是否已绑定；还不知道时不下发，原生行只显示标题
+                ...(current && typeof current.qq_bot_bound === 'boolean' ? { qqBotBound: current.qq_bot_bound } : {}),
                 avatarURL: avatarURLOf(current),
                 mapPage: buildMapPage(current),
                 themes: buildThemes(current),

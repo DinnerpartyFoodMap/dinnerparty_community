@@ -1,8 +1,18 @@
 # QQ Bot
 
+## 官方机器人与 NapCat
+
+`official/index.js` 随后端启动 QQ 官方 API v2。网关断线时，网站继续服务，新群内验证请求返回 503。官方适配接受 `!`、`！` 和 `/`，去除 @ 标记，并按官方消息 ID 去重。命令和推送沿用数字群号。未映射的群只记录到 `QQBotSeenGroup`，供管理员配置映射。
+
+住民可发 `!绑定 <网站绑定码>` 即时绑定，或发 `!绑定 <QQ号>` 申请核对。群主或管理员点核对卡按钮，或用 `!通过 <编号>` / `!驳回 <编号>`。按钮依据 30 天内群角色或绑定住民的 `manage_invites`，文字命令使用当前事件角色或站内权限。申请不能自审，已验证绑定须通过后台撤销才能重绑。`QQBotBinding` 是身份事实源，注册、绑定、撤销和后台改 QQ 时同步 `User.qq_openid`。详见 [账号接口](../../accounts/doc/README.md#群内-qq-验证与绑定)。
+
+官方位置卡按名称和地址中的城市查询高德第一条 POI，使用与地图相同的 SQLite 搜索预算。群内可以 @ 机器人或引用草稿消息发送「城市 店名」，更正坐标前可重发位置卡。`!定位` 同样支持文字搜索。NapCat 原生位置卡直接使用消息中的坐标。
+
+`QQ_BOT_PUSH_TRANSPORT` 同时选择新地点、公开日记和吃饭提醒的发送通道。官方新地点在整点和半点按群发送 Markdown，每条最多 10 家，同批记录共享发送结果。公开日记用 Markdown 发送标题、摘录和链接，设置公网 HTTPS `QQ_BOT_PUBLIC_API_URL` 后才附最多三张 WebP 公开图。QQ Markdown 对 WebP 的显示尚未实测。发送结果未知的官方任务留给管理员处理。NapCat 继续处理旧版验证码私信和群成员白名单同步。配置模板见 [环境变量示例](../../../.env.example)，现场上线步骤保存在本地 `docs/qq-bot-operations.md`。
+
 ## 公开日记推送
 
-`diaryNotifications.js` 在首次公开事务中按公开 ID 和群写入 `QQBotDiaryNotification`。目标沿用 `QQ_BOT_NOTIFY_GROUP_IDS`，稳定链接要求 `QQ_BOT_PUBLIC_WEB_URL` 或 `FRONTEND_BASE_URL` 指向公网 HTTPS。worker 每篇发一条独立图文转发，正文分段并使用公开站点摘录，附前六张可用公开图与完整日记链接。关联已有地点的日记也会推送。私密保存、编辑公开内容及重新公开均不入队，撤回跳过待发任务。如果 QQ 未确认发送结果，保留 `unknown` 供核对。
+`diaryNotifications.js` 在首次公开事务中按公开 ID 和群写入 `QQBotDiaryNotification`。目标沿用 `QQ_BOT_NOTIFY_GROUP_IDS`，稳定链接要求 `QQ_BOT_PUBLIC_WEB_URL` 或 `FRONTEND_BASE_URL` 指向公网 HTTPS。NapCat 每篇发一条独立图文转发，正文分段并使用公开站点摘录，附前六张可用公开图与完整日记链接。关联已有地点的日记也会推送。首次公开触发入队，撤回跳过待发任务。如果 QQ 未确认发送结果，保留 `unknown` 供核对。
 
 `runtime/index.js` 导出 startQQBot/getQQBotStatus，由后端入口启动。runtime 内按协议与交互职责拆分：onebotClient 传输；config 配置；messageParser / qqIdentity 解析；commands 分派；commandInterpreter AI 解释；placeConversation 草稿；memberSync 白名单；notificationWorker 新地点推送（每半小时把这半小时新增的地点打成一条合并转发 `send_group_forward_msg`，每个地点一个节点，国内地点带「地区：省市」，取自 places 的 PlaceRegion，推送前用 `ensurePlaceRegions` 补查刚加的地点）；mealReminder 每天早午晚三次吃饭提醒（`QQ_BOT_MEAL_REMINDER_TIMES`，北京时间，文案在 mealReminderCopy.js 按天轮换，表 QQBotMealReminder 保证每群每顿只发一次）；directMessage 私信；randomPick 推荐；randomCenter 每群随机中心（`!随机中心`，表 QQBotGroupRandomCenter，群主 / 管理员或网站管理员设置；有群中心时该群的 !随机 一律以它为中心）；placeCard / tuwenArk 卡片。services/qqBotSchema.js 负责表结构。
 

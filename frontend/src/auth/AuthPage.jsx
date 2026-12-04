@@ -15,6 +15,8 @@ import PhoneNumberInput from "../components/forms/PhoneNumberInput";
 import { DEFAULT_COUNTRY_CODE, normalizeCountryCode, normalizePhoneNumber } from "../components/forms/phoneRegions";
 import { USERNAME_MAX_LENGTH, normalizeName } from "./nameRules.js";
 import { usernameProblemMessage } from "./usernameMessages.js";
+import { copyText } from "../platform/share";
+import { ACTIVE_STATUSES, FINISHED_STATUSES, GROUP_CHALLENGE_POLL_MS, cancelGroupChallenge, createGroupChallenge, pollGroupChallenge } from "./qqGroupChallenge.js";
 
 const REQUEST_TIMEOUT_MS = 12000;
 const MAX_USERNAME_LENGTH = 64;
@@ -281,6 +283,10 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
     const [codeSentTo, setCodeSentTo] = useState(null); // { qq, minutes } | null
     // 重新获取的倒计时只对刚发送过的那个 QQ 生效，改了 QQ 号可以立即获取
     const [cooldown, setCooldown] = useState({ qq: "", seconds: 0 });
+    // 群内反向验证：{ id, pollToken, qq, purpose, command, groupLabel, status }；群验证不可用时退回私信验证码
+    const [groupChallenge, setGroupChallenge] = useState(null);
+    const [groupUnavailable, setGroupUnavailable] = useState(false);
+    const groupChallengeRef = useRef(null);
     // 提示是成功还是错误由设置的地方说明，不从文字内容推断；fields 是出错的输入框（标红并关联到提示）
     const [notice, setNotice] = useState({ text: "", tone: "error", fields: [] });
     const message = notice.text;
@@ -366,10 +372,58 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
                 if (request.controller) request.controller.abort();
             }
             clearSlowTimer();
+            cancelGroupChallenge(backendUrl, groupChallengeRef.current);
+            groupChallengeRef.current = null;
         };
         // Request cleanup belongs to the component lifetime. In particular, it
         // must not run merely because a parent render supplied a new callback.
     }, [clearSlowTimer]);
+
+    useEffect(() => { groupChallengeRef.current = groupChallenge; }, [groupChallenge]);
+
+    // 作废当前的群内验证（改 QQ 号、切换标签时）
+    const dropGroupChallenge = useCallback(() => {
+        cancelGroupChallenge(backendUrl, groupChallengeRef.current);
+        groupChallengeRef.current = null;
+        setGroupChallenge(null);
+    }, [backendUrl]);
+
+    // 等住民在群里发送 / 等管理员核对期间每 2 秒查一次；通过时接口直接交回验证码，自动填入
+    const groupChallengeId = groupChallenge ? groupChallenge.id : null;
+    const groupChallengeActive = !!groupChallenge && ACTIVE_STATUSES.has(groupChallenge.status);
+    useEffect(() => {
+        if (!groupChallengeActive || !groupChallengeId) return undefined;
+        let stopped = false;
+        const timer = window.setInterval(async () => {
+            const current = groupChallengeRef.current;
+            if (stopped || !current || current.id !== groupChallengeId) return;
+            try {
+                const result = await pollGroupChallenge(backendUrl, current);
+                if (stopped || !groupChallengeRef.current || groupChallengeRef.current.id !== groupChallengeId) return;
+                const status = result.ok ? String(result.data.status || '') : result.status === 404 ? 'expired' : '';
+                if (!status) return;
+                if (result.ok && result.data.verificationCode) setVerificationCode(String(result.data.verificationCode));
+                if (status !== current.status) setGroupChallenge({ ...current, status });
+            } catch (e) { /* 网络抖动：下一轮再查 */ }
+        }, GROUP_CHALLENGE_POLL_MS);
+        return () => { stopped = true; window.clearInterval(timer); };
+    }, [groupChallengeActive, groupChallengeId, backendUrl]);
+
+    // 群内验证通过后，提交前再取一次当前有效的验证码（验证码 5 分钟有效，填表可能更久）
+    const freshGroupCode = async () => {
+        const current = groupChallengeRef.current;
+        if (!current || current.status !== 'verified' || current.qq !== qq.trim()) return '';
+        try {
+            const result = await pollGroupChallenge(backendUrl, current);
+            if (!result.ok) return '';
+            const code = String(result.data.verificationCode || '');
+            if (result.data.status && result.data.status !== current.status) setGroupChallenge({ ...current, status: result.data.status });
+            if (code) setVerificationCode(code);
+            return code;
+        } catch (e) {
+            return '';
+        }
+    };
 
     useEffect(() => {
         if (cooldown.seconds <= 0) return undefined;
@@ -398,6 +452,7 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
         setRegisterStep("qrcode");
         setVerificationCode("");
         setCodeSentTo(null);
+        dropGroupChallenge();
         setPhoneCode("");
         setPhoneCodeSentTo(null);
         setMessage("");
@@ -425,6 +480,11 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
     const handleQqChange = (value) => {
         if (message) setMessage("");
         setQq(value);
+        // 群内验证绑定在填写的 QQ 上：改了号码就作废，验证码也不再属于新号码
+        if (groupChallengeRef.current && groupChallengeRef.current.qq !== value.trim()) {
+            dropGroupChallenge();
+            setVerificationCode("");
+        }
     };
 
     const handleVerificationCodeChange = (value) => {
@@ -508,6 +568,45 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
         }
     };
 
+    // 群内验证（新客户端）：拿一条指令，住民在饭联群里 @机器人 发出。群验证不可用时退回私信验证码
+    const handleGroupVerify = async () => {
+        if (loading) return;
+        setMessage("");
+        const normalizedQq = qq.trim();
+        if (!QQ_PATTERN.test(normalizedQq)) return failFields(t('auth:page.code.invalidQq'), ["qq"]);
+        const purpose = tab === "reset" ? CODE_PURPOSE.reset : CODE_PURPOSE.register;
+        dropGroupChallenge();
+        setVerificationCode("");
+        const request = startRequest("code");
+        try {
+            const result = await createGroupChallenge(backendUrl, { qq: normalizedQq, purpose }, { signal: request.controller && request.controller.signal });
+            if (request.cancelled || activeRequestRef.current !== request) return;
+            const { data } = result;
+            if (result.ok && data.challengeId && data.pollToken) {
+                setGroupChallenge({
+                    id: data.challengeId, pollToken: data.pollToken, qq: normalizedQq, purpose,
+                    command: String(data.command || ''), groupLabel: String(data.groupLabel || ''), status: 'waiting'
+                });
+            } else if (result.status === 503 && data.code === 'group_verify_unavailable') {
+                setGroupUnavailable(true);
+                setMessage(t('auth:page.group.unavailable'));
+            } else {
+                setMessage(appendRequestId(getFriendlyErrorMessage(result.status, data.error, t('auth:page.group.action')), data.requestId));
+            }
+        } catch (err) {
+            showRequestError(err, request);
+        } finally {
+            finishRequest(request);
+        }
+    };
+
+    const handleCopyGroupCommand = async () => {
+        const current = groupChallengeRef.current;
+        if (!current || !current.command) return;
+        const ok = await copyText(current.command);
+        setMessage(ok ? t('auth:page.group.copied') : t('auth:page.group.copyFailed'), ok ? "success" : "error");
+    };
+
     // 让 QQ 机器人把验证码私聊发到填写的 QQ（注册与找回密码共用）
     const handleSendCode = async () => {
         if (loading) return;
@@ -550,13 +649,14 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
         if (phoneCooldown.seconds > 0 && phoneCooldown.phone === normalizedPhone) return;
         const normalizedQq = qq.trim();
         if (!QQ_PATTERN.test(normalizedQq)) return failFields(t('auth:page.code.invalidQq'), ["qq"]);
-        if (!VERIFICATION_CODE_PATTERN.test(verificationCode.trim())) return failFields(t('auth:page.phone.qqCodeFirst'), ["code"]);
+        const qqCode = (await freshGroupCode()) || verificationCode.trim();
+        if (!VERIFICATION_CODE_PATTERN.test(qqCode)) return failFields(t('auth:page.phone.qqCodeFirst'), ["code"]);
         const request = startRequest("phoneCode");
         try {
             const { response: res, data } = await fetchResponseWithTimeout(withRequestId(`${backendUrl}/users/phone-code`, request.requestId), {
                 method: "POST",
                 headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-                body: formBody({ qq: normalizedQq, verificationCode: verificationCode.trim(), countryCode: normalizeCountryCode(countryCode), phone })
+                body: formBody({ qq: normalizedQq, verificationCode: qqCode, countryCode: normalizeCountryCode(countryCode), phone })
             }, request, SEND_SMS_TIMEOUT_MS);
             if (request.cancelled || activeRequestRef.current !== request) return;
             if (res.ok) {
@@ -587,7 +687,7 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
         setMessage("");
         const normalizedUsername = username.trim();
         const normalizedQq = qq.trim();
-        const normalizedCode = verificationCode.trim();
+        const normalizedCode = (await freshGroupCode()) || verificationCode.trim();
         const normalizedPhoneCode = phoneCode.trim();
         if (!normalizedUsername || !password || !confirmPassword || !normalizedQq || !normalizedCode || !phone.trim() || !normalizedPhoneCode) {
             return failFields(t('auth:page.register.missingFields'), [!normalizedUsername && "username", !password && "password", !confirmPassword && "confirmPassword", !normalizedQq && "qq", !normalizedCode && "code", !phone.trim() && "phone", !normalizedPhoneCode && "phoneCode"]);
@@ -645,7 +745,7 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
         if (loading) return;
         setMessage("");
         const normalizedQq = qq.trim();
-        const normalizedCode = verificationCode.trim();
+        const normalizedCode = (await freshGroupCode()) || verificationCode.trim();
         if (!normalizedQq || !normalizedCode || !password || !confirmPassword) {
             return failFields(t('auth:page.reset.missingFields'), [!normalizedQq && "qq", !normalizedCode && "code", !password && "password", !confirmPassword && "confirmPassword"]);
         }
@@ -769,16 +869,55 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
         </div>
     );
 
+    // 群内验证面板：要发的指令 + 复制 + 当前状态
+    const renderGroupChallenge = (idPrefix, challenge) => {
+        const finished = FINISHED_STATUSES.has(challenge.status);
+        const statusText = {
+            waiting: t('auth:page.group.status.waiting'),
+            pending_admin: t('auth:page.group.status.pending_admin'),
+            verified: t('auth:page.group.status.verified'),
+            rejected: t('auth:page.group.status.rejected'),
+            expired: t('auth:page.group.status.expired')
+        }[challenge.status] || t('auth:page.group.status.ended');
+        return (
+            <div
+                id={`${idPrefix}-group`}
+                style={{ marginTop: 8, padding: 12, borderRadius: 'var(--radius-md)', border: '1px solid var(--color-border)', background: uiColors.inputBackground }}
+            >
+                {!finished && challenge.status !== 'verified' && <>
+                    <div style={{ fontSize: 13, color: uiColors.textStrong, lineHeight: 1.5 }}>
+                        {t('auth:page.group.sendIn', { group: challenge.groupLabel || t('auth:page.group.defaultGroup') })}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '8px 0' }}>
+                        <code style={{ flex: 1, minWidth: 0, fontSize: 18, letterSpacing: '0.06em', fontVariantNumeric: 'tabular-nums', userSelect: 'all', color: uiColors.textStrong }}>
+                            {challenge.command}
+                        </code>
+                        <Button type="button" variant="secondary" size="sm" onClick={handleCopyGroupCommand}>{t('auth:page.group.copy')}</Button>
+                    </div>
+                    {challenge.purpose === CODE_PURPOSE.reset && (
+                        <div style={{ fontSize: 12, color: uiColors.textMuted, lineHeight: 1.5, marginBottom: 4 }}>{t('auth:page.group.resetWarning')}</div>
+                    )}
+                </>}
+                <div role="status" aria-live="polite" style={{ fontSize: 12, lineHeight: 1.5, color: challenge.status === 'rejected' ? 'var(--color-danger-text)' : uiColors.textMuted }}>
+                    {statusText}
+                </div>
+            </div>
+        );
+    };
+
     // QQ 号 + 获取验证码按钮 + 验证码输入框
     const renderVerificationFields = (idPrefix) => {
         const normalizedQq = qq.trim();
-        const coolingDown = cooldown.seconds > 0 && cooldown.qq === normalizedQq;
-        const sentToCurrentQq = !!codeSentTo && codeSentTo.qq === normalizedQq;
+        const coolingDown = groupUnavailable && cooldown.seconds > 0 && cooldown.qq === normalizedQq;
+        const sentToCurrentQq = groupUnavailable && !!codeSentTo && codeSentTo.qq === normalizedQq;
+        const challenge = !groupUnavailable && groupChallenge && groupChallenge.qq === normalizedQq ? groupChallenge : null;
         const sendLabel = loading && pendingAction === "code"
             ? t('auth:page.code.sending')
-            : coolingDown
-                ? t('auth:page.code.resendIn', { seconds: cooldown.seconds })
-                : sentToCurrentQq ? t('auth:page.code.resend') : t('auth:page.code.send');
+            : !groupUnavailable
+                ? (challenge ? t('auth:page.group.reissue') : t('auth:page.group.action'))
+                : coolingDown
+                    ? t('auth:page.code.resendIn', { seconds: cooldown.seconds })
+                    : sentToCurrentQq ? t('auth:page.code.resend') : t('auth:page.code.send');
         return (
             <>
                 <div style={{ marginTop: 10 }}>
@@ -798,7 +937,7 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
                         />
                         <Button
                             type="button"
-                            onClick={handleSendCode}
+                            onClick={groupUnavailable ? handleSendCode : handleGroupVerify}
                             disabled={loading || coolingDown}
                             style={{
                                 flexShrink: 0,
@@ -816,6 +955,7 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
                             {sendLabel}
                         </Button>
                     </div>
+                    {challenge && renderGroupChallenge(idPrefix, challenge)}
                 </div>
                 <div style={{ marginTop: 10 }}>
                     <label htmlFor={`${idPrefix}-code`} style={labelStyle}>{t('auth:page.field.verificationCode')}</label>
@@ -824,7 +964,7 @@ export default function AuthPage({ backendUrl, onLoginSuccess, onClose, closeRef
                         type="text"
                         inputMode="numeric"
                         autoComplete="one-time-code"
-                        placeholder={t('auth:page.field.verificationCodePlaceholder')}
+                        placeholder={groupUnavailable ? t('auth:page.field.verificationCodePlaceholder') : t('auth:page.group.codePlaceholder')}
                         value={verificationCode}
                         onChange={(e) => handleVerificationCodeChange(e.target.value)}
                         aria-describedby={sentToCurrentQq ? `${idPrefix}-code-hint` : undefined}

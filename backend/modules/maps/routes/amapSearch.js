@@ -18,6 +18,9 @@ function createAmapSearchRouter(service = createAmapSearch()) {
             res.set('Retry-After', String(Math.ceil((60000 - now + bucket.start) / 1000)));
             return res.status(429).json({ code: 'AMAP_SEARCH_RATE_LIMIT', error: '搜索过于频繁，请稍后重试。' });
         }
+        if (req.body?.source === 'qq_bot') {
+            return res.status(400).json({ code: 'AMAP_SEARCH_INVALID', error: '请填写具体地点名称。' });
+        }
         try { return res.json(await service.search(req.body)); }
         catch (error) {
             if (error.status === 429) res.set('Retry-After', '3600');

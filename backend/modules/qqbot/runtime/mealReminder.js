@@ -40,12 +40,15 @@ function reminderText(due, config, groupId) {
 }
 
 class MealReminder {
-    constructor({ client, getConfig, logger, now = () => new Date(), sendGapMs = GROUP_SEND_GAP_MS }) {
+    constructor({ client, getConfig, logger, now = () => new Date(), sendGapMs = GROUP_SEND_GAP_MS, sendGroup }) {
         this.client = client;
         this.getConfig = getConfig;
         this.logger = logger;
         this.now = now;
         this.sendGapMs = sendGapMs;
+        this.sendGroup = sendGroup || ((groupId, text) => client.call('send_group_msg', {
+            group_id: Number(groupId), message: [{ type: 'text', data: { text } }]
+        }, { timeoutMs: SEND_TIMEOUT_MS }));
         this.timer = null;
         this.running = false;
         this.lastSentAt = 0;
@@ -102,10 +105,7 @@ class MealReminder {
             last_error = ?, attempts = attempts + ?, updated_at = ? WHERE group_id = ? AND day = ? AND meal = ?`)
             .run(status, values.messageId ?? null, values.error ?? null, values.attemptsDelta || 0, values.updatedAt || iso(this.now()), ...key);
         try {
-            const result = await this.client.call('send_group_msg', {
-                group_id: Number(groupId),
-                message: [{ type: 'text', data: { text: reminderText(due, config, groupId) } }]
-            }, { timeoutMs: SEND_TIMEOUT_MS });
+            const result = await this.sendGroup(groupId, reminderText(due, config, groupId));
             this.lastSentAt = Date.now();
             update('sent', { messageId: result && result.message_id != null ? String(result.message_id) : null });
             this.logger.info('QQ meal reminder sent', { event: 'qqbot.meal.sent', groupId, meal: due.meal, day: due.day });

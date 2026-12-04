@@ -138,7 +138,7 @@ app.use(skipForPublic(cors({
         return callback(error);
     },
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-ID'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-ID', 'X-Poll-Token'],
     exposedHeaders: ['X-Request-ID'],
     credentials: true,
     maxAge: 3600
@@ -344,6 +344,7 @@ const stopTasteClassificationWorker = require('./modules/preferences/services/ta
 const stopModelProfileWorker = require('./modules/ratings/services/modelProfiles').startModelProfileWorker(require('./modules/ratings/services/ratingEstimateAdapter').configuration);
 // QQ Bot (NapCat/OneBot). Disabled unless QQ_BOT_ENABLED=true; connection problems never block the website.
 const qqBot = require('./modules/qqbot/runtime/index').startQQBot();
+const officialQQBot = require('./modules/qqbot/official').startOfficialBot();
 
 app.use('/api', searchRouter);
 app.use('/api/along-route', alongRouteRouter);
@@ -423,6 +424,7 @@ function gracefulShutdown(signal) {
     stopSearchProfileWorker();
     stopMenuTermWorker();
     if (qqBot) qqBot.stop();
+    if (officialQQBot) officialQQBot.stop();
     logger.notice('Backend shutdown started', { event: 'server.shutdown', signal });
     const forceExit = setTimeout(() => process.exit(1), 5000);
     server.close(async (error) => {

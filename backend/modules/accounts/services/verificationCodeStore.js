@@ -70,22 +70,23 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 function createVerificationCodeStore({
     table, keyColumn, hashScope = '', withSubject = true, purposes, limits, messages,
     ttlMs = 5 * 60 * 1000, cooldownMs = 60 * 1000, maxAttempts = 5,
-    windowMs = 60 * 60 * 1000, retentionMs = 2 * DAY_MS
+    windowMs = 60 * 60 * 1000, retentionMs = 2 * DAY_MS, challengeCodes = false
 }) {
     const hashCode = (purpose, key, code) => crypto.createHmac('sha256', SECRET)
         .update(`${hashScope ? `${hashScope}:` : ''}${purpose}:${key}:${code}`).digest('hex');
 
     function enforceLimits({ key, subject, ip, nowMs }) {
         const since = iso(nowMs - windowMs);
+        const quotaFilter = challengeCodes ? 'AND challenge_id IS NULL' : '';
         // Cooldown counts every send that may have reached the recipient; a failed one can be retried at once.
         const last = sql.prepare(`SELECT created_at FROM ${table}
-            WHERE ${keyColumn} = ? AND status != 'failed' ORDER BY created_at DESC LIMIT 1`).get(key);
+            WHERE ${keyColumn} = ? AND status != 'failed' ${quotaFilter} ORDER BY created_at DESC LIMIT 1`).get(key);
         if (last && Date.parse(last.created_at) + cooldownMs > nowMs) {
             const wait = secondsUntil(last.created_at, cooldownMs, nowMs);
             throw new VerificationError(429, 'cooldown', messages.cooldown(wait), wait);
         }
         const windowed = (where, sinceIso, ...params) => sql.prepare(`SELECT COUNT(*) AS n, MIN(created_at) AS oldest
-            FROM ${table} WHERE ${where} AND created_at >= ?`).get(...params, sinceIso);
+            FROM ${table} WHERE ${where} AND created_at >= ? ${quotaFilter}`).get(...params, sinceIso);
         const check = (row, max, reason, message, spanMs) => {
             if (row.n >= max) throw new VerificationError(429, reason, message, secondsUntil(row.oldest, spanMs, nowMs));
         };
@@ -140,6 +141,17 @@ function createVerificationCodeStore({
         sql.prepare(`UPDATE ${table} SET status = 'failed' WHERE id = ? AND status = 'sending'`).run(id);
     }
 
+    // The group challenge authorizes issuance directly. The caller owns the transaction.
+    function issueChallengeCode({ purpose, key, challengeId, now, expiresAt }) {
+        const code = generateCode();
+        const { lastInsertRowid } = sql.prepare(`INSERT INTO ${table}
+            (purpose, ${keyColumn}, code_hash, status, challenge_id, created_at, expires_at)
+            VALUES (?, ?, ?, 'sending', ?, ?, ?)`).run(purpose, key, hashCode(purpose, key, code),
+            challengeId, now.toISOString(), expiresAt);
+        markSentTransaction(lastInsertRowid);
+        return code;
+    }
+
     /**
      * Call inside the write transaction the code authorises. A wrong code increments
      * the attempt counter, so the caller must return (not throw) on failure for that
@@ -182,7 +194,8 @@ function createVerificationCodeStore({
         markSent,
         markFailed,
         checkCode,
-        consumeCode
+        consumeCode,
+        ...(challengeCodes ? { issueChallengeCode } : {})
     };
 }
 

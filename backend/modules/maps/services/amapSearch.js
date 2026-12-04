@@ -5,7 +5,7 @@ const logger = require('../../../infrastructure/logger');
 function validateSearch(input) {
     const q = typeof input?.q === 'string' ? input.q.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
     const source = input?.source;
-    if (!q || q.length > 100 || !['map_manual', 'journey_address'].includes(source)) {
+    if (!q || q.length > 100 || !['map_manual', 'journey_address', 'qq_bot'].includes(source)) {
         throw searchError('AMAP_SEARCH_INVALID', 400, '请填写具体地点名称。');
     }
     let location;

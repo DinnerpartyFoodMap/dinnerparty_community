@@ -196,5 +196,23 @@
     "switchedDefault": "已恢复默认样式",
     "switchFailed": "切换失败：{{message}}",
     "requestFailed": "请求失败（HTTP {{status}}）"
+  },
+  "qqBot": {
+    "status": "绑定状态",
+    "bound": "已绑定",
+    "unbound": "未绑定",
+    "intro": "绑定后可以在饭联群里用机器人查店、随机推荐和添加地点。获取绑定码后，在群里 @超级饭桶 发送，立即生效。",
+    "issue": "获取绑定码",
+    "reissue": "重新获取",
+    "issuing": "获取中...",
+    "sendIn": "请在「{{group}}」里 @超级饭桶 发送：",
+    "copy": "复制",
+    "copied": "已复制，去群里 @超级饭桶 粘贴发送",
+    "copyFailed": "复制失败，请手动输入",
+    "waiting": "等你在群里发送…（{{minutes}}:{{seconds}} 后失效）",
+    "reviewHint": "也可以在群里 @超级饭桶 发送「!绑定 你的QQ号」，等群管理员核对。",
+    "boundHint": "已绑定，可以在群里使用机器人的全部指令。如需改绑，请联系网站管理员。",
+    "loadFailed": "读取绑定状态失败",
+    "codeFailed": "获取绑定码失败"
   }
 }

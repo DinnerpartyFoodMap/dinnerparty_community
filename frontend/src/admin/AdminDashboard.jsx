@@ -5,6 +5,7 @@ import AdminUsers from "./AdminUsers";
 import AdminComments from "./AdminComments";
 import AdminGeneralUsers from "./AdminGeneralUsers";
 import AdminQQWhitelist from "./AdminQQWhitelist";
+import AdminQQBindings from "./AdminQQBindings";
 import AdminAuditModal from "./AdminAuditModal";
 import AdminNotices from "./AdminNotices";
 import AdminExhibitions from "./AdminExhibitions";
@@ -141,6 +142,13 @@ export default function AdminDashboard({ user, token, backendUrl, onBackHome, on
                 {canManageQQWhitelist && (
                     <AdminSection title={t('admin:dashboard.sections.qqWhitelist')} style={panelStyle}>
                         <AdminQQWhitelist backendUrl={backendUrl} token={token} user={user} onRequireAuth={onRequireAuth} />
+                    </AdminSection>
+                )}
+
+                {/* QQ 机器人绑定（openid ↔ QQ 号）：与白名单同为 manage_invites */}
+                {canManageQQWhitelist && (
+                    <AdminSection title={t('admin:dashboard.sections.qqBindings')} style={panelStyle}>
+                        <AdminQQBindings backendUrl={backendUrl} />
                     </AdminSection>
                 )}
 

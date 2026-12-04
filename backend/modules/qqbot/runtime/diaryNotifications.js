@@ -2,6 +2,7 @@ const sharp = require('sharp');
 const { db } = require('../../../infrastructure/database');
 const botConfig = require('./config');
 const { markdownToPlainText } = require('../../places/services/markdownText');
+const { pushesEnabled } = require('../official/config');
 
 const sql = db._raw;
 const MAX_PHOTOS = 6;
@@ -10,7 +11,7 @@ const MAX_ATTEMPTS = 6;
 
 function enqueueDiaryNotifications(publicationId) {
     const config = botConfig.get();
-    if (!config.enabled || !config.notify.enabled) return;
+    if (!pushesEnabled(config) || !config.notify.enabled) return;
     const enqueue = sql.prepare(`INSERT OR IGNORE INTO QQBotDiaryNotification
         (publication_id, group_id, next_attempt_at) VALUES (?, ?, ?)`);
     const time = new Date().toISOString();
@@ -57,7 +58,7 @@ async function buildDiaryForward(task, diary, link, readMedia, selfId, logger) {
         summary: diary.author.username, prompt: '[公开日记]' };
 }
 
-async function sendDueDiaryNotifications({ client, groupIds, logger, now = () => new Date() }) {
+async function sendDueDiaryNotifications({ client, groupIds, logger, now = () => new Date(), sendDiary }) {
     const site = botConfig.siteUrl();
     if (!site || !client.connected || !groupIds.length) return;
     const { publicJourney, publicMedia } = require('../../journeys/services/journeyPublication');
@@ -81,14 +82,15 @@ async function sendDueDiaryNotifications({ client, groupIds, logger, now = () =>
             continue;
         }
         const link = `${site}?diary=${encodeURIComponent(task.publication_id)}`;
-        const payload = await buildDiaryForward(task, diary, link, publicMedia, client.selfId, logger);
+        const payload = sendDiary ? null : await buildDiaryForward(task, diary, link, publicMedia, client.selfId, logger);
         // Recheck after rendering the photos, since a publication can be edited or withdrawn meanwhile.
         const time = now();
         if (!claim.run(time.toISOString(), task.publication_id, task.group_id, diary.version).changes) continue;
         const result = { publication: task.publication_id, group: task.group_id, status: 'sent',
             error: null, message: null, next: time.toISOString(), adjustment: 0 };
         try {
-            const response = await client.call('send_group_forward_msg', payload, { timeoutMs: 30000 });
+            const response = sendDiary ? await sendDiary(task.group_id, diary, link) :
+                await client.call('send_group_forward_msg', payload, { timeoutMs: 30000 });
             result.message = response?.message_id == null ? null : String(response.message_id);
         } catch (error) {
             const attempts = task.attempts + 1;

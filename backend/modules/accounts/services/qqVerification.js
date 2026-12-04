@@ -1,4 +1,5 @@
 const { VerificationError, createVerificationCodeStore } = require('./verificationCodeStore');
+const { db } = require('../../../infrastructure/database');
 
 // Short-lived codes the QQ bot sends by private message. They prove the person
 // registering (or resetting a password) owns the QQ number. Bookkeeping (hash
@@ -15,6 +16,7 @@ const store = createVerificationCodeStore({
     table: 'QQVerificationCode',
     keyColumn: 'qq',
     withSubject: false,
+    challengeCodes: true,
     purposes: PURPOSE_VALUES,
     limits: LIMITS,
     messages: {
@@ -42,6 +44,12 @@ function verificationMessage(purpose, code, { username } = {}) {
         + `${minutes} 分钟内有效，请勿告诉他人。如果不是你本人在注册，请忽略这条消息。`;
 }
 
+function consumeCode(id, now) {
+    store.consumeCode(id, now);
+    db._raw.prepare(`UPDATE QQChallenge SET status = 'used', issued_code = NULL, issued_code_expires_at = NULL
+        WHERE status = 'verified' AND id = (SELECT challenge_id FROM QQVerificationCode WHERE id = ?)`).run(id);
+}
+
 module.exports = {
     PURPOSES,
     PURPOSE_VALUES,
@@ -54,7 +62,8 @@ module.exports = {
     markSent: store.markSent,
     markFailed: store.markFailed,
     checkCode: ({ purpose, qq, code, now }) => store.checkCode({ purpose, key: qq, code, now }),
-    consumeCode: store.consumeCode,
+    consumeCode,
+    issueChallengeCode: ({ qq, ...options }) => store.issueChallengeCode({ ...options, key: qq }),
     verificationMessage,
     maskQQ
 };

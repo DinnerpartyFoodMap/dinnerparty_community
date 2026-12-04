@@ -63,7 +63,7 @@ function createSearchBudget(sql, { now = () => new Date() } = {}) {
     return {
         status,
         reserve(source) {
-            if (!['map_manual', 'journey_address', 'legacy_sdk'].includes(source)) throw new Error('Invalid search source');
+            if (!['map_manual', 'journey_address', 'legacy_sdk', 'qq_bot'].includes(source)) throw new Error('Invalid search source');
             const result = reserveTransaction.immediate(source);
             logger.info('AMap search reserved', { event: 'amap.search.reserved', ...result });
             return result;

@@ -70,6 +70,7 @@ const banStateTransaction = db._raw.transaction(({ actingAdminId, userId, mode, 
 });
 
 // 改绑 QQ 号：qq 为空表示解绑。一个 QQ 号只能绑定一个账号（User.qq 唯一索引），不要求在白名单中。
+const { openidForQQ, cancelAccountChallenges } = require('../../qqbot/official/bindings');
 const setQqTransaction = db._raw.transaction(({ actingAdminId, userId, qq }) => {
     const target = db._raw.prepare('SELECT id, qq FROM User WHERE id = ?').get(userId);
     if (!target) throw adminMutationFailure(404, 'USER_NOT_FOUND', '用户不存在');
@@ -78,7 +79,8 @@ const setQqTransaction = db._raw.transaction(({ actingAdminId, userId, qq }) => 
     if (qq && db._raw.prepare('SELECT id FROM User WHERE qq = ? AND id <> ?').get(qq, userId)) {
         throw adminMutationFailure(409, 'QQ_IN_USE', '该 QQ 号已绑定其他账号');
     }
-    db._raw.prepare('UPDATE User SET qq = ? WHERE id = ?').run(qq, userId);
+    db._raw.prepare('UPDATE User SET qq = ?, qq_openid = ? WHERE id = ?').run(qq, openidForQQ(qq), userId);
+    cancelAccountChallenges(userId, current);
     insertAdminAction(actingAdminId, 'set-qq', userId, JSON.stringify({ from: current, to: qq }));
 });
 

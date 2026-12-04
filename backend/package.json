@@ -45,6 +45,7 @@
         "journey:configure-private": "node scripts/journeys/configure_private_algorithms.js",
         "vectors:backfill": "node scripts/vectors/backfill_place_vectors.js",
         "test:qq-bot": "node tests/qqbot/test_qq_bot.js",
+        "test:qq-official": "node tests/qqbot/test_qq_official.js",
         "test:qq-verification": "node tests/accounts/test_qq_verification.js",
         "test:phone-verification": "node tests/accounts/test_phone_verification.js",
         "test:name-rules": "node tests/accounts/test_name_rules.js",

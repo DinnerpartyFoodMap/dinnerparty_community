@@ -122,6 +122,34 @@ export async function savePhone({ backendUrl, token, phone, countryCode, code })
     return { ok: true, message: t('settings:editPhone.updated'), phoneMasked: data && data.phone_masked };
 }
 
+/** QQ 机器人绑定状态：{ ok, bound, pendingCode }（不下发 openid）。 */
+export async function loadQQBinding({ backendUrl, token }) {
+    if (!backendUrl || !token) return { ok: false, message: t('settings:editPhone.missingSession') };
+    const res = await fetch(`${backendUrl}/users/me/qq-binding`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+    const { text, data } = await readResponse(res);
+    if (!res.ok) return { ok: false, message: errorMessage(res, text, data, t('settings:qqBot.loadFailed')) };
+    return { ok: true, bound: !!(data && data.bound), pendingCode: !!(data && data.pendingCode) };
+}
+
+/** 网站绑定码：已登录住民在群里 @机器人 发 `!绑定 码` 即可免核对绑定。返回 { ok, code, command, expiresIn, groupLabel }。 */
+export async function requestQQBindCode({ backendUrl, token }) {
+    if (!backendUrl || !token) return { ok: false, message: t('settings:editPhone.missingSession') };
+    const res = await fetch(`${backendUrl}/users/me/qq-bind-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: '{}'
+    });
+    const { text, data } = await readResponse(res);
+    if (!res.ok) return { ok: false, message: errorMessage(res, text, data, t('settings:qqBot.codeFailed')) };
+    return {
+        ok: true,
+        code: String((data && data.code) || ''),
+        command: String((data && data.command) || ''),
+        expiresIn: Number(data && data.expiresIn) || 600,
+        groupLabel: String((data && data.groupLabel) || '')
+    };
+}
+
 /** 上传已裁剪好的头像图片（后端统一转成 200×200 WebP）。 */
 export async function uploadAvatar({ backendUrl, token, blob }) {
     const formData = new FormData();

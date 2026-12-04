@@ -10,6 +10,7 @@ import RoutePageShell from "../components/layout/RoutePageShell";
 import EditUsername from "../settings/EditUsername";
 import EditPassword from "../settings/EditPassword";
 import EditPhone from "../settings/EditPhone";
+import EditQQBot from "../settings/EditQQBot";
 import PersonalizeMap from "../settings/PersonalizeMap";
 import CustomThemes from "../settings/CustomThemes";
 import EditAvatar from "../settings/EditAvatar";
@@ -614,6 +615,7 @@ export default function App() {
     const showSettingsEdit = pathname === "/settings/username";
     const showSettingsPassword = pathname === "/settings/password";
     const showSettingsPhone = pathname === "/settings/phone";
+    const showSettingsQQBot = pathname === "/settings/qq-bot";
     const showSettingsPersonalize = pathname === "/settings/personalize";
     const showSettingsThemes = pathname === "/settings/themes";
     const showSettingsSkins = pathname === "/settings/skins";
@@ -1026,6 +1028,7 @@ export default function App() {
                     onOpenEditUsername={() => goPath('/settings/username')}
                     onOpenEditPassword={() => goPath('/settings/password')}
                     onOpenEditPhone={() => goPath('/settings/phone')}
+                    onOpenQQBot={() => goPath('/settings/qq-bot')}
                     onOpenPersonalize={() => goPath('/settings/personalize')}
                     onOpenThemes={() => goPath('/settings/themes')}
                     onOpenSkins={() => goPath('/settings/skins')}
@@ -1041,6 +1044,22 @@ export default function App() {
         if (showSettingsPhone) return (
             user ? (
                 <EditPhone
+                    user={user}
+                    onBack={() => goPath('/settings')}
+                    backendUrl={BACKEND_URL}
+                    token={token}
+                    onUpdateUser={handleLoginSuccess}
+                />
+            ) : (
+                <div style={placeholderStyle}>
+                    {t('common:app.verifyingSession')}
+                </div>
+            )
+        );
+
+        if (showSettingsQQBot) return (
+            user ? (
+                <EditQQBot
                     user={user}
                     onBack={() => goPath('/settings')}
                     backendUrl={BACKEND_URL}
@@ -1279,6 +1298,7 @@ export default function App() {
                                 onOpenEditUsername={() => goPath('/settings/username')}
                                 onOpenEditPassword={() => goPath('/settings/password')}
                                 onOpenEditPhone={() => goPath('/settings/phone')}
+                                onOpenQQBot={() => goPath('/settings/qq-bot')}
                                 onOpenPersonalize={() => goPath('/settings/personalize')}
                                 onOpenThemes={() => goPath('/settings/themes')}
                                 onOpenSkins={() => goPath('/settings/skins')}

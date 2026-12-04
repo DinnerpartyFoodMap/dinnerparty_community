@@ -10,6 +10,7 @@ const { MemberSync, syncStates } = require('./memberSync');
 const { NotificationWorker, notificationSummary } = require('./notificationWorker');
 const { MealReminder, pruneMealReminders, mealReminderSummary } = require('./mealReminder');
 const { sendPlaceCard } = require('./placeCard');
+const { pushTransport } = require('../official/config');
 
 // QQ Bot inside the backend process. NapCat runs separately; a missing or
 // broken connection never blocks the website, it only pauses bot features.
@@ -42,7 +43,8 @@ function getQQBotStatus() {
         config: publicConfig(config),
         sync: syncStates(),
         notifications: notificationSummary(),
-        mealReminders: mealReminderSummary()
+        mealReminders: mealReminderSummary(),
+        official: require('../official').getOfficialStatus()
     };
 }
 
@@ -82,8 +84,9 @@ function startQQBot() {
         logger
     });
     const memberSync = new MemberSync({ client, getConfig: botConfig.get, logger });
-    const worker = new NotificationWorker({ client, getConfig: botConfig.get, logger });
-    const mealReminder = new MealReminder({ client, getConfig: botConfig.get, logger });
+    const napcatPushes = pushTransport() === 'napcat';
+    const worker = napcatPushes ? new NotificationWorker({ client, getConfig: botConfig.get, logger }) : null;
+    const mealReminder = napcatPushes ? new MealReminder({ client, getConfig: botConfig.get, logger }) : null;
     const queues = new Map();
 
     // Messages of one conversation are handled strictly in order.
@@ -184,7 +187,7 @@ function startQQBot() {
 
     client.on('ready', () => {
         memberSync.syncAll('connect').catch(() => {});
-        worker.wake();
+        worker?.wake();
     });
 
     const housekeeping = setInterval(() => {
@@ -201,8 +204,8 @@ function startQQBot() {
 
     client.start();
     memberSync.start();
-    worker.start();
-    mealReminder.start();
+    worker?.start();
+    mealReminder?.start();
     logger.notice('QQ bot started', { event: 'qqbot.started', ...publicConfig(config) });
 
     instance = {
@@ -213,8 +216,8 @@ function startQQBot() {
         stop() {
             clearInterval(housekeeping);
             memberSync.stop();
-            worker.stop();
-            mealReminder.stop();
+            worker?.stop();
+            mealReminder?.stop();
             client.stop();
             instance = null;
         }

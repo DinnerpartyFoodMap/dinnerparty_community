@@ -9,6 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const express = require('express');
+const { EventEmitter } = require('node:events');
 
 const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'yuyuko-qq-verification-'));
 process.env.DB_FILE = path.join(tempDirectory, 'verification.sqlite');
@@ -67,6 +68,10 @@ const { FakeRedis } = require('../helpers/fakeRedis');
 const verification = require('../../modules/accounts/services/qqVerification');
 const usersRouter = require('../../modules/accounts/routes/users');
 const { setSmsClientForTesting } = require('../../infrastructure/aliyunSms');
+const officialConfig = require('../../modules/qqbot/official/config');
+const { startOfficialBot } = require('../../modules/qqbot/official');
+const { createEvents } = require('../../modules/qqbot/official/events');
+const bindings = require('../../modules/qqbot/official/bindings');
 
 // Registration also needs an SMS code (covered in test_phone_verification.js); this
 // fake sender only lets the QQ cases reach a successful registration.
@@ -112,10 +117,11 @@ async function main() {
     });
     const base = `http://127.0.0.1:${server.address().port}`;
     let ipCounter = 0;
-    async function call(method, url, { body, token, ip } = {}) {
+    async function call(method, url, { body, token, ip, pollToken } = {}) {
         // A fresh client IP per request keeps the per-IP limit out of unrelated cases.
         const headers = { 'Content-Type': 'application/json', 'X-Forwarded-For': ip || `198.51.100.${(ipCounter++ % 250) + 1}` };
         if (token) headers.Authorization = `Bearer ${token}`;
+        if (pollToken) headers['X-Poll-Token'] = pollToken;
         const response = await fetch(`${base}${url}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
         return { status: response.status, headers: response.headers, body: await response.json().catch(() => ({})) };
     }
@@ -134,6 +140,7 @@ async function main() {
         call('POST', '/users/password-reset', { body: { qq, verificationCode, newPassword } });
     const login = (username, password) => call('POST', '/users/login', { body: { username, password } });
 
+    let official;
     try {
         // --- input validation and registration pre-checks: nothing is sent or recorded
         assert.equal((await sendCode('200001', 'other')).status, 400);
@@ -291,8 +298,90 @@ async function main() {
         assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM QQVerificationCode').get().n, 1);
         assert.equal(verification.maskQQ('123456789'), '12****89');
 
-        console.log('QQ verification tests passed: validation, delivery via group/friend, cooldown, attempts, supersede, expiry, failures, registration, password reset, session revocation, limits.');
+        const challengePath = '/users/qq-challenge';
+        const issue = (qq, purpose = 'register') => call('POST', challengePath, { body: { qq, purpose } });
+        const poll = (c, method = 'GET', pollToken = c.pollToken) => call(method, `${challengePath}/${c.challengeId}`, { pollToken });
+        process.env.QQ_BOT_PUSH_TRANSPORT = 'napcat';
+        const settings = officialConfig.load({ QQ_OFFICIAL_ENABLED: 'true', QQ_OFFICIAL_APP_ID: 'fixture', QQ_OFFICIAL_APP_SECRET: 'fixture',
+            QQ_OFFICIAL_GROUP_MAP: `${GROUP_A}:fixture-group`, QQ_OFFICIAL_VERIFY_GROUP_IDS: GROUP_A });
+        officialConfig.setForTesting(settings);
+        assert.deepEqual([(await issue('450001')).status, (await issue('450001')).body.code], [503, 'group_verify_unavailable']);
+        assert.equal((await issue('200001')).body.code, 'qq_already_bound');
+        assert.equal((await issue('200005', 'reset_password')).body.code, 'qq_bound_to_many');
+        assert.equal((await issue('450001', 'reset_password')).body.code, 'qq_not_bound');
+        const client = new EventEmitter();
+        client.start = () => { client.connected = true; };
+        client.stop = () => { client.connected = false; };
+        client.sendGroup = async () => ({ id: 'official-reply' });
+        official = startOfficialBot({ settings, createClient: () => client });
+        const group = settings.groups.get(GROUP_A);
+        const handle = createEvents({ client, config: settings, logger: { info() {}, warn() {} } });
+        let message = 0;
+        const command = (openid, content, role = 'member') => handle({ t: 'GROUP_AT_MESSAGE_CREATE', d: {
+            id: `official-${++message}`, group_openid: group, content, author: { member_openid: openid, member_role: role }
+        } });
+
+        const first = await issue('450001');
+        assert.equal(first.status, 200, 'new flow can start before QQ joins whitelist');
+        assert.equal(first.body.expiresIn, 600);
+        const registration = (await issue('450001')).body;
+        assert.equal((await poll(first.body)).body.status, 'cancelled');
+        assert.equal((await poll(registration, 'GET', 'wrong')).status, 404);
+        await command('applicant', registration.command);
+        assert.equal((await poll(registration)).body.status, 'pending_admin');
+        const application = sql.prepare("SELECT id FROM QQBotBinding WHERE status = 'pending' AND qq = '450001'").get();
+        await command('reviewer', `!通过 ${application.id}`, 'admin');
+        let current = (await poll(registration)).body;
+        assert.equal(current.status, 'verified');
+        assert.match(current.verificationCode, /^\d{6}$/);
+        assert.equal((await poll(registration)).body.verificationCode, current.verificationCode);
+        // An official code does not consume even the immediate NapCat cooldown.
+        const privateReservation = verification.reserveCode({ qq: '450001', purpose: 'register', ip: '198.51.100.100' });
+        verification.markFailed(privateReservation.id);
+        const previousId = sql.prepare("SELECT MAX(id) AS id FROM QQVerificationCode WHERE status = 'sent' AND qq = '450001'").get().id;
+        sql.prepare("UPDATE QQVerificationCode SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").run(previousId);
+        current = (await poll(registration)).body;
+        assert.ok(sql.prepare("SELECT id FROM QQVerificationCode WHERE status = 'sent' AND qq = '450001'").get().id > previousId);
+        const phone = '13900000990';
+        const sms = await requestPhoneCode('450001', current.verificationCode, phone);
+        const registered = await register('群验证住民', '450001', current.verificationCode, 'group-secret', phone, sms);
+        assert.equal(registered.status, 201, JSON.stringify(registered.body));
+        assert.equal((await poll(registration)).body.status, 'used');
+        assert.equal(sql.prepare("SELECT qq_openid FROM User WHERE qq = '450001'").get().qq_openid, 'applicant');
+        const me = (await call('GET', '/users/me', { token: registered.body.token })).body.user;
+        assert.equal(me.qq_bot_bound, true);
+        assert.equal(me.qq_openid, undefined);
+        assert.deepEqual((await call('GET', '/users/me/qq-binding', { token: registered.body.token })).body,
+            { bound: true, pendingCode: false });
+        assert.equal((await call('POST', '/users/me/qq-bind-code')).status, 401);
+        const bindCode = await call('POST', '/users/me/qq-bind-code', { token: registered.body.token });
+        assert.equal(bindCode.status, 200);
+        assert.match(bindCode.body.command, /^!绑定 [ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/);
+        assert.deepEqual((await call('GET', '/users/me/qq-binding', { token: registered.body.token })).body,
+            { bound: true, pendingCode: true });
+
+        const reset = (await issue('450001', 'reset_password')).body;
+        await command('applicant', `!验证 ${reset.code}`);
+        assert.equal((await poll(reset)).body.status, 'waiting');
+        await command('applicant', reset.command);
+        assert.equal((await resetPassword('450001', (await poll(reset)).body.verificationCode, 'group-new-secret')).status, 200);
+        assert.equal((await poll(reset)).body.status, 'used');
+        const cancelled = (await issue('450002')).body;
+        assert.equal((await poll(cancelled, 'DELETE')).body.status, 'cancelled');
+        assert.equal((await poll(cancelled)).body.status, 'cancelled');
+        for (let i = 0; i < bindings.LIMITS.qq; i++) assert.equal((await issue('450003')).status, 200);
+        const limitedChallenge = await issue('450003');
+        assert.deepEqual([limitedChallenge.status, limitedChallenge.body.code], [429, 'rate_limited']);
+        whitelist('450003');
+        fakeClient.members[GROUP_A].add('450003');
+        assert.equal((await sendCode('450003')).status, 200);
+        client.connected = false;
+        assert.equal((await issue('450004')).body.code, 'group_verify_unavailable');
+
+        console.log('QQ verification tests passed: private codes, limits, registration and SMS, password reset, challenge polling, cancellation and separate quotas.');
     } finally {
+        official?.stop();
+        officialConfig.setForTesting(null);
         server.closeAllConnections();
         await new Promise((resolve) => server.close(resolve));
     }
