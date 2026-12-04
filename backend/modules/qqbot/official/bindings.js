@@ -169,8 +169,8 @@ function bindingConflict(openid, qq) {
     return existing || openidForQQ(qq) ? COPY.conflict : null;
 }
 
-function applyBinding(openid, qq, userId = null) {
-    insertWhitelistNumbers([qq]);
+function applyBinding(openid, qq, userId = null, { addToWhitelist = true } = {}) {
+    if (addToWhitelist) insertWhitelistNumbers([qq]);
     if (!userId) {
         const users = sql.prepare('SELECT id FROM User WHERE qq = ? LIMIT 2').all(qq);
         if (users.length !== 1) return null;
@@ -229,17 +229,68 @@ const claimBinding = sql.transaction((actor, input, now = Date.now()) => {
 
 function verifyChallenge(id, binding, now) {
     sql.prepare(`UPDATE QQChallenge SET status = 'verified', claimed_openid = ?, binding_id = ?, verified_at = ?, expires_at = ?
-        WHERE id = ? AND status IN ('waiting', 'pending_admin')`).run(binding.openid, binding.id, iso(now), iso(now + VERIFIED_TTL), id);
+        WHERE id = ? AND status IN ('waiting', 'pending_admin') AND expires_at > ?`)
+        .run(binding.openid, binding.id, iso(now), iso(now + VERIFIED_TTL), id, iso(now));
 }
 
-const claimReverse = sql.transaction((actor, purpose, code, now = Date.now()) => {
+function verifiedMatch(openid, qq) {
+    const binding = verifiedByOpenid(openid);
+    if (binding) return { outcome: binding.qq === qq ? 'agree' : 'disagree', binding };
+    if (openidForQQ(qq)) return { outcome: 'disagree' };
+    return null;
+}
+
+const writeMatch = sql.transaction((actor, qq, now, observe) => {
+    const existing = verifiedMatch(actor.openid, qq);
+    if (existing) return existing;
+    if (sql.prepare("SELECT 1 FROM QQBotBinding WHERE status = 'revoked' AND (openid = ? OR qq = ?) LIMIT 1").get(actor.openid, qq)) {
+        return { outcome: 'skipped_revoked' };
+    }
+    if (sql.prepare("SELECT 1 FROM QQBotBinding WHERE status = 'rejected' AND openid = ? AND qq = ? LIMIT 1").get(actor.openid, qq)) {
+        return { outcome: 'skipped_rejected' };
+    }
+    // Apply the same expiry check in observe mode without running write-side housekeeping.
+    const pending = sql.prepare(`SELECT * FROM QQBotBinding WHERE openid = ? AND status = 'pending'
+        AND (expires_at IS NULL OR expires_at > ?)`).get(actor.openid, iso(now));
+    if (pending && pending.qq !== qq) return { outcome: 'pending_mismatch' };
+    if (observe) return { outcome: pending ? 'would_approve_pending' : 'would_bind' };
+
+    const outcome = pending ? 'approved_pending' : 'bound';
+    const binding = pending ? sql.prepare(`UPDATE QQBotBinding SET status = 'verified', decided_via = 'napcat_match',
+        decided_at = ? WHERE id = ? RETURNING *`).get(iso(now), pending.id)
+        : createBinding(actor, qq, 'verified', 'napcat_match', now);
+    if (binding.challenge_id) verifyChallenge(binding.challenge_id, binding, now);
+    const userId = applyBinding(actor.openid, qq, null, { addToWhitelist: false });
+    insertAdminAction(null, 'qq-binding-auto', userId, JSON.stringify({ binding_id: binding.id, group_id: actor.groupId, outcome }));
+    return { outcome, binding };
+});
+
+function bindByMatch(actor, qq, now = Date.now(), { observe = false } = {}) {
+    qq = String(qq);
+    try {
+        return observe ? writeMatch(actor, qq, now, true) : writeMatch.immediate(actor, qq, now, false);
+    } catch (error) {
+        if (error.code !== 'SQLITE_CONSTRAINT_UNIQUE') throw error;
+        return verifiedMatch(actor.openid, qq) || { outcome: 'disagree' };
+    }
+}
+
+const claimReverse = sql.transaction((actor, purpose, code, now = Date.now(), { allowAutoApproved = false } = {}) => {
     expire(now);
     const recent = sql.prepare('SELECT COUNT(*) AS n FROM QQChallengeMiss WHERE openid = ? AND attempted_at > ?')
         .get(actor.openid, iso(now - HOUR));
     if (recent.n >= LIMITS.misses) return { text: COPY.tooManyMisses };
-    const challenge = /^\d{6}$/.test(code) && sql.prepare("SELECT * FROM QQChallenge WHERE purpose = ? AND code_hash = ? AND status = 'waiting'")
-        .get(purpose, hash('reverse', code));
+    const codeHash = /^\d{6}$/.test(code) ? hash('reverse', code) : null;
+    const challenge = codeHash && sql.prepare("SELECT * FROM QQChallenge WHERE purpose = ? AND code_hash = ? AND status = 'waiting'")
+        .get(purpose, codeHash);
+    const success = purpose === 'register' ? COPY.verified : COPY.resetVerified;
     if (!challenge) {
+        // Auto-approval may have verified the linked challenge while this command was queued.
+        const autoVerified = allowAutoApproved && codeHash && sql.prepare(`SELECT 1 FROM QQBotBinding b JOIN QQChallenge c ON c.id = b.challenge_id
+            WHERE b.status = 'verified' AND b.decided_via = 'napcat_match' AND b.openid = ?
+                AND c.binding_id = b.id AND c.claimed_openid = b.openid AND c.qq = b.qq
+                AND c.purpose = ? AND c.code_hash = ? AND c.status = 'verified'`).get(actor.openid, purpose, codeHash);
+        if (autoVerified) return { text: success };
         sql.prepare('INSERT INTO QQChallengeMiss VALUES (?, ?)').run(actor.openid, iso(now));
         return { text: COPY.invalidCode };
     }
@@ -254,7 +305,7 @@ const claimReverse = sql.transaction((actor, purpose, code, now = Date.now()) =>
     if (!binding) return { text: COPY.resetUnbound };
     if (binding.qq !== challenge.qq) return { text: COPY.qqMismatch };
     verifyChallenge(challenge.id, binding, now);
-    return { text: purpose === 'register' ? COPY.verified : COPY.resetVerified };
+    return { text: success };
 });
 
 function reviewActor(actor, now) {
@@ -313,11 +364,12 @@ const decide = sql.transaction(({ actor, id, action, reason = null, now = Date.n
     }[action] };
 });
 
-function listBindings({ status, qq }) {
+function listBindings({ status = null, qq = null, auto = false }) {
     housekeeping.immediate();
     return sql.prepare(`SELECT b.*, (SELECT GROUP_CONCAT(u.username, '、') FROM User u WHERE u.qq = b.qq) AS username
         FROM QQBotBinding b WHERE (? IS NULL OR b.status = ?) AND (? IS NULL OR b.qq = ?)
-        ORDER BY b.id DESC`).all(status, status, qq, qq);
+        AND (? = 0 OR b.source = 'napcat_match' OR b.decided_via = 'napcat_match')
+        ORDER BY b.id DESC`).all(status, status, qq, qq, auto ? 1 : 0);
 }
 
 function recordCard(bindingId, messageId) {
@@ -328,5 +380,5 @@ module.exports = {
     COPY, LIMITS, BIND_CODE, ChallengeError, verifiedByOpenid, openidForQQ, boundStatus, cancelAccountChallenges, buttonDenial,
     housekeeping: housekeeping.immediate, issueBindCode: issueBindCode.immediate, issueReverse: issueReverse.immediate,
     readReverse: readReverse.immediate, cancelReverse: cancelReverse.immediate, claimBinding: claimBinding.immediate,
-    claimReverse: claimReverse.immediate, decide: decide.immediate, listBindings, recordCard
+    claimReverse: claimReverse.immediate, decide: decide.immediate, bindByMatch, listBindings, recordCard
 };

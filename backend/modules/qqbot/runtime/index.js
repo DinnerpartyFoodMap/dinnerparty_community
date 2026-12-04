@@ -11,6 +11,7 @@ const { NotificationWorker, notificationSummary } = require('./notificationWorke
 const { MealReminder, pruneMealReminders, mealReminderSummary } = require('./mealReminder');
 const { sendPlaceCard } = require('./placeCard');
 const { pushTransport } = require('../official/config');
+const napcatMatch = require('../official/napcatMatch');
 
 // QQ Bot inside the backend process. NapCat runs separately; a missing or
 // broken connection never blocks the website, it only pauses bot features.
@@ -141,6 +142,13 @@ function startQQBot() {
     }
 
     client.on('message', (event) => {
+        if (event.message_type === 'group') {
+            try {
+                napcatMatch.recordNapcatGroupMessage(event, client.selfId);
+            } catch {
+                logger.warn('QQ bot match recording failed', { event: 'qqbot.official.napcat_match_failed' });
+            }
+        }
         const current = botConfig.get();
         if (!current.commands.enabled) return;
         const senderQq = normalizeQQ(event.user_id);

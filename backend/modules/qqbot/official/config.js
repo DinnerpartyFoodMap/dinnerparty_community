@@ -10,6 +10,7 @@ function load(env = process.env) {
             !groups.has(groupId) && ![...groups.values()].includes(openid)) groups.set(groupId, openid);
     }
     const mapped = (value) => parseIdList(value).filter((id) => groups.has(id));
+    const napcatMatch = String(env.QQ_OFFICIAL_NAPCAT_MATCH || '').trim();
     return {
         enabled: /^(1|true|yes|on)$/i.test(String(env.QQ_OFFICIAL_ENABLED || '').trim()),
         appId: String(env.QQ_OFFICIAL_APP_ID || '').trim(),
@@ -18,6 +19,7 @@ function load(env = process.env) {
         groups,
         commandGroupIds: mapped(env.QQ_OFFICIAL_COMMAND_GROUP_IDS),
         verifyGroupIds: mapped(env.QQ_OFFICIAL_VERIFY_GROUP_IDS),
+        napcatMatch: ['observe', 'on'].includes(napcatMatch) ? napcatMatch : 'off',
         groupLabel: String(env.QQ_OFFICIAL_VERIFY_GROUP_LABEL || '').trim() || '饭联验证群'
     };
 }

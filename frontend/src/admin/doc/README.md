@@ -6,7 +6,7 @@ AdminDashboard.jsx 提供管理入口，AdminUsers/GeneralUsers/Places/Comments/
 
 AdminVenues（「展会场馆」，`manage_places`，三个等级都有）处理 denpawave 推来的场馆：在全屏选点器（`context="venue"`）里落点或忽略；城市定位、坐标与提交在 `venuePicking.js`，网页面板与 iOS 原生后台共用。规则见 [场馆模块](../../../../backend/modules/venues/doc/README.md)。
 
-AdminQQBindings（「QQ 机器人绑定」，`manage_invites`，与 QQ 白名单同权限，2026-12-04）列出 QQ 官方机器人的 openid ↔ QQ 绑定：默认看待核对，可切到已绑定 / 全部、按 QQ 号查；待核对的可以通过或驳回（群里的管理员也能直接按核对卡上的按钮），已绑定的可以解绑。群里不能改绑，改绑只能在这里先解绑再让住民重新绑定。接口 `/admin/qq-bot/bindings*`，全部写审计；规则见 [QQ 机器人模块](../../../../backend/modules/qqbot/doc/README.md)。iOS 原生后台没有这一页，在网页后台处理。
+AdminQQBindings（「QQ 机器人绑定」，`manage_invites`，与 QQ 白名单同权限，2026-12-04）列出 QQ 官方机器人的 openid ↔ QQ 绑定：默认看待核对，可切到已绑定 / 自动绑定 / 全部、按 QQ 号查（自动绑定 = `?auto=1`：机器人对照同一条群消息自动绑上的，含自动通过的待核对申请，方式列显示「群消息对照」，2026-12-04）；待核对的可以通过或驳回（群里的管理员也能直接按核对卡上的按钮），已绑定的可以解绑。群里不能改绑，改绑只能在这里先解绑再让住民重新绑定。接口 `/admin/qq-bot/bindings*`，全部写审计；规则见 [QQ 机器人模块](../../../../backend/modules/qqbot/doc/README.md)。iOS 原生后台没有这一页，在网页后台处理。
 
 三个等级都显示操作日志和地点审核入口；地点申请页（AdminPlaces）同时复核新增地点、修改申请、打卡补充内容和被 AI 初筛拦下的住民评论（`request_type = 'comment'`，通过即公开评论，驳回则只有作者能看到）；皮肤兑换码仅 YUYUKO 显示。YOUMU 的普通用户管理面板增加封禁/解封与状态，复用 AdminBanModal 和 `/admin/users/ban`、`/unban`，目标限普通用户。KOMACHI 仍只有普通用户删除操作，不显示封禁按钮。QQ 白名单、公告/展会和隐藏的评论面板沿用原有范围。
 

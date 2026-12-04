@@ -5,6 +5,7 @@ const { normalizeQQ } = require('../runtime/qqIdentity');
 const commands = require('../runtime/commands');
 const conversation = require('../runtime/placeConversation');
 const bindings = require('./bindings');
+const napcatMatch = require('./napcatMatch');
 const messages = require('./messages');
 const { safeOfficialError } = require('./client');
 
@@ -113,6 +114,14 @@ function createEvents({ client, config, logger, findLocation = createLocationFin
         const actor = { openid, groupOpenid: group, groupId, role, nickname, via: 'command' };
         rememberRole(actor, receivedAt);
         if (!commandsIn.has(groupId) && !verifyIn.has(groupId)) return;
+        let match;
+        if (config.napcatMatch === 'on' || config.napcatMatch === 'observe') {
+            try {
+                match = napcatMatch.recordOfficialGroupMessage({ type: frame.t, data, groupId, groupOpenid: group, openid, nickname, receivedAt });
+            } catch {
+                logger.warn('QQ 官方机器人配对记录失败', { event: 'qqbot.official.match_failed', groupId });
+            }
+        }
         const parsed = parseOfficialMessage(frame.t, data);
         const typed = String(data.content || '').replace(/<@!?[^>\s]+>/g, '').trim();
         if (/^[!！]/.test(typed)) {
@@ -149,8 +158,14 @@ function createEvents({ client, config, logger, findLocation = createLocationFin
         const key = `${groupId}:${openid}`;
         const previous = queues.get(key) || Promise.resolve();
         const task = previous.then(async () => {
+            let senderBinding = bindings.verifiedByOpenid(openid);
+            if (!senderBinding && match && config.napcatMatch === 'on' && verifyIn.has(groupId) &&
+                napcatMatch.normalizeOfficial(frame.t, data).isCode) {
+                await napcatMatch.waitForMatch(match);
+                senderBinding = bindings.verifiedByOpenid(openid);
+            }
             const currentTime = now();
-            const senderQq = bindings.verifiedByOpenid(openid)?.qq;
+            const senderQq = senderBinding?.qq;
             if (!senderQq && !addressed) return;
             if (special) {
                 const [, command, args = ''] = special;
@@ -168,7 +183,8 @@ function createEvents({ client, config, logger, findLocation = createLocationFin
                 }
                 if (command === '验证' || command === '找回密码') {
                     await sendResult(respond, verifyIn.has(groupId)
-                        ? bindings.claimReverse(actor, command === '验证' ? 'register' : 'reset_password', input, currentTime.getTime())
+                        ? bindings.claimReverse(actor, command === '验证' ? 'register' : 'reset_password', input,
+                            currentTime.getTime(), { allowAutoApproved: config.napcatMatch === 'on' })
                         : { text: `这条指令要发在「${config.groupLabel}」。请到那个群里 @我 再发一次。` });
                     await recall();
                     return;

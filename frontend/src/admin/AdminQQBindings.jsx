@@ -40,14 +40,17 @@ export default function AdminQQBindings({ backendUrl = null }) {
         revoked: t('admin:qqBindings.status.revoked'),
         expired: t('admin:qqBindings.status.expired')
     };
-    const sourceLabel = { self: t('admin:qqBindings.source.self'), review: t('admin:qqBindings.source.review') };
+    const sourceLabel = { self: t('admin:qqBindings.source.self'), review: t('admin:qqBindings.source.review'), napcat_match: t('admin:qqBindings.source.napcatMatch') };
+    // 群消息对照自动通过的待核对申请 source 仍是 review，按 decided_via 显示成自动绑定。
+    const sourceOf = (row) => (row.decided_via === 'napcat_match' ? 'napcat_match' : row.source);
 
     const load = useCallback(async () => {
         const fetchId = ++fetchIdRef.current;
         setLoading(true);
         try {
             const params = new URLSearchParams();
-            if (status !== 'all') params.set('status', status);
+            if (status === 'auto') params.set('auto', '1');
+            else if (status !== 'all') params.set('status', status);
             if (qqFilter) params.set('qq', qqFilter);
             const res = await fetch(`${base}/admin/qq-bot/bindings?${params}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
             if (fetchId !== fetchIdRef.current) return;
@@ -107,6 +110,7 @@ export default function AdminQQBindings({ backendUrl = null }) {
                     options={[
                         { value: 'pending', label: statusLabel.pending },
                         { value: 'verified', label: statusLabel.verified },
+                        { value: 'auto', label: t('admin:qqBindings.auto') },
                         { value: 'all', label: t('admin:qqBindings.all') }
                     ]}
                 />
@@ -148,7 +152,7 @@ export default function AdminQQBindings({ backendUrl = null }) {
                                 <td>{row.applicant_nickname || '-'}</td>
                                 <td style={{ fontVariantNumeric: 'tabular-nums' }}>{row.qq}</td>
                                 <td>{row.username || '-'}</td>
-                                <td>{sourceLabel[row.source] || row.source}</td>
+                                <td>{sourceLabel[sourceOf(row)] || row.source}</td>
                                 <td>{statusLabel[row.status] || row.status}</td>
                                 <td>{formatTime(row.decided_at || row.created_at)}</td>
                                 <td style={{ whiteSpace: 'nowrap' }}>

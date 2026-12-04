@@ -6,6 +6,7 @@ const { NotificationWorker } = require('../runtime/notificationWorker');
 const { MealReminder, pruneMealReminders } = require('../runtime/mealReminder');
 const config = require('./config');
 const bindings = require('./bindings');
+const napcatMatch = require('./napcatMatch');
 const { OfficialClient, safeOfficialError } = require('./client');
 const { createEvents } = require('./events');
 const { createPushDelivery } = require('./pushes');
@@ -34,6 +35,11 @@ function startOfficialBot({ settings = config.get(), createClient = (options) =>
     try {
         if (!settings.appId || !settings.appSecret) throw new Error('官方机器人缺少配置');
         client = createClient({ appId: settings.appId, appSecret: settings.appSecret, logger });
+        napcatMatch.configure({
+            mode: settings.napcatMatch, groupIds: [...settings.commandGroupIds, ...settings.verifyGroupIds],
+            isNapcatConnected: () => !!require('../runtime').getQQBot()?.client.connected,
+            bind: bindings.bindByMatch, logger
+        });
         const handleEvent = createEvents({ client, config: settings, logger });
         client.on('dispatch', (frame) => handleEvent(frame).catch((error) => {
             logger.warn('QQ 官方机器人事件处理失败', {
@@ -75,6 +81,7 @@ function startOfficialBot({ settings = config.get(), createClient = (options) =>
             client, worker, mealReminder,
             stop() {
                 clearInterval(timer);
+                napcatMatch.stop();
                 worker?.stop();
                 mealReminder?.stop();
                 client.stop();
@@ -84,6 +91,7 @@ function startOfficialBot({ settings = config.get(), createClient = (options) =>
         return instance;
     } catch (error) {
         clearInterval(timer);
+        napcatMatch.stop();
         worker?.stop();
         mealReminder?.stop();
         client?.stop();

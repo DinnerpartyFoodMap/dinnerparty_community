@@ -18,12 +18,12 @@ router.get("/status", requireAdmin("manage_invites"), (req, res) => {
 
 router.get('/bindings', requireAdmin('manage_invites'), (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const { status, qq } = req.query;
+    const { status, qq, auto } = req.query;
     if ((status && !['pending', 'verified', 'rejected', 'revoked', 'expired'].includes(status)) ||
         (qq && (typeof qq !== 'string' || !/^\d{5,15}$/.test(qq)))) {
         return res.status(400).json({ error: '绑定状态或 QQ 号无效' });
     }
-    return res.json({ bindings: bindings.listBindings({ status: status || null, qq: qq || null }) });
+    return res.json({ bindings: bindings.listBindings({ status: status || null, qq: qq || null, auto: auto === '1' }) });
 });
 
 for (const action of ['approve', 'reject', 'revoke']) {
