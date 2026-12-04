@@ -21,14 +21,16 @@ const COPY = {
     bound: '你已经绑定过了。',
     conflict: '已有绑定，如需改绑请联系网站管理员。',
     bindSuccess: '绑定成功，现在可以使用全部指令了。',
-    bindRequired: '使用前请先绑定 QQ：已注册的住民在网站「住民设置」获取绑定码，@我 发送 !绑定 绑定码；也可以 @我 发送 !绑定 你的QQ号，等管理员核对。',
+    bindRequired: '使用前请先绑定 QQ：已注册的住民在网站「住民设置」获取绑定码，@我 发送 /绑定 绑定码；也可以 @我 发送 /绑定 你的QQ号，等管理员核对。',
     verified: '验证通过，请回到网页继续。',
     pending: '已收到，第一次验证需要管理员核对你的 QQ 号，核对通过后网页会自动继续。',
     qqMismatch: '你绑定的 QQ 与网页填写的不一致。',
     invalidCode: '验证码无效或已过期，请回网页重新获取。',
     resetVerified: '找回密码验证已通过，请回到网页设置新密码。如果不是你本人在找回密码，请立刻联系管理员。',
-    resetUnbound: '找回密码前需要先绑定 QQ：@我 发送 !绑定 你的QQ号，管理员确认后，回网页重新发起找回密码。',
-    forbidden: '只有群主或管理员可以审批；刚接入时请先发送 !通过 27',
+    resetUnbound: '找回密码前需要先绑定 QQ：@我 发送 /绑定 你的QQ号，管理员确认后，回网页重新发起找回密码。',
+    bindFirst: '第一次验证要先绑定 QQ：@我 发送 /绑定 你的QQ号（不要带验证码），群管理员核对通过后，再发一次网页上的 /验证 指令；网页上的码 10 分钟内有效，过期就回网页重新获取。',
+    slashOnly: '我的指令以 / 开头，例如 /查询 鱼粥、/随机；发送 /帮助 查看全部指令。',
+    forbidden: '只有群主或管理员可以审批；刚接入时请先发送 /通过 27',
     selfReview: '不能审批自己的申请。',
     tooManyMisses: '尝试次数过多，请稍后再试'
 };
@@ -107,7 +109,7 @@ const issueBindCode = sql.transaction((userId, now = Date.now()) => {
     if (!user?.qq) throw new ChallengeError(400, 'qq_missing', '请先绑定网站账号的 QQ 号');
     cancelActive("user_id = ? AND purpose = 'bind'", [userId]);
     const { code, expiresIn } = createChallenge({ purpose: 'bind', qq: user.qq, userId, now });
-    return { code, expiresIn, command: `!绑定 ${code}` };
+    return { code, expiresIn, command: `/绑定 ${code}` };
 });
 
 const issueReverse = sql.transaction(({ qq, ip, purpose, checkEligibility, now = Date.now() }) => {
@@ -121,7 +123,7 @@ const issueReverse = sql.transaction(({ qq, ip, purpose, checkEligibility, now =
     }
     cancelActive("qq = ? AND purpose = ? AND status = 'waiting'", [qq, purpose]);
     const challenge = createChallenge({ purpose, qq, ip, now });
-    const command = purpose === 'register' ? '!验证' : '!找回密码';
+    const command = purpose === 'register' ? '/验证' : '/找回密码';
     return { ...challenge, command: `${command} ${challenge.code}` };
 });
 
@@ -242,9 +244,12 @@ const claimReverse = sql.transaction((actor, purpose, code, now = Date.now()) =>
         return { text: COPY.invalidCode };
     }
     const binding = verifiedByOpenid(actor.openid);
+    // An unbound sender binds first with `/绑定 QQ号`: that message stays in the group (only messages
+    // carrying a code are recalled), so the admin can open its sender's profile to check the number.
+    // The challenge stays waiting and can be claimed again once the binding is approved.
     if (!binding && purpose === 'register') {
         if (openidForQQ(challenge.qq)) return { text: COPY.conflict };
-        return startReview(actor, challenge.qq, now, challenge);
+        return { text: COPY.bindFirst };
     }
     if (!binding || binding.qq !== challenge.qq) return { text: purpose === 'register' ? COPY.qqMismatch : COPY.resetUnbound };
     verifyChallenge(challenge.id, binding, now);

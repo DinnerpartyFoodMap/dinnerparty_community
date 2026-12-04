@@ -117,9 +117,11 @@ async function testEvents() {
     let sequence = 0;
     const sent = [];
     const calls = [];
+    const recalls = [];
     const client = {
         async ack(id, code) { sent.push({ ack: id, code }); },
-        async sendGroup(groupOpenid, payload) { sent.push({ groupOpenid, ...payload }); return { id: `out-${sent.length}` }; }
+        async sendGroup(groupOpenid, payload) { sent.push({ groupOpenid, ...payload }); return { id: `out-${sent.length}` }; },
+        async recallGroup(groupOpenid, messageId) { recalls.push(messageId); }
     };
     const budget = { reserve(source) { calls.push(source); } };
     const search = createAmapSearch({ budget, key: () => 'fake-key', fetchImpl: async (uri) => {
@@ -141,7 +143,7 @@ async function testEvents() {
     const read = (challenge) => bindings.readReverse(challenge.challengeId, challenge.pollToken, clock);
 
     assert.equal(parseOfficialMessage('GROUP_MESSAGE_CREATE', { msg_elements: [{ message_type: 103, data: { message_id: 'q' } }] }).replyId, 'q');
-    await send('!帮助', 'new', 'member', { group_openid: 'unmapped-group' });
+    await send('/帮助', 'new', 'member', { group_openid: 'unmapped-group' });
     assert.equal(sent.length, 0);
     assert.ok(sql.prepare("SELECT 1 FROM QQBotSeenGroup WHERE group_openid = 'unmapped-group'").get());
     const locationEvent = { message_type: 3, ark_data: { ark_type: 'map', fields: { desc: '食堂', address: '广州' } } };
@@ -153,32 +155,35 @@ async function testEvents() {
     assert.equal(sent.at(-1).content, bindings.COPY.bindRequired);
     await send('/随机', 'new', 'member', quotedEvent, 'GROUP_MESSAGE_CREATE');
     assert.equal(sent.at(-1).content, bindings.COPY.bindRequired);
-    await send('!随机', 'new');
+    await send('/随机', 'new');
     assert.equal(sent.at(-1).content, bindings.COPY.bindRequired);
     await send('<@bot> /帮助', 'new', 'member', { id: 'duplicate', mentions: [{ is_you: true }] }, 'GROUP_MESSAGE_CREATE');
     assert.match(sent.at(-1).content, /获取绑定码/);
     const alreadySent = sent.length;
-    await send('!帮助', 'new', 'member', { id: 'duplicate' });
+    await send('/帮助', 'new', 'member', { id: 'duplicate' });
     assert.equal(sent.length, alreadySent);
 
-    // An unbound registration becomes a review. Admin authorization is enforced on both paths.
+    // An unbound registration is asked to bind first; `/绑定 QQ号` becomes a review.
+    // Admin authorization is enforced on both paths.
     const registration = issue('234567');
     await send(registration.command, 'new', 'member', { group_openid: 'second-group' });
     assert.equal(read(registration).status, 'waiting');
     await send(registration.command, 'new');
-    assert.equal(read(registration).status, 'pending_admin');
-    const card = sent.at(-2);
+    assert.equal(sent.filter((item) => item.content).at(-1).content, bindings.COPY.bindFirst);
+    assert.equal(read(registration).status, 'waiting');
+    await send('/绑定 234567', 'new');
+    const card = sent.filter((item) => item.markdown).at(-1);
     const binding = sql.prepare("SELECT * FROM QQBotBinding WHERE openid = 'new'").get();
     assert.match(card.markdown.content, /QQ 绑定核对/);
     assert.deepEqual(card.keyboard.content.rows[0].buttons.map((b) => b.action.permission.type), [1, 1]);
-    assert.deepEqual([card.msg_seq, sent.at(-1).msg_seq], [1, 2]);
+    assert.equal(card.msg_seq, 1);
     assert.ok(binding.card_message_id);
     await click('approve', 'unknown-role', binding.id);
     assert.equal(sent.at(-2).code, 5);
     assert.equal(sent.at(-1).content, bindings.COPY.forbidden);
-    await send(`!通过 ${binding.id}`, 'ordinary-member');
+    await send(`/通过 ${binding.id}`, 'ordinary-member');
     assert.equal(sent.at(-1).content, bindings.COPY.forbidden);
-    await send(`!通过 ${binding.id}`, 'new', 'owner');
+    await send(`/通过 ${binding.id}`, 'new', 'owner');
     assert.equal(sent.at(-1).content, bindings.COPY.selfReview);
     clock += 23 * 3600000;
     await send('群里平时的消息', 'reviewer', 'admin', {}, 'GROUP_MESSAGE_CREATE');
@@ -186,7 +191,7 @@ async function testEvents() {
     assert.equal(sent.at(-2).code, 0);
     assert.equal(sent.at(-1).event_id, 'button-event');
     assert.match(sent.at(-1).content, /已确认/);
-    assert.equal(read(registration).status, 'verified');
+    assert.equal(sql.prepare('SELECT status FROM QQBotBinding WHERE id = ?').get(binding.id).status, 'verified');
     assert.ok(sql.prepare("SELECT 1 FROM QQWhitelist WHERE qq = '234567'").get());
     const audit = sql.prepare("SELECT details FROM AdminAudit WHERE action = 'qq-binding-approve'").get();
     assert.equal(JSON.parse(audit.details).decided_by_openid, 'reviewer');
@@ -195,10 +200,10 @@ async function testEvents() {
     assert.equal(sent.at(-1).content, bindings.COPY.verified);
     assert.equal(read(matching).status, 'verified');
     for (let attempt = 0; attempt < bindings.LIMITS.misses; attempt++) {
-        await send('!验证 无效码', 'guessing');
+        await send('/验证 无效码', 'guessing');
         assert.equal(sent.at(-1).content, bindings.COPY.invalidCode);
     }
-    await send('!验证 无效码', 'guessing');
+    await send('/验证 无效码', 'guessing');
     assert.equal(sent.at(-1).content, bindings.COPY.tooManyMisses);
     const settingEvent = { t: 'INTERACTION_CREATE', d: { id: 'settings', group_openid: group, type: 20, data: { type: 2001 } } };
     await handle(settingEvent);
@@ -213,15 +218,15 @@ async function testEvents() {
     await send(fresh.command, 'resident-openid');
     assert.equal(sent.at(-1).content, bindings.COPY.bindSuccess);
     assert.equal(sql.prepare("SELECT qq_openid FROM User WHERE id = 'resident'").get().qq_openid, 'resident-openid');
-    await send('!绑定 245678', 'resident-openid');
+    await send('/绑定 245678', 'resident-openid');
     assert.equal(sent.at(-1).content, bindings.COPY.bound);
-    await send('!绑定 245678', 'other');
+    await send('/绑定 245678', 'other');
     assert.equal(sent.at(-1).content, bindings.COPY.conflict);
-    await send('!绑定 222222', 'resident-openid');
+    await send('/绑定 222222', 'resident-openid');
     assert.equal(sent.at(-1).content, bindings.COPY.conflict);
 
     const reset = issue('245678', 'reset_password');
-    await send(`!验证 ${reset.code}`, 'resident-openid');
+    await send(`/验证 ${reset.code}`, 'resident-openid');
     assert.equal(sent.at(-1).content, bindings.COPY.invalidCode);
     await send(reset.command, 'new');
     assert.equal(sent.at(-1).content, bindings.COPY.resetUnbound);
@@ -230,9 +235,9 @@ async function testEvents() {
     assert.match(read(reset).verificationCode, /^\d{6}$/);
 
     // Real command entry points and SQLite drafts, with AMap and numeric HTTP fixtures.
-    await send('!随机中心 23.05,113.4 测试中心', 'resident-openid', 'admin');
+    await send('/随机中心 23.05,113.4 测试中心', 'resident-openid', 'admin');
     assert.ok(sql.prepare("SELECT 1 FROM QQBotGroupRandomCenter WHERE group_id = '30001'").get());
-    await send('!添加地点', 'resident-openid');
+    await send('/添加地点', 'resident-openid');
     await send('广州 无此店', 'resident-openid');
     assert.match(sent.at(-1).content, /没有找到/);
     await send('', 'resident-openid', 'member', { message_type: 3, ark_data: { ark_type: 'map',
@@ -243,26 +248,30 @@ async function testEvents() {
     let draft = sql.prepare('SELECT * FROM QQBotDraft').get();
     assert.deepEqual([draft.chat_id, JSON.parse(draft.fields).location_name, draft.step], ['30001', '第二家店', 'name']);
     assert.ok(JSON.parse(draft.bot_message_ids).length);
-    await send('!店名 官方测试店', 'resident-openid');
-    await send('!描述 这家店的烧鹅外脆里嫩而且米饭分量十足', 'resident-openid');
-    await send('!提交', 'resident-openid');
+    await send('/店名 官方测试店', 'resident-openid');
+    await send('/描述 这家店的烧鹅外脆里嫩而且米饭分量十足', 'resident-openid');
+    await send('/提交', 'resident-openid');
     draft = sql.prepare('SELECT * FROM QQBotDraft').get();
     await send('确认提交', 'resident-openid', 'member', { message_reference: { message_id: draft.preview_message_id } }, 'GROUP_MESSAGE_CREATE');
     assert.ok(sql.prepare("SELECT 1 FROM Place WHERE name = '官方测试店'").get());
-    await send('!定位', 'resident-openid');
+    await send('/定位', 'resident-openid');
     await send('广州 个人中心', 'resident-openid');
     assert.match(sent.at(-1).content, /已记录你的位置/);
     assert.ok(sql.prepare("SELECT 1 FROM UserLastLocation WHERE user_id = 'resident'").get());
 
     const add = sql.prepare('INSERT INTO Place (name, latitude, longitude, creator_id) VALUES (?, 23.05, 113.4, ?)');
     for (let i = 1; i <= 5; i++) add.run(`随机候选${i}`, 'resident');
-    await send('!查询 官方测试店', 'resident-openid');
+    await send('/查询 官方测试店', 'resident-openid');
     assert.match(sent.at(-1).markdown.content, /在饭联地图查看/);
     assert.deepEqual([sent.at(-2).msg_seq, sent.at(-1).msg_seq], [1, 2]);
     clock += 4000;
-    await send('!随机', 'resident-openid');
-    assert.match(sent.at(-2).content, /随机推荐/);
-    assert.match(sent.at(-1).markdown.content, /在饭联地图查看/);
+    // `/随机` is one markdown message: full description, picture and a tappable map link.
+    const beforeRandom = sent.length;
+    await send('/随机', 'resident-openid');
+    assert.equal(sent.length - beforeRandom, 1);
+    assert.match(sent.at(-1).markdown.content, /随机推荐/);
+    assert.match(sent.at(-1).markdown.content, /\[在饭联地图查看\]\(https:/);
+    assert.match(sent.at(-1).markdown.content, /换一家：\/随机/);
 
     const confirmed = bindings.verifiedByOpenid('resident-openid');
     bindings.decide({ id: confirmed.id, action: 'revoke', actor: { via: 'web', userId: 'reviewer-website' }, now: clock });
@@ -273,10 +282,33 @@ async function testEvents() {
 
     const expired = issue('345678');
     await send(expired.command, 'expiring');
+    await send('/绑定 345678', 'expiring');
     clock += 24 * 3600000 + 1;
     bindings.housekeeping(clock);
     assert.equal(read(expired).status, 'expired');
     assert.equal(sql.prepare("SELECT status FROM QQBotBinding WHERE openid = 'expiring'").get().status, 'expired');
+
+    // Messages carrying a code are recalled after the reply; `/绑定 QQ号` stays for the admin to check.
+    const recallCheck = issue('356789');
+    const beforeRecall = recalls.length;
+    await send(recallCheck.command, 'recall-openid');
+    assert.equal(sent.at(-1).content, bindings.COPY.bindFirst);
+    assert.equal(recalls.length, beforeRecall + 1);
+    assert.equal(recalls.at(-1), `msg-${sequence}`);
+    await send('/绑定 356789', 'recall-openid');
+    assert.equal(recalls.length, beforeRecall + 1);
+    user('recall-resident', '356790');
+    await send(bindings.issueBindCode('recall-resident', clock).command, 'recall-resident-openid');
+    assert.equal(sent.at(-1).content, bindings.COPY.bindSuccess);
+    assert.equal(recalls.length, beforeRecall + 2);
+
+    // `!` commands belong to the NapCat bot: ignored, with one hint only when the official bot is @-mentioned.
+    const beforeBang = sent.length;
+    await send('!查询 官方测试店', 'recall-resident-openid', 'member', {}, 'GROUP_MESSAGE_CREATE');
+    assert.equal(sent.length, beforeBang);
+    await send('<@bot> !查询 官方测试店', 'recall-resident-openid', 'member', { mentions: [{ is_you: true }] }, 'GROUP_MESSAGE_CREATE');
+    assert.equal(sent.at(-1).content, bindings.COPY.slashOnly);
+    assert.equal(sent.length, beforeBang + 1);
 }
 
 async function testPushes() {

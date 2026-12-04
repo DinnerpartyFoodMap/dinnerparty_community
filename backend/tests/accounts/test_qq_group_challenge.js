@@ -191,7 +191,7 @@ const checks = [
         assert.equal(typeof body.challengeId, 'string');
         assert.ok(body.pollToken && body.pollToken.length >= 32);
         assert.match(body.code, /^\d{6}$/);
-        assert.equal(body.command, `!验证 ${body.code}`);
+        assert.equal(body.command, `/验证 ${body.code}`);
         assert.equal(body.expiresIn, 600);
         assert.equal(body.groupLabel, GROUP_LABEL);
         const row = sql.prepare('SELECT * FROM QQChallenge WHERE id = ?').get(body.challengeId);
@@ -297,30 +297,30 @@ const checks = [
         assert.equal((await poll(challenge, 'DELETE')).body.status, 'cancelled');
     }),
 
-    check('未绑定发码人：!验证 进入 pending_admin，管理员 !通过 后 verified、白名单与注册衔接', async () => {
+    check('未绑定发码人：/验证 回复先绑定且挑战保持 waiting；/绑定 QQ号 经管理员 /通过 后再发 /验证 → verified，白名单与注册衔接', async () => {
         const qq = '471001';
         const openid = 'applicant-471001';
         const challenge = requireOk(await issue(qq));
         await sendGroupMessage(openid, challenge.command);
-        assert.equal(requireOk(await poll(challenge)).status, 'pending_admin');
-        const pendingPoll = requireOk(await poll(challenge));
-        assert.ok(pendingPoll.expiresIn > 23 * 3600 && pendingPoll.expiresIn <= 24 * 3600,
-            `pending_admin 有效期应约为 24 小时，实际 ${pendingPoll.expiresIn}`);
+        assert.equal(lastText(), bindings.COPY.bindFirst);
+        assert.equal(requireOk(await poll(challenge)).status, 'waiting');
+        assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM QQBotBinding WHERE openid = ?").get(openid).n, 0, '/验证 不再直接生成核对申请');
+
+        await sendGroupMessage(openid, `/绑定 ${qq}`);
         const pending = sql.prepare("SELECT * FROM QQBotBinding WHERE openid = ? AND status = 'pending'").get(openid);
         assert.ok(pending, '生成待核对申请');
         assert.equal(pending.qq, qq);
-        assert.equal(sql.prepare('SELECT binding_id FROM QQChallenge WHERE id = ?').get(challenge.challengeId).binding_id, pending.id);
-        assert.ok(pending.challenge_id);
         const card = officialClient.sent.findLast((item) => item.keyboard);
         assert.ok(card);
         assert.match(card.markdown.content, /QQ 绑定核对/);
         assert.deepEqual(card.keyboard.content.rows[0].buttons.map((button) => button.action.permission.type), [1, 1]);
-        assert.equal((await poll(challenge)).body.status, 'pending_admin');
 
-        await sendGroupMessage('challenge-admin', `!通过 ${pending.id}`, { role: 'admin' });
+        await sendGroupMessage('challenge-admin', `/通过 ${pending.id}`, { role: 'admin' });
         assert.match(lastText(), new RegExp(`已确认 #${pending.id}`));
         assert.equal(sql.prepare('SELECT status FROM QQBotBinding WHERE id = ?').get(pending.id).status, 'verified');
         assert.ok(sql.prepare('SELECT 1 FROM QQWhitelist WHERE qq = ?').get(qq));
+        await sendGroupMessage(openid, challenge.command);
+        assert.equal(lastText(), bindings.COPY.verified);
         const verified = requireOk(await poll(challenge));
         assert.equal(verified.status, 'verified');
         assert.match(verified.verificationCode, /^\d{6}$/);
@@ -347,7 +347,7 @@ const checks = [
         assert.deepEqual(requireOk(await call('GET', '/users/me/qq-binding', { token: registered.body.token })), {
             bound: true, pendingCode: false
         });
-        await sendGroupMessage(openid, `!验证 ${verified.verificationCode}`);
+        await sendGroupMessage(openid, `/验证 ${verified.verificationCode}`);
         assert.equal(lastText(), bindings.COPY.invalidCode, '已消耗的挑战码不能再用');
     }),
 
@@ -373,12 +373,11 @@ const checks = [
         assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM QQBotBinding WHERE openid = 'other-bound-471011' AND status = 'pending'").get().n, 0);
     }),
 
-    check('后台驳回待核对申请 → 轮询挑战为 rejected，且不再给验证码', async () => {
+    check('后台驳回 /绑定 申请 → 再发 /验证 仍要求先绑定，挑战保持 waiting 且不给验证码', async () => {
         const qq = '471020';
         const openid = 'rejected-challenge-openid';
         const challenge = requireOk(await issue(qq));
-        await sendGroupMessage(openid, challenge.command);
-        assert.equal(requireOk(await poll(challenge)).status, 'pending_admin');
+        await sendGroupMessage(openid, `/绑定 ${qq}`);
         const pending = sql.prepare("SELECT * FROM QQBotBinding WHERE openid = ? AND status = 'pending'").get(openid);
         assert.ok(pending);
         const admin = insertUser({ username: '挑战驳回管理员', adminLevel: 'YOUMU' });
@@ -387,9 +386,10 @@ const checks = [
         });
         assert.equal(response.status, 200, JSON.stringify(response.body));
         assert.deepEqual(response.body, { status: 'rejected' });
+        await sendGroupMessage(openid, challenge.command);
+        assert.equal(lastText(), bindings.COPY.bindFirst);
         const polled = requireOk(await poll(challenge));
-        assert.equal(polled.status, 'rejected');
-        assert.equal(polled.expiresIn, 0);
+        assert.equal(polled.status, 'waiting');
         assert.equal(polled.verificationCode, undefined);
         assert.equal(sql.prepare('SELECT status FROM QQBotBinding WHERE id = ?').get(pending.id).status, 'rejected');
         assert.equal(sql.prepare('SELECT reject_reason FROM QQBotBinding WHERE id = ?').get(pending.id).reject_reason, 'QQ 号与申请人头像不符');
@@ -404,7 +404,7 @@ const checks = [
         assert.equal(sql.prepare('SELECT qq_openid FROM User WHERE id = ?').get(user.id).qq_openid, openid);
 
         const challenge = requireOk(await issue(qq, 'reset_password'));
-        assert.match(challenge.command, /^!找回密码 \d{6}$/);
+        assert.match(challenge.command, /^\/找回密码 \d{6}$/);
         await sendGroupMessage('stranger-472001', challenge.command);
         assert.equal(lastText(), bindings.COPY.resetUnbound);
         assert.equal(requireOk(await poll(challenge)).status, 'waiting');
@@ -423,14 +423,14 @@ const checks = [
         assert.equal((await call('POST', '/users/login', { body: { username: '找回住民', password: 'brand-new-secret' } })).status, 200);
     }),
 
-    check('验证码用途与指令严格对应：!验证 只完成注册挑战，!找回密码 只完成找回挑战', async () => {
+    check('验证码用途与指令严格对应：/验证 只完成注册挑战，/找回密码 只完成找回挑战', async () => {
         const registerChallenge = requireOk(await issue('472010'));
-        await sendGroupMessage('wrong-purpose-472010', `!找回密码 ${registerChallenge.code}`);
+        await sendGroupMessage('wrong-purpose-472010', `/找回密码 ${registerChallenge.code}`);
         assert.equal(lastText(), bindings.COPY.invalidCode);
         assert.equal(requireOk(await poll(registerChallenge)).status, 'waiting');
 
         const resetChallenge = requireOk(await issue('472001', 'reset_password'));
-        await sendGroupMessage('reset-472001', `!验证 ${resetChallenge.code}`);
+        await sendGroupMessage('reset-472001', `/验证 ${resetChallenge.code}`);
         assert.equal(lastText(), bindings.COPY.invalidCode);
         assert.equal(requireOk(await poll(resetChallenge)).status, 'waiting');
     }),
@@ -481,25 +481,19 @@ const checks = [
         assert.equal(requireOk(await poll(challenge)).status, 'cancelled');
     }),
 
-    check('pending_admin 24 小时内通过都有效，超过 24 小时过期', async () => {
+    check('/绑定 待核对申请 24 小时内通过都有效，超过 24 小时过期', async () => {
         const start = Date.now();
-        const first = bindings.issueReverse({ qq: '474001', purpose: 'register', now: start, checkEligibility() { } });
         const actor = { openid: 'late-474001', groupId: GROUP_ID, groupOpenid: GROUP_OPENID, nickname: '迟到住民', via: 'command' };
-        bindings.claimReverse(actor, 'register', first.code, start);
-        assert.equal(bindings.readReverse(first.challengeId, first.pollToken, start + 1000).status, 'pending_admin');
+        bindings.claimBinding(actor, '474001', start);
         const admin = insertUser({ username: '迟到审批人', adminLevel: 'YOUMU' });
         const pending = sql.prepare("SELECT * FROM QQBotBinding WHERE openid = 'late-474001' AND status = 'pending'").get();
         bindings.decide({ id: pending.id, action: 'approve', actor: { via: 'web', userId: admin.id }, now: start + 23 * 3600000 });
-        const verified = bindings.readReverse(first.challengeId, first.pollToken, start + 23 * 3600000);
-        assert.equal(verified.status, 'verified');
-        assert.match(verified.verificationCode, /^\d{6}$/);
+        assert.equal(sql.prepare('SELECT status FROM QQBotBinding WHERE id = ?').get(pending.id).status, 'verified');
 
-        const second = bindings.issueReverse({ qq: '474002', purpose: 'register', now: start, checkEligibility() { } });
         const actor2 = { openid: 'late-474002', groupId: GROUP_ID, groupOpenid: GROUP_OPENID, nickname: '更迟住民', via: 'command' };
-        bindings.claimReverse(actor2, 'register', second.code, start);
+        bindings.claimBinding(actor2, '474002', start);
         const pending2 = sql.prepare("SELECT * FROM QQBotBinding WHERE openid = 'late-474002' AND status = 'pending'").get();
         bindings.housekeeping(start + 24 * 3600000 + 1000);
-        assert.equal(bindings.readReverse(second.challengeId, second.pollToken, start + 24 * 3600000 + 1000).status, 'expired');
         assert.throws(() => bindings.decide({
             id: pending2.id, action: 'approve', actor: { via: 'web', userId: admin.id }, now: start + 24 * 3600000 + 1000
         }), (error) => error.status === 409 && error.code === 'binding_inactive');
@@ -511,7 +505,7 @@ const checks = [
         createVerifiedFixture({ qq, openid: 'miss-475001', username: '试错住民' });
         const challenge = requireOk(await issue(qq, 'reset_password'));
         for (let i = 0; i < bindings.LIMITS.misses; i++) {
-            await sendGroupMessage('miss-475001', `!验证 ${String(i).padStart(6, '0')}`);
+            await sendGroupMessage('miss-475001', `/验证 ${String(i).padStart(6, '0')}`);
             assert.equal(lastText(), bindings.COPY.invalidCode);
         }
         await sendGroupMessage('miss-475001', challenge.command);
@@ -565,7 +559,7 @@ const checks = [
         const body = requireOk(await call('POST', '/users/me/qq-bind-code', { token }));
         assert.match(body.code, /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/);
         assert.match(body.code, /[A-Z]/);
-        assert.equal(body.command, `!绑定 ${body.code}`);
+        assert.equal(body.command, `/绑定 ${body.code}`);
         assert.equal(body.expiresIn, 600);
         assert.equal(body.groupLabel, GROUP_LABEL);
         const row = sql.prepare("SELECT * FROM QQChallenge WHERE purpose = 'bind' AND user_id = ?").get(user.id);

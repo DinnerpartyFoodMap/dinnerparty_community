@@ -129,7 +129,7 @@ function distanceText(km) {
     return km < 1 ? `${Math.max(1, Math.round(km * 1000))} 米` : `${km.toFixed(1)} km`;
 }
 
-function formatRandomPick(result, { official = false } = {}) {
+function randomCenterTexts(result, { official = false } = {}) {
     const centerText = result.centerSource === 'user'
         ? `你上次定位的位置${result.centerLabel ? `（${shorten(result.centerLabel, 20)}）` : ''}`
         : result.centerSource === 'group' ? `本群中心「${shorten(result.centerLabel, 20)}」`
@@ -139,6 +139,11 @@ function formatRandomPick(result, { official = false } = {}) {
             ? `你的账号还没有定位记录，所以按${result.centerLabel}附近推荐。在网站或 App 的地图上点“定位”，或${official
                 ? '发送 !定位 并提供位置' : '私聊发我 QQ 位置'}后，会改为以你的位置为中心。`
             : '注册网站账号并填写本人 QQ 后，可以按你的位置推荐。';
+    return { centerText, centerHint };
+}
+
+function formatRandomPick(result, { official = false } = {}) {
+    const { centerText, centerHint } = randomCenterTexts(result, { official });
     if (!result.place) {
         return [`以${centerText}为中心，${EMPTY_MESSAGE}。`, centerHint].filter(Boolean).join('\n');
     }
@@ -161,6 +166,8 @@ function formatRandomPick(result, { official = false } = {}) {
 async function randomPick(ctx) {
     if (!consumeQueryQuota(ctx)) return ctx.isGroup ? [] : [{ text: '太频繁了，请稍后再试。' }];
     const result = await pickRandomPlace(ctx);
+    // The official bot sends a found place as one markdown message (description, picture, link).
+    if (ctx.openid && result.place) return [{ randomPick: result }];
     const replies = [{ text: formatRandomPick(result, { official: !!ctx.openid }) }];
     if (result.place) replies.push({ card: { placeId: result.place.id } });
     return replies;
@@ -352,6 +359,8 @@ module.exports = {
     handleMessage,
     formatSearchResults,
     formatRandomPick,
+    randomCenterTexts,
+    distanceText,
     HELP_TEXT,
     _resetRateLimitsForTesting: resetLimitsForTesting
 };

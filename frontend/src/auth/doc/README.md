@@ -4,7 +4,7 @@ AuthPage.jsx 包含登录、注册（QQ 验证码 + 手机短信验证码；手�
 
 ## 群内验证（QQ 官方机器人，2026-12-04）
 
-新客户端的注册和找回密码默认走群内反向验证（`qqGroupChallenge.js`）：「在群里验证」→ `POST /users/qq-challenge`（`{qq, purpose}`）拿到一条指令（注册 `!验证 482913`，找回 `!找回密码 482913`）和群名 `groupLabel`，面板里显示指令和复制按钮；住民在群里 @机器人 发出后，网页每 2 秒 `GET /users/qq-challenge/:id`（`X-Poll-Token`）查状态：`waiting` → `pending_admin`（第一次验证要群管理员核对 QQ 号，最长 24 小时）→ `verified`。通过的那次轮询直接返回一个普通 QQ 验证码，自动填进原来的验证码框，后面的 `/users/phone-code`、`/users/register`、`/users/password-reset` 不变；这三个请求提交前会再轮询一次拿当前有效的码（验证码 5 分钟有效，填表可能更久）。改 QQ 号、切标签、关闭面板时 `DELETE` 作废挑战。接口返回 503 `group_verify_unavailable`（官方机器人没开或断线）时提示并退回原来的「获取验证码」（NapCat 私信），本次面板里不再试群内验证。找回密码的面板多一句「只在你自己发起找回密码时发送」。旧版 App 只有私信验证码这一条路，后端保留不变。接口和规则见 [accounts 模块](../../../../backend/modules/accounts/doc/README.md) 与 [QQ 机器人模块](../../../../backend/modules/qqbot/doc/README.md)。
+新客户端的注册和找回密码默认走群内反向验证（`qqGroupChallenge.js`）：「在群里验证」→ `POST /users/qq-challenge`（`{qq, purpose}`）拿到一条指令（注册 `/验证 482913`，找回 `/找回密码 482913`）和群名 `groupLabel`，面板里显示指令和复制按钮；住民在群里 @机器人 发出后，网页每 2 秒 `GET /users/qq-challenge/:id`（`X-Poll-Token`）查状态：`waiting` → `verified`。机器人回复后会撤回这条带码的消息；还没绑定过的人发出后，机器人只回复先发 `/绑定 你的QQ号` 等群管理员核对，挑战保持 `waiting`，绑定通过后再发同一条指令（等待文案里有这句提示）。`pending_admin` / `rejected` 只在旧数据里出现，面板仍显示对应文字。通过的那次轮询直接返回一个普通 QQ 验证码，自动填进原来的验证码框，后面的 `/users/phone-code`、`/users/register`、`/users/password-reset` 不变；这三个请求提交前会再轮询一次拿当前有效的码（验证码 5 分钟有效，填表可能更久）。改 QQ 号、切标签、关闭面板时 `DELETE` 作废挑战。接口返回 503 `group_verify_unavailable`（官方机器人没开或断线）时提示并退回原来的「获取验证码」（NapCat 私信），本次面板里不再试群内验证。找回密码的面板多一句「只在你自己发起找回密码时发送」。旧版 App 只有私信验证码这一条路，后端保留不变。接口和规则见 [accounts 模块](../../../../backend/modules/accounts/doc/README.md) 与 [QQ 机器人模块](../../../../backend/modules/qqbot/doc/README.md)。
 
 ```mermaid
 flowchart TD

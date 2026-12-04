@@ -11,6 +11,20 @@ const { safeOfficialError } = require('./client');
 const sql = db._raw;
 const GROUP_EVENTS = new Set(['GROUP_MESSAGE_CREATE', 'GROUP_AT_MESSAGE_CREATE']);
 const SPECIAL = /^(?:[!！])\s*(找回密码|绑定|验证|通过|驳回)(?:\s*(.*))$/u;
+// `!` commands belong to the NapCat bot while both run; the official bot only takes `/`.
+const OFFICIAL_HELP = [
+    '饭桶 Bot 帮助（指令以 / 开头）：',
+    '',
+    '/查询 关键词：查询已有地点',
+    '/随机：随机推荐 5 km 内的地点',
+    '/添加地点：添加地点',
+    '/定位：记录你的位置，作为随机推荐的中心',
+    '/随机中心：查看本群的随机中心（群主 / 管理员可设置）',
+    '/绑定 绑定码：已注册的住民在网站「住民设置 → QQ 机器人」获取绑定码，立即生效',
+    '/绑定 你的QQ号：等群管理员核对；绑定后才能使用以上指令',
+    '',
+    '添加地点时发送店名、描述，请 @我。'
+].join('\n');
 
 function parseOfficialMessage(type, data) {
     const elements = Array.isArray(data.msg_elements) ? data.msg_elements : [];
@@ -98,7 +112,16 @@ function createEvents({ client, config, logger, findLocation = createLocationFin
         rememberRole(actor, receivedAt);
         if (!commandsIn.has(groupId) && !verifyIn.has(groupId)) return;
         const parsed = parseOfficialMessage(frame.t, data);
-        const addressed = parsed.atSelf || /^[!！/]/.test(String(data.content || '').trimStart());
+        const typed = String(data.content || '').replace(/<@!?[^>\s]+>/g, '').trim();
+        if (/^[!！]/.test(typed)) {
+            // A `!` command addressed to this bot gets one hint; otherwise it is the NapCat bot's message.
+            if (parsed.atSelf && commandsIn.has(groupId) && claim(`official:${data.id}`, receivedAt)) {
+                await messages.createResponder(client, logger, group, { msg_id: data.id })({ payload: messages.text(bindings.COPY.slashOnly) })
+                    .catch(() => {});
+            }
+            return;
+        }
+        const addressed = parsed.atSelf || typed.startsWith('/');
         const special = SPECIAL.exec(parsed.text);
         const help = parseCommand(parsed.text, { allowBare: parsed.atSelf })?.name === 'help';
         if (!special && !help && !commandsIn.has(groupId)) return;
@@ -112,6 +135,15 @@ function createEvents({ client, config, logger, findLocation = createLocationFin
         if (!/^[!！]/.test(parsed.text) && !parsed.atSelf && !parsed.replyId && !parsed.location) return;
         if (!claim(`official:${data.id}`, receivedAt)) return;
         const respond = messages.createResponder(client, logger, group, { msg_id: data.id });
+        // Messages carrying a verification or binding code are recalled once answered (the bot must be a group admin).
+        const recall = async () => {
+            try {
+                await client.recallGroup(group, data.id);
+            } catch (error) {
+                logger.warn('QQ 官方机器人撤回验证码消息失败', { event: 'qqbot.official.recall_failed',
+                    code: error.platformCode || error.code, groupId });
+            }
+        };
         const key = `${groupId}:${openid}`;
         const previous = queues.get(key) || Promise.resolve();
         const task = previous.then(async () => {
@@ -123,17 +155,24 @@ function createEvents({ client, config, logger, findLocation = createLocationFin
                 const input = args.trim();
                 if (command === '绑定') {
                     const code = input.toUpperCase();
-                    const value = bindings.BIND_CODE.test(code) ? code : normalizeQQ(input);
-                    return sendResult(respond, value ? bindings.claimBinding(actor, value, currentTime.getTime()) : {
-                        text: '请发送 !绑定 你的QQ号，或发送 !绑定 网站绑定码。'
+                    const isCode = bindings.BIND_CODE.test(code);
+                    const value = isCode ? code : normalizeQQ(input);
+                    await sendResult(respond, value ? bindings.claimBinding(actor, value, currentTime.getTime()) : {
+                        text: '请发送 /绑定 你的QQ号，或发送 /绑定 网站绑定码。'
                     });
+                    // `/绑定 QQ号` stays: the admin checks the QQ number on its sender's profile.
+                    if (isCode) await recall();
+                    return;
                 }
                 if (command === '验证' || command === '找回密码') {
-                    if (!verifyIn.has(groupId)) return sendResult(respond, { text: `请在「${config.groupLabel}」发送这条验证指令。` });
-                    return sendResult(respond, bindings.claimReverse(actor, command === '验证' ? 'register' : 'reset_password', input, currentTime.getTime()));
+                    await sendResult(respond, verifyIn.has(groupId)
+                        ? bindings.claimReverse(actor, command === '验证' ? 'register' : 'reset_password', input, currentTime.getTime())
+                        : { text: `请在「${config.groupLabel}」发送这条验证指令。` });
+                    await recall();
+                    return;
                 }
                 const id = /^#?\d+$/.test(input) ? Number(input.replace(/^#/, '')) : NaN;
-                if (!Number.isSafeInteger(id) || id <= 0) return sendResult(respond, { text: '请填写申请编号，例如 !通过 27。' });
+                if (!Number.isSafeInteger(id) || id <= 0) return sendResult(respond, { text: '请填写申请编号，例如 /通过 27。' });
                 try {
                     return sendResult(respond, bindings.decide({ id, actor, action: command === '通过' ? 'approve' : 'reject', now: currentTime.getTime() }));
                 } catch (error) {
@@ -141,7 +180,7 @@ function createEvents({ client, config, logger, findLocation = createLocationFin
                     return sendResult(respond, { text: error.message });
                 }
             }
-            if (help) return sendResult(respond, { text: `${commands.HELP_TEXT}\n\n${bindings.COPY.bindRequired}` });
+            if (help) return sendResult(respond, { text: OFFICIAL_HELP });
             if (!senderQq) return sendResult(respond, { text: bindings.COPY.bindRequired });
             const ctx = { chatType: 'group', isGroup: true, chatId: groupId, groupOpenid: group, openid,
                 botId: `official:${config.appId}`, senderQq, senderRole: role, parsed, now: currentTime, findLocation };

@@ -327,10 +327,13 @@ async function main() {
         const registration = (await issue('450001')).body;
         assert.equal((await poll(first.body)).body.status, 'cancelled');
         assert.equal((await poll(registration, 'GET', 'wrong')).status, 404);
+        // An unbound sender is asked to bind first; the challenge keeps waiting for the same code.
         await command('applicant', registration.command);
-        assert.equal((await poll(registration)).body.status, 'pending_admin');
+        assert.equal((await poll(registration)).body.status, 'waiting');
+        await command('applicant', '/绑定 450001');
         const application = sql.prepare("SELECT id FROM QQBotBinding WHERE status = 'pending' AND qq = '450001'").get();
-        await command('reviewer', `!通过 ${application.id}`, 'admin');
+        await command('reviewer', `/通过 ${application.id}`, 'admin');
+        await command('applicant', registration.command);
         let current = (await poll(registration)).body;
         assert.equal(current.status, 'verified');
         assert.match(current.verificationCode, /^\d{6}$/);
@@ -356,12 +359,12 @@ async function main() {
         assert.equal((await call('POST', '/users/me/qq-bind-code')).status, 401);
         const bindCode = await call('POST', '/users/me/qq-bind-code', { token: registered.body.token });
         assert.equal(bindCode.status, 200);
-        assert.match(bindCode.body.command, /^!绑定 [ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/);
+        assert.match(bindCode.body.command, /^\/绑定 [ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/);
         assert.deepEqual((await call('GET', '/users/me/qq-binding', { token: registered.body.token })).body,
             { bound: true, pendingCode: true });
 
         const reset = (await issue('450001', 'reset_password')).body;
-        await command('applicant', `!验证 ${reset.code}`);
+        await command('applicant', `/验证 ${reset.code}`);
         assert.equal((await poll(reset)).body.status, 'waiting');
         await command('applicant', reset.command);
         assert.equal((await resetPassword('450001', (await poll(reset)).body.verificationCode, 'group-new-secret')).status, 200);

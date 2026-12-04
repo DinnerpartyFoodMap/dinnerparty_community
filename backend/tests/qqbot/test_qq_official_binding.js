@@ -2,7 +2,7 @@
 
 // QQ 官方机器人的群绑定验收用例。
 //
-// 覆盖：!绑定 网站码 / QQ 号、核对卡与管理者按钮、!通过 / !驳回 的权限、
+// 覆盖：/绑定 网站码 / QQ 号、核对卡与管理者按钮、/通过 / /驳回 的权限、
 // 已绑定不可覆盖与后台解绑后重绑、待核对 24 小时窗口、未绑定成员的静默规则、
 // 发错码 5 次上限，以及 manage_invites 后台的列表 / 审批 / 驳回 / 解绑与审计。
 // 全部由假网关事件驱动，不连接真实 QQ。
@@ -135,7 +135,7 @@ function createBoundUser({ username, qq, openid, adminLevel = null }) {
     const { command } = bindings.issueBindCode(user.id, clock);
     const result = bindings.claimBinding({
         openid, groupId: GROUP_ID, groupOpenid: GROUP_OPENID, nickname: username, via: 'command'
-    }, command.replace(/^!绑定 /, ''), clock);
+    }, command.replace(/^\/绑定 /, ''), clock);
     assert.equal(result.text, bindings.COPY.bindSuccess, JSON.stringify(result));
     return user;
 }
@@ -149,9 +149,9 @@ function createVerifiedBinding(qq, openid, nickname = '绑定住民') {
 }
 
 const checks = [
-    check('!绑定 <QQ号>：生成待核对申请和只有管理者能点的两个按钮', async () => {
+    check('/绑定 <QQ号>：生成待核对申请和只有管理者能点的两个按钮', async () => {
         const before = sentCount();
-        await send('newbie-openid', '!绑定 490001');
+        await send('newbie-openid', '/绑定 490001');
         assert.equal(sentCount(), before + 1, '核对卡本身已经说明了等待管理员核对');
         const binding = sql.prepare("SELECT * FROM QQBotBinding WHERE openid = 'newbie-openid' AND status = 'pending'").get();
         assert.ok(binding);
@@ -174,7 +174,7 @@ const checks = [
             d: {
                 id: 'duplicate-binding-message',
                 group_openid: GROUP_OPENID,
-                content: '!绑定 490002',
+                content: '/绑定 490002',
                 author: { member_openid: 'duplicate-openid', member_role: 'member', member_nickname: '重复住民' }
             }
         };
@@ -184,35 +184,35 @@ const checks = [
         assert.equal(sentCount(), sentBefore + 1, '第二次投递不再回复');
     }),
 
-    check('!通过 / !驳回 只有群主、管理员或有 manage_invites 的绑定住民能用，申请人不能自审', async () => {
+    check('/通过 / /驳回 只有群主、管理员或有 manage_invites 的绑定住民能用，申请人不能自审', async () => {
         const binding = createPending('490010', 'applicant-490010', '普通申请人');
-        await send('ordinary-member', `!通过 ${binding.id}`);
+        await send('ordinary-member', `/通过 ${binding.id}`);
         assert.equal(lastText(), bindings.COPY.forbidden);
         assert.equal(sql.prepare('SELECT status FROM QQBotBinding WHERE id = ?').get(binding.id).status, 'pending');
 
-        await send('applicant-490010', `!通过 ${binding.id}`, { role: 'owner' });
+        await send('applicant-490010', `/通过 ${binding.id}`, { role: 'owner' });
         assert.equal(lastText(), bindings.COPY.selfReview);
 
-        await send('group-owner', `!通过 ${binding.id}`, { role: 'owner' });
+        await send('group-owner', `/通过 ${binding.id}`, { role: 'owner' });
         assert.match(lastText(), new RegExp(`已确认 #${binding.id}`));
         assert.equal(sql.prepare('SELECT status FROM QQBotBinding WHERE id = ?').get(binding.id).status, 'verified');
         assert.ok(sql.prepare('SELECT 1 FROM QQWhitelist WHERE qq = ?').get('490010'));
         const audit = sql.prepare("SELECT * FROM AdminAudit WHERE action = 'qq-binding-approve' ORDER BY id DESC LIMIT 1").get();
         assert.equal(JSON.parse(audit.details).decided_by_openid, 'group-owner');
 
-        await send('group-owner', `!通过 ${binding.id}`, { role: 'owner' });
+        await send('group-owner', `/通过 ${binding.id}`, { role: 'owner' });
         assert.match(lastText(), /状态已变更/);
 
         const rejected = createPending('490011', 'applicant-490011', '被驳回申请人');
-        await send('group-admin', `!驳回 ${rejected.id}`, { role: 'admin' });
+        await send('group-admin', `/驳回 ${rejected.id}`, { role: 'admin' });
         assert.match(lastText(), new RegExp(`已驳回 #${rejected.id}`));
         assert.equal(sql.prepare('SELECT status FROM QQBotBinding WHERE id = ?').get(rejected.id).status, 'rejected');
         assert.ok(sql.prepare("SELECT 1 FROM AdminAudit WHERE action = 'qq-binding-reject'").get());
 
-        await send('group-admin', '!通过', { role: 'admin' });
-        assert.equal(lastText(), '请填写申请编号，例如 !通过 27。');
-        await send('group-admin', '!通过 #abc', { role: 'admin' });
-        assert.equal(lastText(), '请填写申请编号，例如 !通过 27。');
+        await send('group-admin', '/通过', { role: 'admin' });
+        assert.equal(lastText(), '请填写申请编号，例如 /通过 27。');
+        await send('group-admin', '/通过 #abc', { role: 'admin' });
+        assert.equal(lastText(), '请填写申请编号，例如 /通过 27。');
     }),
 
     check('核对卡按钮：未记录角色时拒绝并回执，管理员按钮通过 / 驳回，申请人按钮被拒绝', async () => {
@@ -226,7 +226,7 @@ const checks = [
         assert.equal(officialClient.acks.at(-1).code, 5);
         assert.equal(lastText(), bindings.COPY.forbidden);
 
-        await send('button-reviewer', '!帮助', { role: 'admin' });
+        await send('button-reviewer', '/帮助', { role: 'admin' });
         const approveEvent = 'approve-button-event';
         await click('approve', 'button-reviewer', binding.id, approveEvent);
         assert.equal(officialClient.acks.at(-1).code, 0);
@@ -241,7 +241,7 @@ const checks = [
         assert.equal(sql.prepare('SELECT status FROM QQBotBinding WHERE id = ?').get(rejectBinding.id).status, 'rejected');
     }),
 
-    check('!绑定 <网站绑定码> 立即绑定：写 User.qq_openid、白名单，旧码作废', async () => {
+    check('/绑定 <网站绑定码> 立即绑定：写 User.qq_openid、白名单，旧码作废', async () => {
         const user = insertUser({ username: '网站绑定码住民', qq: '490100' });
         const oldCode = bindings.issueBindCode(user.id, clock);
         const freshCode = bindings.issueBindCode(user.id, clock);
@@ -257,8 +257,8 @@ const checks = [
         assert.ok(statuses.includes('cancelled'), JSON.stringify(statuses));
         await send('website-bind-openid', freshCode.command);
         assert.equal(lastText(), bindings.COPY.invalidCode);
-        await send('website-bind-openid', '!绑定');
-        assert.equal(lastText(), '请发送 !绑定 你的QQ号，或发送 !绑定 网站绑定码。');
+        await send('website-bind-openid', '/绑定');
+        assert.equal(lastText(), '请发送 /绑定 你的QQ号，或发送 /绑定 网站绑定码。');
     }),
 
     check('已绑定的 openid 或 QQ 不能被群内任何方式覆盖', async () => {
@@ -268,7 +268,7 @@ const checks = [
         await send('verified-owner', otherCode.command);
         assert.equal(lastText(), bindings.COPY.conflict);
 
-        await send('some-other-openid', '!绑定 490200');
+        await send('some-other-openid', '/绑定 490200');
         assert.equal(lastText(), bindings.COPY.conflict);
         assert.equal(sql.prepare('SELECT qq_openid FROM User WHERE id = ?').get(owner.id).qq_openid, 'verified-owner');
 
@@ -324,13 +324,13 @@ const checks = [
         assert.equal(approved.body.code, 'binding_conflict', '已有 verified 绑定时核对不能覆盖');
     }),
 
-    check('已绑定且有 manage_invites 的住民可以 !通过，普通绑定住民不行', async () => {
+    check('已绑定且有 manage_invites 的住民可以 /通过，普通绑定住民不行', async () => {
         const manager = createBoundUser({ username: '评论管理员住民', qq: '490400', openid: 'manager-openid', adminLevel: 'YOUMU' });
         const normal = createBoundUser({ username: '普通绑定住民', qq: '490401', openid: 'normal-bound-openid' });
         const pending = createPending('490402', 'pending-490402', '待审批住民');
-        await send('normal-bound-openid', `!通过 ${pending.id}`);
+        await send('normal-bound-openid', `/通过 ${pending.id}`);
         assert.equal(lastText(), bindings.COPY.forbidden);
-        await send('manager-openid', `!通过 ${pending.id}`);
+        await send('manager-openid', `/通过 ${pending.id}`);
         assert.match(lastText(), new RegExp(`已确认 #${pending.id}`));
         assert.equal(sql.prepare('SELECT status FROM QQBotBinding WHERE id = ?').get(pending.id).status, 'verified');
         assert.equal(manager.qq, '490400');
@@ -338,7 +338,7 @@ const checks = [
 
         const unboundManager = insertUser({ username: '没绑定的管理员', adminLevel: 'YOUMU' });
         const pending2 = createPending('490403', 'pending-490403', '第二个待审批');
-        await send('unbound-manager-openid', `!通过 ${pending2.id}`, { role: 'member' });
+        await send('unbound-manager-openid', `/通过 ${pending2.id}`, { role: 'member' });
         assert.equal(lastText(), bindings.COPY.forbidden);
         assert.ok(unboundManager.id);
     }),
@@ -354,7 +354,7 @@ const checks = [
         await send('silent-unbound', '普通聊天', { type: 'GROUP_MESSAGE_CREATE' });
         assert.equal(sentCount(), before, '未 @ 的位置卡、引用和普通聊天都不回复');
 
-        await send('silent-unbound', '!帮助', { type: 'GROUP_MESSAGE_CREATE' });
+        await send('silent-unbound', '/帮助', { type: 'GROUP_MESSAGE_CREATE' });
         assert.match(lastText(), /获取绑定码/);
         await send('silent-unbound', '/帮助', { type: 'GROUP_MESSAGE_CREATE' });
         assert.match(lastText(), /获取绑定码/);
@@ -366,7 +366,7 @@ const checks = [
         assert.equal(lastText(), bindings.COPY.bindRequired, '@ 机器人位置卡会提示绑定');
 
         before = sentCount();
-        await send('silent-unbound', '!帮助', { group: UNMAPPED_GROUP });
+        await send('silent-unbound', '/帮助', { group: UNMAPPED_GROUP });
         assert.equal(sentCount(), before, '未配置的群不回复');
         assert.ok(sql.prepare('SELECT 1 FROM QQBotSeenGroup WHERE group_openid = ?').get(UNMAPPED_GROUP));
     }),
@@ -380,29 +380,31 @@ const checks = [
         assert.ok(challenge.command);
         const reset = bindings.issueReverse({ qq: user.qq, purpose: 'reset_password', checkEligibility() { }, now: clock });
         for (let i = 0; i < bindings.LIMITS.misses; i++) {
-            await send('miss-openid', `!找回密码 ${String(100000 + i)}`);
+            await send('miss-openid', `/找回密码 ${String(100000 + i)}`);
             assert.equal(lastText(), bindings.COPY.invalidCode);
         }
         await send('miss-openid', reset.command);
         assert.equal(lastText(), bindings.COPY.tooManyMisses);
     }),
 
-    check('待核对 24 小时：23 小时后仍可通过，超过 24 小时申请过期', async () => {
+    check('待核对 24 小时：/绑定 申请 23 小时后仍可通过，超过 24 小时申请过期', async () => {
         const start = Date.now();
-        const registration = bindings.issueReverse({ qq: '490600', purpose: 'register', now: start, checkEligibility() { } });
         const actor = { openid: 'late-binding-openid', groupId: GROUP_ID, groupOpenid: GROUP_OPENID, nickname: '迟到绑定', via: 'command' };
-        bindings.claimReverse(actor, 'register', registration.code, start);
+        bindings.claimBinding(actor, '490600', start);
         const pending = sql.prepare("SELECT * FROM QQBotBinding WHERE openid = 'late-binding-openid'").get();
         bindings.decide({ id: pending.id, action: 'approve', actor: { via: 'web', userId: null }, now: start + 23 * 3600000 });
+        assert.equal(sql.prepare('SELECT status FROM QQBotBinding WHERE id = ?').get(pending.id).status, 'verified');
+        // A fresh registration challenge from the now-bound sender verifies at once.
+        const registration = bindings.issueReverse({ qq: '490600', purpose: 'register', now: start + 23 * 3600000, checkEligibility() { } });
+        bindings.claimReverse(actor, 'register', registration.code, start + 23 * 3600000);
         const verified = bindings.readReverse(registration.challengeId, registration.pollToken, start + 23 * 3600000);
         assert.equal(verified.status, 'verified');
         assert.match(verified.verificationCode, /^\d{6}$/);
 
-        const expired = bindings.issueReverse({ qq: '490601', purpose: 'register', now: start, checkEligibility() { } });
         const actor2 = { ...actor, openid: 'late-binding-openid-2', nickname: '更迟绑定' };
-        bindings.claimReverse(actor2, 'register', expired.code, start);
+        bindings.claimBinding(actor2, '490601', start);
         bindings.housekeeping(start + 24 * 3600000 + 1000);
-        assert.equal(bindings.readReverse(expired.challengeId, expired.pollToken, start + 24 * 3600000 + 1000).status, 'expired');
+        assert.equal(sql.prepare("SELECT status FROM QQBotBinding WHERE openid = 'late-binding-openid-2'").get().status, 'expired');
     }),
 
     check('后台绑定列表：筛选、非法参数、权限', async () => {

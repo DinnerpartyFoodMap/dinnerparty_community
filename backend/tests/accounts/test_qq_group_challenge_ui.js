@@ -95,7 +95,7 @@ async function installRoutes() {
                 challengeId: `ui-challenge-${seq}`,
                 pollToken: `ui-poll-token-${seq}`,
                 code: '123456',
-                command: reset ? '!找回密码 123456' : '!验证 123456',
+                command: reset ? '/找回密码 123456' : '/验证 123456',
                 expiresIn: 600,
                 groupLabel: '饭联测试群'
             });
@@ -253,7 +253,7 @@ const checks = [
         await waitFor(() => state.postBodies.length === 1);
         assert.deepEqual(state.postBodies[0], { qq: '123456789', purpose: 'register' });
         assert.match(await panel('auth-register').innerText(), /请在「饭联测试群」里 @超级饭桶 发送：/);
-        assert.equal(await page.locator('#auth-register-group code').innerText(), '!验证 123456');
+        assert.equal(await page.locator('#auth-register-group code').innerText(), '/验证 123456');
         assert.equal(await page.getByRole('button', { name: '复制', exact: true }).count(), 1);
         assert.equal(await statusOf('auth-register').innerText(), COPY.waiting);
         assert.equal(await page.getByRole('button', { name: '重新获取', exact: true }).count(), 1);
@@ -261,7 +261,7 @@ const checks = [
         await page.getByRole('button', { name: '复制', exact: true }).click();
         await page.getByText('指令已复制，去群里 @超级饭桶 粘贴发送').waitFor();
         const clipboard = await page.evaluate(() => navigator.clipboard.readText());
-        assert.equal(clipboard, '!验证 123456');
+        assert.equal(clipboard, '/验证 123456');
         const screenshotFile = await screenshot('qq-group-ui-02-waiting');
         return `群名、指令、复制、waiting 均正确；${screenshotFile}`;
     }),
@@ -325,7 +325,7 @@ const checks = [
         return `注册请求使用最新码 888888；${screenshotFile}`;
     }),
 
-    check('找回密码面板：指令为 !找回密码，显示防社工提示', async () => {
+    check('找回密码面板：指令为 /找回密码，显示防社工提示', async () => {
         resetChallengeState({ pollPlan: ['waiting'] });
         await openResetForm();
         assert.equal(await page.getByRole('button', { name: '在群里验证', exact: true }).count(), 1);
@@ -334,7 +334,7 @@ const checks = [
         await panel('auth-reset').waitFor();
         await waitFor(() => state.postBodies.length === 1);
         assert.deepEqual(state.postBodies[0], { qq: '123456789', purpose: 'reset_password' });
-        assert.equal(await page.locator('#auth-reset-group code').innerText(), '!找回密码 123456');
+        assert.equal(await page.locator('#auth-reset-group code').innerText(), '/找回密码 123456');
         assert.match(await panel('auth-reset').innerText(), new RegExp(COPY.resetWarning));
         const screenshotFile = await screenshot('qq-group-ui-06-reset-warning');
         await page.getByRole('button', { name: '返回登录', exact: true }).click();

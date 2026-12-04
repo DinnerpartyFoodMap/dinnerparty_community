@@ -2,12 +2,21 @@ const { db } = require('../../../infrastructure/database');
 const botConfig = require('../runtime/config');
 const { cardContent } = require('../runtime/placeCard');
 const conversation = require('../runtime/placeConversation');
+const commands = require('../runtime/commands');
+const { COMMAND_ALIASES } = require('../runtime/messageParser');
+const { markdownToPlainText } = require('../../places/services/markdownText');
+
+// Shared command copy says `!店名`, `!提交`…; the official bot's commands start with `/`.
+const SLASH_WORDS = [...new Set([...Object.keys(COMMAND_ALIASES), '绑定', '验证', '找回密码', '通过', '驳回'])]
+    .sort((a, b) => b.length - a.length).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+const BANG_COMMAND = new RegExp(`[!！](?=(?:${SLASH_WORDS.join('|')}))`, 'giu');
+const slash = (value) => String(value).replace(BANG_COMMAND, '/');
 
 const text = (content) => {
-    const value = String(content || '').replace(/<@!?[^>\s]+>/g, '');
+    const value = slash(String(content || '').replace(/<@!?[^>\s]+>/g, ''));
     return { msg_type: 0, content: value.length > 3000 ? `${value.slice(0, 2999)}…` : value };
 };
-const markdown = (content) => ({ msg_type: 2, markdown: { content } });
+const markdown = (content) => ({ msg_type: 2, markdown: { content: slash(content) } });
 const md = (value) => String(value || '').replace(/\s+/g, ' ').trim().replace(/[\\`*_{}\[\]()#+.!<>|~]/g, '\\$&');
 const mdUrl = (value) => String(value).replace(/[()<>\s]/g, (c) => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'));
 
@@ -17,7 +26,7 @@ function bindingCard(binding) {
         `申请人：${binding.applicant_nickname.replace(/\s+/g, ' ')}`,
         `填写的 QQ：${binding.qq}`,
         '请管理员点开申请人那条消息的头像，核对 QQ 号是否一致。',
-        `也可以发送 !通过 ${binding.id} 或 !驳回 ${binding.id}`
+        `也可以发送 /通过 ${binding.id} 或 /驳回 ${binding.id}`
     ];
     const button = (action, label) => ({
         id: action, render_data: { label, visited_label: label, style: 1 },
@@ -44,6 +53,28 @@ function placeCard(placeId) {
             `[在饭联地图查看](${mdUrl(card.shareUrl)})`].filter(Boolean).join('\n\n')),
         fallback: text(`${card.title}\n${card.details}\n在饭联地图查看：${card.shareUrl}`)
     };
+}
+
+// `/随机` as one message: full description, one picture and a tappable link to the map.
+function randomPickMessage(result) {
+    const place = result.place;
+    const card = cardContent(place, botConfig.get());
+    const { centerText, centerHint } = commands.randomCenterTexts(result, { official: true });
+    const meta = [place.per_person_cost ? `人均 ${place.per_person_cost} 元` : '',
+        place.category ? place.category.split(/,\s*/).join('、') : ''].filter(Boolean).join(' · ');
+    const description = markdownToPlainText(place.description || '').split(/\n+/).map((line) => md(line)).filter(Boolean).join('\n');
+    const lines = [
+        `# 🎲 随机推荐：${md(place.name)}`,
+        meta && md(meta),
+        description,
+        place.address && `地址：${md(place.address)}`,
+        `距${md(centerText)} ${commands.distanceText(result.distanceKm)}`,
+        card?.thumbnailUrl && `![${md(place.name)} #300px #300px](${mdUrl(card.thumbnailUrl)})`,
+        card?.shareUrl && `[在饭联地图查看](${mdUrl(card.shareUrl)})`,
+        centerHint && md(centerHint),
+        '换一家：/随机'
+    ].filter(Boolean);
+    return { payload: markdown(lines.join('\n\n')), fallback: text(commands.formatRandomPick(result, { official: true })) };
 }
 
 function exhaustedReference(error) {
@@ -76,7 +107,8 @@ function createResponder(client, logger, group, reference) {
 }
 
 async function sendCommandReply(respond, reply) {
-    const message = reply.card ? placeCard(reply.card.placeId) : { payload: text(reply.text) };
+    const message = reply.randomPick ? randomPickMessage(reply.randomPick)
+        : reply.card ? placeCard(reply.card.placeId) : { payload: text(reply.text) };
     if (!message) return;
     const result = await respond(message);
     if (reply.draftId && reply.track && result.id != null) {
@@ -84,4 +116,4 @@ async function sendCommandReply(respond, reply) {
     }
 }
 
-module.exports = { text, markdown, md, mdUrl, bindingCard, createResponder, sendCommandReply };
+module.exports = { text, markdown, md, mdUrl, slash, bindingCard, randomPickMessage, createResponder, sendCommandReply };

@@ -116,6 +116,12 @@ class OfficialClient extends EventEmitter {
         return this.sendGroup(group, { ...reference, msg_type: 7, media: { file_info: result.file_info } });
     }
 
+    /** Recalls a group message (the bot's own, or a member's when the bot is a group admin; within 2 minutes). */
+    recallGroup(group, messageId) {
+        return this.rest('DELETE', `/v2/groups/${encodeURIComponent(group)}/messages/${encodeURIComponent(messageId)}`, null,
+            { logPath: 'group/recall', timeout: 5000 });
+    }
+
     ack(interactionId, code) {
         return this.rest('PUT', `/interactions/${encodeURIComponent(interactionId)}`, { code }, { logPath: 'interactions', timeout: 2500 });
     }
