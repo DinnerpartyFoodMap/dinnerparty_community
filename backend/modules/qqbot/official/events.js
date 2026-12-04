@@ -20,8 +20,10 @@ const OFFICIAL_HELP = [
     '/添加地点：添加地点',
     '/定位：记录你的位置，作为随机推荐的中心',
     '/随机中心：查看本群的随机中心（群主 / 管理员可设置）',
-    '/绑定 绑定码：已注册的住民在网站「住民设置 → QQ 机器人」获取绑定码，立即生效',
-    '/绑定 你的QQ号：等群管理员核对；绑定后才能使用以上指令',
+    '',
+    '第一次用，先绑定 QQ（二选一，@我 发送）：',
+    '/绑定 绑定码：在网站「住民设置 → QQ 机器人」拿绑定码，马上生效',
+    '/绑定 你的QQ号：等群管理员核对，通过后才能用上面的指令',
     '',
     '添加地点时发送店名、描述，请 @我。'
 ].join('\n');
@@ -158,7 +160,7 @@ function createEvents({ client, config, logger, findLocation = createLocationFin
                     const isCode = bindings.BIND_CODE.test(code);
                     const value = isCode ? code : normalizeQQ(input);
                     await sendResult(respond, value ? bindings.claimBinding(actor, value, currentTime.getTime()) : {
-                        text: '请发送 /绑定 你的QQ号，或发送 /绑定 网站绑定码。'
+                        text: '/绑定 后面要写绑定码或 QQ 号，二选一：\n1. /绑定 绑定码（在网站「住民设置 → QQ 机器人」拿，马上生效）\n2. /绑定 你的QQ号（等群管理员核对）'
                     });
                     // `/绑定 QQ号` stays: the admin checks the QQ number on its sender's profile.
                     if (isCode) await recall();
@@ -167,7 +169,7 @@ function createEvents({ client, config, logger, findLocation = createLocationFin
                 if (command === '验证' || command === '找回密码') {
                     await sendResult(respond, verifyIn.has(groupId)
                         ? bindings.claimReverse(actor, command === '验证' ? 'register' : 'reset_password', input, currentTime.getTime())
-                        : { text: `请在「${config.groupLabel}」发送这条验证指令。` });
+                        : { text: `这条指令要发在「${config.groupLabel}」。请到那个群里 @我 再发一次。` });
                     await recall();
                     return;
                 }

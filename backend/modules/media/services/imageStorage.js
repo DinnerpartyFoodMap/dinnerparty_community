@@ -198,6 +198,18 @@ async function putObject(filename, body, contentType, { cacheControl = CACHE_CON
     });
 }
 
+/**
+ * 用 AccessKey 直接读本站 OSS 目录里的图，不经过自定义域名前面的 CDN（CDN 会不时断开本服务器的连接）。
+ * imageProcess 是 OSS 图片处理参数（如 `image/resize,w_300`，不带 `x-oss-process=`）。未启用 OSS 时返回 null。
+ */
+async function readObject(filename, { imageProcess = '', timeout, maxBytes = 0 } = {}) {
+    if (!config.enabled || !isSafeName(filename)) return null;
+    const result = await getClient().get(objectKey(filename), { timeout, ...(imageProcess ? { process: imageProcess } : {}) });
+    const content = Buffer.isBuffer(result.content) ? result.content : Buffer.from(result.content || []);
+    if (maxBytes && content.length > maxBytes) throw new Error('image too large');
+    return content;
+}
+
 /** 对象存在时返回字节数，不存在返回 null。 */
 async function headObject(filename) {
     try {
@@ -270,6 +282,7 @@ module.exports = {
     saveAvatarImage,
     removeAvatarImage,
     putObject,
+    readObject,
     headObject,
     publicUrlFor,
     objectKey,

@@ -5,6 +5,7 @@ const conversation = require('../runtime/placeConversation');
 const commands = require('../runtime/commands');
 const { COMMAND_ALIASES } = require('../runtime/messageParser');
 const { markdownToPlainText } = require('../../places/services/markdownText');
+const { firstPlaceImage, storedImageSource } = require('../../places/services/placeCard');
 
 // Shared command copy says `!店名`, `!提交`…; the official bot's commands start with `/`.
 const SLASH_WORDS = [...new Set([...Object.keys(COMMAND_ALIASES), '绑定', '验证', '找回密码', '通过', '驳回'])]
@@ -25,8 +26,10 @@ function bindingCard(binding) {
         `**QQ 绑定核对 #${binding.id}**`,
         `申请人：${binding.applicant_nickname.replace(/\s+/g, ' ')}`,
         `填写的 QQ：${binding.qq}`,
-        '请管理员点开申请人那条消息的头像，核对 QQ 号是否一致。',
-        `也可以发送 /通过 ${binding.id} 或 /驳回 ${binding.id}`
+        '',
+        '给管理员：点开申请人那条 /绑定 消息的头像，QQ 号一样就点「确认绑定」，不一样就点「驳回」。',
+        `按钮没反应时，发送 /通过 ${binding.id} 或 /驳回 ${binding.id}。`,
+        '给申请人：不用重复发，等管理员确认就好。24 小时没人处理会失效，到时再发一次 /绑定 你的QQ号。'
     ];
     const button = (action, label) => ({
         id: action, render_data: { label, visited_label: label, style: 1 },
@@ -43,13 +46,20 @@ function bindingCard(binding) {
     };
 }
 
+// Only the place's own photo. Without one (or when it is not stored by the site, so /p/<id>/card-<key>.jpg
+// would redirect to the site icon) the message has no picture at all.
+function photoLine(place, card) {
+    const first = firstPlaceImage(place);
+    return card?.thumbnailUrl && first && storedImageSource(first)
+        ? `![${md(place.name)} #300px #300px](${mdUrl(card.thumbnailUrl)})` : '';
+}
+
 function placeCard(placeId) {
     const place = db._raw.prepare("SELECT * FROM Place WHERE id = ? AND moderation_status = 'visible'").get(placeId);
     const card = place && cardContent(place, botConfig.get());
     if (!card) return null;
-    const image = card.thumbnailUrl ? `![${md(place.name)} #300px #300px](${mdUrl(card.thumbnailUrl)})` : '';
     return {
-        payload: markdown([`# ${md(card.title)}`, md(card.details), image,
+        payload: markdown([`# ${md(card.title)}`, md(card.details), photoLine(place, card),
             `[在饭联地图查看](${mdUrl(card.shareUrl)})`].filter(Boolean).join('\n\n')),
         fallback: text(`${card.title}\n${card.details}\n在饭联地图查看：${card.shareUrl}`)
     };
@@ -69,7 +79,7 @@ function randomPickMessage(result) {
         description,
         place.address && `地址：${md(place.address)}`,
         `距${md(centerText)} ${commands.distanceText(result.distanceKm)}`,
-        card?.thumbnailUrl && `![${md(place.name)} #300px #300px](${mdUrl(card.thumbnailUrl)})`,
+        photoLine(place, card),
         card?.shareUrl && `[在饭联地图查看](${mdUrl(card.shareUrl)})`,
         centerHint && md(centerHint),
         '换一家：/随机'

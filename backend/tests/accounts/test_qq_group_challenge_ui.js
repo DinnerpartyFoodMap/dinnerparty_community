@@ -29,13 +29,13 @@ let page;
 let state;
 
 const COPY = {
-    waiting: '等你在群里发送…（10 分钟内有效）',
-    pending: '已收到，等群管理员核对你的 QQ 号（只有第一次需要，24 小时内有效）。核对通过后这里会自动继续。',
-    verified: '验证通过，验证码已自动填好。',
-    rejected: '这次核对没有通过，请确认 QQ 号后重新获取。',
-    expired: '已过期，请重新获取。',
+    waiting: '等你在群里发送…（10 分钟内有效）。第一次用：先在群里发「/绑定 你的QQ号」，等管理员确认后，再发上面这条。',
+    pending: '已收到。正在等群管理员核对你的 QQ 号（只有第一次需要）。核对通过后这里会自动继续，不用刷新。',
+    verified: '验证通过，验证码已经自动填好，直接继续就行。',
+    rejected: '没有通过核对。检查 QQ 号有没有填错，再点「重新获取」。',
+    expired: '已过期。点「重新获取」拿一条新的指令。',
     unavailable: '群内验证暂时不可用，已改为机器人私信验证码。',
-    resetWarning: '只在你自己发起找回密码时发送这条指令；别人让你代发的不要发。'
+    resetWarning: '只在你本人找回密码时发送。别人让你帮忙发的，不要发。'
 };
 
 function corsHeaders(extra = {}) {
@@ -252,14 +252,14 @@ const checks = [
         await panel('auth-register').waitFor();
         await waitFor(() => state.postBodies.length === 1);
         assert.deepEqual(state.postBodies[0], { qq: '123456789', purpose: 'register' });
-        assert.match(await panel('auth-register').innerText(), /请在「饭联测试群」里 @超级饭桶 发送：/);
+        assert.match(await panel('auth-register').innerText(), /去「饭联测试群」@超级饭桶，发送下面这条/);
         assert.equal(await page.locator('#auth-register-group code').innerText(), '/验证 123456');
         assert.equal(await page.getByRole('button', { name: '复制', exact: true }).count(), 1);
         assert.equal(await statusOf('auth-register').innerText(), COPY.waiting);
         assert.equal(await page.getByRole('button', { name: '重新获取', exact: true }).count(), 1);
 
         await page.getByRole('button', { name: '复制', exact: true }).click();
-        await page.getByText('指令已复制，去群里 @超级饭桶 粘贴发送').waitFor();
+        await page.getByText('已复制。下一步：去群里 @超级饭桶，粘贴发送').waitFor();
         const clipboard = await page.evaluate(() => navigator.clipboard.readText());
         assert.equal(clipboard, '/验证 123456');
         const screenshotFile = await screenshot('qq-group-ui-02-waiting');
@@ -273,8 +273,8 @@ const checks = [
         await page.getByRole('button', { name: '在群里验证', exact: true }).click();
         await panel('auth-register').waitFor();
         await waitStatus('auth-register', '等你在群里发送');
-        await waitStatus('auth-register', '已收到，等群管理员核对');
-        await waitStatus('auth-register', '验证通过，验证码已自动填好');
+        await waitStatus('auth-register', '正在等群管理员核对');
+        await waitStatus('auth-register', '验证通过，验证码已经自动填好');
         await waitCodeValue('#auth-register-code', '654321');
         assert.ok(state.polls.length >= 3, `轮询次数 ${state.polls.length}`);
         const gap = state.polls[1].at - state.polls[0].at;
@@ -291,7 +291,7 @@ const checks = [
         await openRegisterForm();
         await page.locator('#auth-register-qq').fill('123456789');
         await page.getByRole('button', { name: '在群里验证', exact: true }).click();
-        await waitStatus('auth-register', '验证通过，验证码已自动填好');
+        await waitStatus('auth-register', '验证通过，验证码已经自动填好');
         state.pollCode = '777777';
         await page.locator('#auth-register-phone').fill('13900000000');
         await page.getByRole('button', { name: '获取验证码', exact: true }).first().click();
@@ -313,7 +313,7 @@ const checks = [
         await page.locator('#auth-register-phone').fill('13900000000');
         await page.locator('#auth-register-phone-code').fill('123456');
         await page.locator('#auth-register-qq').locator('xpath=..').getByRole('button').click();
-        await waitStatus('auth-register', '验证通过，验证码已自动填好');
+        await waitStatus('auth-register', '验证通过，验证码已经自动填好');
         state.pollCode = '888888';
         await page.getByRole('checkbox').check();
         await page.getByRole('button', { name: '登记并进入', exact: true }).click();
@@ -352,7 +352,7 @@ const checks = [
         await openResetForm();
         await page.locator('#auth-reset-qq').fill('123456789');
         await page.getByRole('button', { name: '在群里验证', exact: true }).click();
-        await waitStatus('auth-reset', '验证通过，验证码已自动填好');
+        await waitStatus('auth-reset', '验证通过，验证码已经自动填好');
         state.pollCode = '999999';
         await page.locator('#auth-password-reset').fill('new-secret');
         await page.locator('#auth-confirm-password-reset').fill('new-secret');

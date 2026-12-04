@@ -368,7 +368,7 @@ const checks = [
         bindOpenid({ qq: otherQq, openid: 'other-bound-471011', nickname: '另一个绑定住民' });
         const mismatchChallenge = requireOk(await issue('471012'));
         await sendGroupMessage('other-bound-471011', mismatchChallenge.command);
-        assert.match(lastText(), /不一致/);
+        assert.equal(lastText(), bindings.COPY.qqMismatch);
         assert.equal(requireOk(await poll(mismatchChallenge)).status, 'waiting');
         assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM QQBotBinding WHERE openid = 'other-bound-471011' AND status = 'pending'").get().n, 0);
     }),

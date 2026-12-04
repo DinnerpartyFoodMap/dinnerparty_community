@@ -18,21 +18,21 @@ const iso = (ms) => new Date(ms).toISOString();
 const hash = (scope, value) => crypto.createHmac('sha256', JWT_SECRET).update(`qq-official:${scope}:${value}`).digest('hex');
 
 const COPY = {
-    bound: '你已经绑定过了。',
-    conflict: '已有绑定，如需改绑请联系网站管理员。',
-    bindSuccess: '绑定成功，现在可以使用全部指令了。',
-    bindRequired: '使用前请先绑定 QQ：已注册的住民在网站「住民设置」获取绑定码，@我 发送 /绑定 绑定码；也可以 @我 发送 /绑定 你的QQ号，等管理员核对。',
-    verified: '验证通过，请回到网页继续。',
-    pending: '已收到，第一次验证需要管理员核对你的 QQ 号，核对通过后网页会自动继续。',
-    qqMismatch: '你绑定的 QQ 与网页填写的不一致。',
-    invalidCode: '验证码无效或已过期，请回网页重新获取。',
-    resetVerified: '找回密码验证已通过，请回到网页设置新密码。如果不是你本人在找回密码，请立刻联系管理员。',
-    resetUnbound: '找回密码前需要先绑定 QQ：@我 发送 /绑定 你的QQ号，管理员确认后，回网页重新发起找回密码。',
-    bindFirst: '第一次验证要先绑定 QQ：@我 发送 /绑定 你的QQ号（不要带验证码），群管理员核对通过后，再发一次网页上的 /验证 指令；网页上的码 10 分钟内有效，过期就回网页重新获取。',
-    slashOnly: '我的指令以 / 开头，例如 /查询 鱼粥、/随机；发送 /帮助 查看全部指令。',
-    forbidden: '只有群主或管理员可以审批；刚接入时请先发送 /通过 27',
-    selfReview: '不能审批自己的申请。',
-    tooManyMisses: '尝试次数过多，请稍后再试'
+    bound: '你已经绑定好了，不用再绑。直接用指令就行，发送 /帮助 查看全部指令。',
+    conflict: '绑不上：你或这个 QQ 号已经绑定过了，群里不能改绑。\n要改绑，请找网站管理员先解绑，再重新绑定。',
+    bindSuccess: '✅ 绑定成功。现在可以用全部指令了，发送 /帮助 查看。',
+    bindRequired: '先绑定 QQ，才能用指令。二选一：\n1. 已注册：在网站「住民设置 → QQ 机器人」拿绑定码，@我 发送 /绑定 绑定码，马上生效\n2. 不方便登录网站：@我 发送 /绑定 你的QQ号，等群管理员核对',
+    verified: '✅ 验证通过。回网页继续，验证码已经自动填好。',
+    pending: '收到。第一次验证要等群管理员核对你的 QQ 号。核对通过后网页会自动继续，不用再发。',
+    qqMismatch: '对不上：网页上填的 QQ 号，和你在群里绑定的 QQ 号不是同一个。\n回网页把 QQ 号改成你绑定的那个，再点「重新获取」。',
+    invalidCode: '这个码不对，或者已经过期（10 分钟有效）。\n回网页点「重新获取」，再发新的那条。',
+    resetVerified: '✅ 找回密码验证通过。回网页设置新密码。\n⚠️ 如果不是你本人在找回密码，马上联系管理员。',
+    resetUnbound: '找回密码前，要先绑定 QQ：\n1. @我 发送 /绑定 你的QQ号\n2. 等群管理员点「确认绑定」\n3. 再发一次网页上的 /找回密码 指令（10 分钟有效，过期就回网页点「重新获取」）',
+    bindFirst: '第一次验证，要先绑定 QQ：\n1. @我 发送 /绑定 你的QQ号（只写 QQ 号，不带验证码）\n2. 等群管理员点「确认绑定」\n3. 再发一次网页上的 /验证 指令（10 分钟有效，过期就回网页点「重新获取」）',
+    slashOnly: '我的指令用 / 开头，例如 /随机、/查询 鱼粥。发送 /帮助 查看全部指令。',
+    forbidden: '只有群主或群管理员能审批。\n点按钮没反应时，改发「/通过 申请编号」，例如 /通过 27。',
+    selfReview: '不能审批自己的绑定申请，请换一位管理员。',
+    tooManyMisses: '错的次数太多了，先停一下，最多 1 小时后再试。'
 };
 
 class ChallengeError extends Error {
@@ -192,7 +192,7 @@ function startReview(actor, qq, now, challenge = null) {
     let binding = sql.prepare("SELECT * FROM QQBotBinding WHERE openid = ? AND status = 'pending'").get(actor.openid);
     const alreadyPending = !!binding;
     if (binding && (!challenge || binding.challenge_id || binding.qq !== qq || binding.group_openid !== actor.groupOpenid)) {
-        return { text: `你已有待核对的申请 #${binding.id}，请等管理员处理。` };
+        return { text: `你已经提交过申请 #${binding.id}，正在等群管理员核对，不用重复发。` };
     }
     if (!binding) binding = createBinding(actor, qq, 'pending', 'review', now, challenge?.id);
     else sql.prepare('UPDATE QQBotBinding SET challenge_id = ? WHERE id = ?').run(challenge.id, binding.id);
@@ -251,7 +251,8 @@ const claimReverse = sql.transaction((actor, purpose, code, now = Date.now()) =>
         if (openidForQQ(challenge.qq)) return { text: COPY.conflict };
         return { text: COPY.bindFirst };
     }
-    if (!binding || binding.qq !== challenge.qq) return { text: purpose === 'register' ? COPY.qqMismatch : COPY.resetUnbound };
+    if (!binding) return { text: COPY.resetUnbound };
+    if (binding.qq !== challenge.qq) return { text: COPY.qqMismatch };
     verifyChallenge(challenge.id, binding, now);
     return { text: purpose === 'register' ? COPY.verified : COPY.resetVerified };
 });
@@ -304,7 +305,12 @@ const decide = sql.transaction(({ actor, id, action, reason = null, now = Date.n
         .run(status, actor.openid ?? null, reviewer.userId, actor.via, reason, iso(now), id);
     insertAdminAction(reviewer.userId, `qq-binding-${action}`, userId,
         JSON.stringify({ binding_id: id, decided_by_openid: actor.openid ?? null, via: actor.via, reason }));
-    return { status, text: action === 'approve' ? `已确认 #${id}：${binding.applicant_nickname} 绑定 QQ ${binding.qq}。` : `已驳回 #${id}。` };
+    const nickname = binding.applicant_nickname;
+    return { status, text: {
+        approve: `✅ 已确认 #${id}：${nickname}（QQ ${binding.qq}）绑定成功，现在可以用全部指令了。\n正在网页上注册或找回密码的话，再发一次网页上的那条指令。`,
+        reject: `已驳回 #${id}：QQ 号没有核对通过。\n${nickname} 请检查 QQ 号，再发一次 /绑定 你的QQ号。`,
+        revoke: `已解绑 #${id}。`
+    }[action] };
 });
 
 function listBindings({ status, qq }) {

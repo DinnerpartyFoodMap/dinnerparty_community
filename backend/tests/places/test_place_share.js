@@ -169,6 +169,39 @@ function getRaw(port, pathname) {
             await assert.rejects(placeCard.loadCardImage(url, { fetchImpl: fakeFetch(() => false), ossImageDir: ossDir }));
         }
         assert.deepEqual(requested, [], 'never fetches addresses outside the site storage');
+
+        // OSS 图先用 AccessKey 直接读（不经 CDN）：处理后的小图 → 原图 → 公开地址
+        const reads = [];
+        const fakeRead = (fail) => async (name, options) => {
+            reads.push([name, options.imageProcess]);
+            if (fail(options.imageProcess)) throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+            return jpeg;
+        };
+        placeCard._clearCardImageCacheForTesting();
+        out = await placeCard.loadCardImage(OSS_IMAGE, { fetchImpl: fakeFetch(() => false), ossImageDir: ossDir, ossRead: fakeRead(() => false) });
+        assert.deepEqual(reads, [['abc.jpg', 'image/auto-orient,1/resize,m_fill,w_300,h_300/quality,q_85/format,jpg']]);
+        assert.deepEqual(requested, [], 'no CDN request when the direct read works');
+        assert.equal((await sharp(out).metadata()).width, 300);
+        placeCard._clearCardImageCacheForTesting();
+        reads.length = 0;
+        out = await placeCard.loadCardImage(OSS_IMAGE, { fetchImpl: fakeFetch(() => false), ossImageDir: ossDir, ossRead: fakeRead((p) => !!p) });
+        assert.deepEqual(reads.map(([, p]) => p), ['image/auto-orient,1/resize,m_fill,w_300,h_300/quality,q_85/format,jpg', '']);
+        assert.deepEqual(requested, []);
+        placeCard._clearCardImageCacheForTesting();
+        reads.length = 0;
+        out = await placeCard.loadCardImage(OSS_IMAGE, { fetchImpl: fakeFetch(() => false), ossImageDir: ossDir, ossRead: fakeRead(() => true) });
+        assert.equal(reads.length, 2);
+        assert.deepEqual(requested, [THUMB], 'falls back to the public address');
+        assert.equal((await sharp(out).metadata()).height, 300);
+        requested.length = 0;
+        reads.length = 0;
+        // OSS 未启用时 readObject 返回 null，照旧走公开地址
+        placeCard._clearCardImageCacheForTesting();
+        await placeCard.loadCardImage(OSS_IMAGE, { fetchImpl: fakeFetch(() => false), ossImageDir: ossDir, ossRead: async () => null });
+        assert.deepEqual(requested, [THUMB]);
+        requested.length = 0;
+        await assert.rejects(placeCard.loadCardImage('https://evil.example/b.jpg', { fetchImpl: fakeFetch(() => false), ossImageDir: ossDir, ossRead: fakeRead(() => false) }));
+        assert.deepEqual([reads, requested], [[], []], 'never reads objects for addresses outside the site storage');
     } finally {
         server.close();
     }

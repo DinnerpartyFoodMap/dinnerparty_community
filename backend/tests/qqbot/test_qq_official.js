@@ -17,7 +17,7 @@ const { OfficialClient } = require('../../modules/qqbot/official/client');
 const { createEvents, createLocationFinder, parseOfficialMessage } = require('../../modules/qqbot/official/events');
 const bindings = require('../../modules/qqbot/official/bindings');
 const { load } = require('../../modules/qqbot/official/config');
-const { createResponder } = require('../../modules/qqbot/official/messages');
+const { createResponder, randomPickMessage } = require('../../modules/qqbot/official/messages');
 const { createPushDelivery } = require('../../modules/qqbot/official/pushes');
 const { NotificationWorker } = require('../../modules/qqbot/runtime/notificationWorker');
 const botConfig = require('../../modules/qqbot/runtime/config');
@@ -158,7 +158,7 @@ async function testEvents() {
     await send('/随机', 'new');
     assert.equal(sent.at(-1).content, bindings.COPY.bindRequired);
     await send('<@bot> /帮助', 'new', 'member', { id: 'duplicate', mentions: [{ is_you: true }] }, 'GROUP_MESSAGE_CREATE');
-    assert.match(sent.at(-1).content, /获取绑定码/);
+    assert.match(sent.at(-1).content, /拿绑定码/);
     const alreadySent = sent.length;
     await send('/帮助', 'new', 'member', { id: 'duplicate' });
     assert.equal(sent.length, alreadySent);
@@ -228,8 +228,9 @@ async function testEvents() {
     const reset = issue('245678', 'reset_password');
     await send(`/验证 ${reset.code}`, 'resident-openid');
     assert.equal(sent.at(-1).content, bindings.COPY.invalidCode);
+    // 'new' is bound to another QQ: the reply says the numbers differ instead of asking to bind.
     await send(reset.command, 'new');
-    assert.equal(sent.at(-1).content, bindings.COPY.resetUnbound);
+    assert.equal(sent.at(-1).content, bindings.COPY.qqMismatch);
     await send(reset.command, 'resident-openid');
     assert.equal(sent.at(-1).content, bindings.COPY.resetVerified);
     assert.match(read(reset).verificationCode, /^\d{6}$/);
@@ -263,6 +264,8 @@ async function testEvents() {
     for (let i = 1; i <= 5; i++) add.run(`随机候选${i}`, 'resident');
     await send('/查询 官方测试店', 'resident-openid');
     assert.match(sent.at(-1).markdown.content, /在饭联地图查看/);
+    // A place without photos gets no picture at all, never the site icon.
+    assert.doesNotMatch(sent.at(-1).markdown.content, /!\[/);
     assert.deepEqual([sent.at(-2).msg_seq, sent.at(-1).msg_seq], [1, 2]);
     clock += 4000;
     // `/随机` is one markdown message: full description, picture and a tappable map link.
@@ -272,6 +275,20 @@ async function testEvents() {
     assert.match(sent.at(-1).markdown.content, /随机推荐/);
     assert.match(sent.at(-1).markdown.content, /\[在饭联地图查看\]\(https:/);
     assert.match(sent.at(-1).markdown.content, /换一家：\/随机/);
+    assert.doesNotMatch(sent.at(-1).markdown.content, /!\[/);
+    {
+        // Only photos stored by the site become a picture (the card endpoint would redirect others to the icon).
+        const oss = { OSS_PUBLIC_BASE_URL: process.env.OSS_PUBLIC_BASE_URL, OSS_PREFIX: process.env.OSS_PREFIX };
+        Object.assign(process.env, { OSS_PUBLIC_BASE_URL: 'https://img.example.test', OSS_PREFIX: 'food' });
+        const pick = (images) => randomPickMessage({ place: { id: 9, name: '照片店', exterior_images: JSON.stringify(images), menu_images: '[]' },
+            distanceKm: 1, centerSource: 'group', centerLabel: '测试中心' }).payload.markdown.content;
+        assert.match(pick(['https://img.example.test/food/a.jpg']), /!\[照片店 #300px #300px\]\(https?:[^)]*\/p\/9\/card-[0-9a-f]{8}\.jpg\)/);
+        assert.doesNotMatch(pick(['https://elsewhere.example.test/a.jpg']), /!\[/);
+        assert.doesNotMatch(pick([]), /!\[/);
+        for (const [key, value] of Object.entries(oss)) {
+            if (value === undefined) delete process.env[key]; else process.env[key] = value;
+        }
+    }
 
     const confirmed = bindings.verifiedByOpenid('resident-openid');
     bindings.decide({ id: confirmed.id, action: 'revoke', actor: { via: 'web', userId: 'reviewer-website' }, now: clock });

@@ -121,20 +121,44 @@ async function fetchImageBytes(url, fetchImpl) {
  * 本地 uploads 下的文件，或本站 OSS 目录（OSS_PUBLIC_BASE_URL/OSS_PREFIX）里的图片；其他地址抛错。
  * ossProcess：先按 OSS 图片处理参数取缩小图，失败时再取原图。分享卡片与新增地点的图片初筛共用。
  */
-async function loadStoredImage(imageUrl, { fetchImpl = fetch, ossImageDir = ossImageDirectory(), ossProcess = "" } = {}) {
+/**
+ * 本站存储的图片来源：本地 uploads 里的文件，或本站 OSS 上的对象（ossUrl 是公开地址，
+ * ossName 是 OSS 目录下的文件名，可以用 AccessKey 直接读）；不是本站存的图返回 null。
+ */
+function storedImageSource(imageUrl, ossImageDir = ossImageDirectory()) {
     const key = String(imageUrl || "").trim();
     const localName = imageStorage.localUploadName(key);
     if (localName && imageStorage.isSafeName(localName)) {
         const file = path.join(imageStorage.LOCAL_UPLOAD_DIR, localName);
-        if (fs.existsSync(file)) return fs.promises.readFile(file);
+        if (fs.existsSync(file)) return { file };
     }
-    let ossUrl = null;
-    if (ossImageDir && key.startsWith(ossImageDir) && !key.includes("?")) ossUrl = key;
-    else if (localName) ossUrl = imageStorage.legacyRedirectUrl(localName);
-    if (!ossUrl) throw new Error("image is not stored by this site");
-    if (!ossProcess) return fetchImageBytes(ossUrl, fetchImpl);
-    return fetchImageBytes(`${ossUrl}?${ossProcess}`, fetchImpl)
-        .catch(() => fetchImageBytes(ossUrl, fetchImpl));
+    if (ossImageDir && key.startsWith(ossImageDir) && !key.includes("?")) {
+        const name = key.slice(ossImageDir.length);
+        return { ossUrl: key, ossName: imageStorage.isSafeName(name) ? name : null };
+    }
+    const legacy = localName ? imageStorage.legacyRedirectUrl(localName) : null;
+    return legacy ? { ossUrl: legacy, ossName: localName } : null;
+}
+
+// OSS 上的图先用 AccessKey 直接读（处理后的小图，失败再读原图），读不到再走公开地址。
+// 公开地址经过 CDN，CDN 会不时断开本服务器的连接（ECONNRESET，2026-12-04），
+// 那时卡片缩略图、地点照片审核和菜单搜索词都拿不到图。
+async function loadStoredImage(imageUrl, { fetchImpl = fetch, ossImageDir = ossImageDirectory(), ossProcess = "", ossRead = imageStorage.readObject } = {}) {
+    const source = storedImageSource(imageUrl, ossImageDir);
+    if (!source) throw new Error("image is not stored by this site");
+    if (source.file) return fs.promises.readFile(source.file);
+    if (source.ossName && ossRead) {
+        const read = (imageProcess) => ossRead(source.ossName,
+            { imageProcess, timeout: CARD_IMAGE_FETCH_TIMEOUT_MS, maxBytes: CARD_IMAGE_MAX_BYTES });
+        const imageProcess = ossProcess.replace(/^x-oss-process=/, "");
+        const direct = await (imageProcess ? read(imageProcess).catch(() => null) : Promise.resolve(null))
+            .then((buffer) => buffer || read(""))
+            .catch(() => null);
+        if (direct) return direct;
+    }
+    if (!ossProcess) return fetchImageBytes(source.ossUrl, fetchImpl);
+    return fetchImageBytes(`${source.ossUrl}?${ossProcess}`, fetchImpl)
+        .catch(() => fetchImageBytes(source.ossUrl, fetchImpl));
 }
 
 /**
@@ -142,13 +166,14 @@ async function loadStoredImage(imageUrl, { fetchImpl = fetch, ossImageDir = ossI
  * 在 CDN 域名下）的图，网站自己的无参数地址可以，所以由站内 /p/<id>/card-<key>.jpg 提供。
  * 来源规则见 loadStoredImage；其他地址抛错，由路由回退到网站图标。
  */
-async function loadCardImage(imageUrl, { fetchImpl = fetch, ossImageDir = ossImageDirectory() } = {}) {
+async function loadCardImage(imageUrl, { fetchImpl = fetch, ossImageDir = ossImageDirectory(), ossRead } = {}) {
     const key = String(imageUrl || "").trim();
     const cached = cardImageCache.get(key);
     if (cached && Date.now() - cached.at < CARD_IMAGE_CACHE_TTL_MS) return cached.buffer;
 
     // OSS 先裁成 300×300（几十 KB），失败时再取原图本地缩放
-    const source = await loadStoredImage(key, { fetchImpl, ossImageDir, ossProcess: OSS_CARD_IMAGE_PROCESS });
+    const source = await loadStoredImage(key, { fetchImpl, ossImageDir, ossProcess: OSS_CARD_IMAGE_PROCESS,
+        ...(ossRead !== undefined ? { ossRead } : {}) });
     const buffer = await sharp(source, { limitInputPixels: 40000000 })
         .rotate()
         .resize(OSS_CARD_IMAGE_SIZE, OSS_CARD_IMAGE_SIZE, { fit: "cover" })
@@ -182,6 +207,7 @@ module.exports = {
     buildPlaceCard,
     ossImageDirectory,
     firstPlaceImage,
+    storedImageSource,
     cardImageFile,
     parseImageList,
     loadStoredImage,

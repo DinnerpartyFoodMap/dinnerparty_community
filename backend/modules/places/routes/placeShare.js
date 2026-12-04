@@ -27,6 +27,7 @@ const {
 // QQ / 微信打开链接时会在末尾追加参数（如 ?qq_aio_chat_type=2），地点只认路径里的 id
 const PLACE_ID = /^(\d{1,15})(?!\d)/;
 const { rateLimit } = require("../../../http/middleware/rateLimit");
+const logger = require("../../../infrastructure/logger");
 
 function htmlEscape(text) {
     return String(text || "")
@@ -174,6 +175,10 @@ router.get("/:id/:file", async (req, res) => {
         res.set("Cache-Control", "public, max-age=86400");
         return res.send(buffer);
     } catch (error) {
+        logger.warn("分享卡片缩略图生成失败，改回网站图标", {
+            event: "place_share.card_image_failed", placeId: idMatch[0],
+            error: String(error?.message || error).slice(0, 200), code: error?.cause?.code || error?.code || null
+        });
         return fallback();
     }
 });

@@ -258,7 +258,7 @@ const checks = [
         await send('website-bind-openid', freshCode.command);
         assert.equal(lastText(), bindings.COPY.invalidCode);
         await send('website-bind-openid', '/绑定');
-        assert.equal(lastText(), '请发送 /绑定 你的QQ号，或发送 /绑定 网站绑定码。');
+        assert.match(lastText(), /^\/绑定 后面要写绑定码或 QQ 号/);
     }),
 
     check('已绑定的 openid 或 QQ 不能被群内任何方式覆盖', async () => {
@@ -355,9 +355,9 @@ const checks = [
         assert.equal(sentCount(), before, '未 @ 的位置卡、引用和普通聊天都不回复');
 
         await send('silent-unbound', '/帮助', { type: 'GROUP_MESSAGE_CREATE' });
-        assert.match(lastText(), /获取绑定码/);
+        assert.match(lastText(), /拿绑定码/);
         await send('silent-unbound', '/帮助', { type: 'GROUP_MESSAGE_CREATE' });
-        assert.match(lastText(), /获取绑定码/);
+        assert.match(lastText(), /拿绑定码/);
         await send('silent-unbound', '你好', { type: 'GROUP_AT_MESSAGE_CREATE' });
         assert.equal(lastText(), bindings.COPY.bindRequired);
 
