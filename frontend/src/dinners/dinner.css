@@ -94,8 +94,6 @@
 .dinner-description > :first-child { margin-top: 0; }
 .dinner-description > :last-child { margin-bottom: 0; }
 .dinner-link { color: var(--theme-primary-text); }
-.dinner-view-proposal { border: 0; }
-.dinner-view-proposal .material-symbols-outlined { font-size: 20px; }
 .dinner-page-header { display: flex; align-items: center; gap: var(--space-2); margin: 50px 0 var(--space-4); }
 .dinner-page-header .dinner-heading { margin: 0; min-width: 0; white-space: nowrap; }
 .dinner-header-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); margin-inline-start: auto; flex-shrink: 0; }
@@ -112,7 +110,6 @@
 .dinner-member { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .dinner-avatar { flex: 0 0 40px; width: 40px; height: 40px; border-radius: var(--radius-full); object-fit: cover; }
 .dinner-member-name { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
-.dinner-member > .fm-button { flex-shrink: 0; }
 .dinner-organizer-badge { padding: 2px var(--space-2); border-radius: var(--radius-full); background: var(--color-organizer-badge); color: var(--color-on-emphasis); font: var(--text-caption); white-space: nowrap; }
 
 .dinner-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
@@ -120,7 +117,29 @@
 .dinner-private-badge { padding: 2px var(--space-2); border-radius: var(--radius-full); background: color-mix(in srgb, var(--color-text-primary) 8%, transparent); color: var(--color-text-secondary); font: var(--text-caption); white-space: nowrap; }
 .dinner-field-hint { margin: 0; color: var(--color-text-secondary); font: var(--text-caption); }
 .dinner-qq { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
-/* 提案弹窗的一行：店名 / 时间在左（长店名换行），采用按钮靠右 */
+/* 标题后的「举报」：小号灰字，与公开日记标题后的举报同样式 */
+.dinner-title-row .dinner-report { min-height: 24px; padding: 2px 0; border: 0; color: var(--color-text-muted); font: var(--text-caption); white-space: nowrap; }
+.dinner-title-row .dinner-report:not(:disabled):hover { color: var(--color-text-secondary); }
+
+/* 成员提案：每份提案平铺，提案之间一条分隔线 */
+.dinner-proposal { gap: var(--space-2); }
+.dinner-proposal + .dinner-proposal { padding-top: var(--space-3); border-top: 1px solid var(--color-border); }
+.dinner-card .dinner-proposal h4 { font-weight: 600; }
+.dinner-content .dinner-proposal h5 { margin: 0; color: var(--color-text-secondary); font: var(--text-footnote); }
+
+/* 评论：名字和内容一行（长了换行），时间和删除在下面一行 */
+.dinner-comment-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.dinner-comment { display: grid; gap: 2px; min-width: 0; }
+.dinner-comment p { overflow-wrap: anywhere; }
+.dinner-comment-meta { display: flex; align-items: center; gap: var(--space-3); }
+.dinner-comments .dinner-comment-delete, .dinner-comments .dinner-comments-more { min-height: 32px; padding: 0; border: 0; font: var(--text-footnote); }
+.dinner-comments .dinner-comment-delete { color: var(--color-danger-text); }
+.dinner-comments .dinner-comments-more { justify-self: start; color: var(--theme-primary-text); }
+.dinner-comment-form { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
+.dinner-comment-form .fm-field { flex: 1; width: 100%; min-width: 0; }
+.dinner-comment-form > .fm-button { flex-shrink: 0; }
+
+/* 提案的一行：店名 / 时间在左（长店名换行），采用按钮靠右 */
 .dinner-proposal-row { display: flex; align-items: center; gap: var(--space-3); }
 .dinner-proposal-row > :first-child { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .dinner-proposal-row > .fm-button:last-child { flex-shrink: 0; margin-inline-start: auto; }

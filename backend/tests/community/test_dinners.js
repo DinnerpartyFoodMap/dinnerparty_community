@@ -233,6 +233,185 @@ async function testJoinedFirst(call, { organizer, member, outsider }) {
     assert.equal((await call('DELETE', `/${other}`, outsider)).status, 200);
 }
 
+async function testProposalComments(call, { organizer, organizerId, member, memberId, outsider, outsiderId, moderator, moderatorId }) {
+    const created = await call('POST', '', organizer, { title: '评论测试', visibility: 'private' });
+    assert.equal(created.status, 201);
+    const { id, share_key: key } = created.data;
+    const event = `/${id}`;
+    const join = `${event}/participants/me`;
+    const save = `${event}/proposals/me`;
+    const proposal = { places: ['提案保密地点'], times: [] };
+    const post = (token, content, userId = memberId, extra = {}) =>
+        call('POST', `${event}/proposals/${userId}/comments`, token, { content, ...extra });
+    const remove = (token, commentId) => call('DELETE', `${event}/comments/${commentId}`, token);
+    const comments = (detail, userId = memberId) => detail.members.find(item => item.id === userId).proposal.comments;
+    const notFound = { error: '聚餐活动不存在' };
+
+    for (const result of [await post(outsider, null), await remove(outsider, 'bad-id')]) {
+        assert.equal(result.status, 404);
+        assert.deepEqual(result.data, notFound);
+    }
+    assert.equal((await post(undefined, '访客', memberId, { key })).status, 401);
+    assert.equal((await call('DELETE', `${event}/comments/1?key=${key}`)).status, 401);
+    assert.equal((await call('PUT', join, member, { key })).status, 200);
+    assert.deepEqual((await call('PUT', save, member, proposal)).data.my_proposal, proposal);
+    for (const [content, code] of [[null, 'DINNER_COMMENT_INVALID'], [' \t\n ', 'DINNER_COMMENT_INVALID'],
+        ['😀'.repeat(201), 'DINNER_COMMENT_TOO_LONG']]) {
+        const result = await post(organizer, content);
+        assert.equal(result.status, 400);
+        assert.equal(result.data.code, code);
+    }
+    assert.equal((await post(organizer, '没有提案', organizerId)).data.code, 'DINNER_PROPOSAL_NOT_FOUND');
+    assert.equal((await post(organizer, '没有提案', 'x'.repeat(65))).status, 404);
+    for (const token of [outsider, moderator]) {
+        const denied = await post(token, '未加入', memberId, { key });
+        assert.equal(denied.status, 403);
+        assert.equal(denied.data.code, 'DINNER_COMMENT_FORBIDDEN');
+    }
+
+    const createdComment = await post(organizer, '  提案\n\t 评论  ');
+    assert.equal(createdComment.status, 201);
+    assert.equal(createdComment.data.can_comment, true);
+    assert.deepEqual(createdComment.data.proposals, [{ proposer_name: '成员', ...proposal }]);
+    const [first] = comments(createdComment.data);
+    assert.deepEqual(first.author, { id: organizerId, username: '发起人' });
+    assert.equal(first.content, '提案 评论');
+    assert.equal(first.created_at, new Date(first.created_at).toISOString());
+    const emoji = '😀'.repeat(200);
+    const reply = await post(member, emoji);
+    assert.equal(reply.status, 201);
+    assert.deepEqual(reply.data.my_proposal, proposal);
+    const [received, own] = comments(reply.data);
+    assert.ok(received.id < own.id);
+    assert.equal(received.can_delete, false);
+    assert.equal(own.can_delete, true);
+    assert.equal(own.content, emoji);
+
+    init();
+    const adminDetail = (await call('GET', event, moderator)).data;
+    assert.equal(adminDetail.can_view_proposals, true);
+    assert.equal(adminDetail.can_comment, false);
+    assert.deepEqual(comments(adminDetail).map(comment => [comment.id, comment.can_delete]), [[first.id, true], [own.id, true]]);
+    for (const token of [undefined, outsider]) {
+        const guest = await call('GET', `${event}?key=${key}`, token);
+        assert.equal(guest.status, 200);
+        assert.equal(guest.data.can_view_proposals, false);
+        assert.equal(guest.data.can_comment, false);
+        assert.equal(Object.hasOwn(guest.data, 'proposals'), false);
+        assert.ok(guest.data.members.every(item => item.proposal === null));
+        assert.doesNotMatch(JSON.stringify(guest.data), /提案保密地点|提案 评论|comments/);
+    }
+    for (const path of ['', `${event}/share?key=${key}`, `${event}/og-image?key=${key}`]) {
+        const result = await call('GET', path, organizer);
+        assert.equal(result.status, 200);
+        assert.doesNotMatch(JSON.stringify(result.data), /提案保密地点|提案 评论|"comments"|"proposals"/);
+    }
+
+    for (const commentId of [first.id, 'bad-id']) {
+        const denied = await call('DELETE', `${event}/comments/${commentId}?key=${key}`, outsider);
+        assert.equal(denied.status, 403);
+        assert.deepEqual(denied.data, { code: 'DINNER_COMMENT_FORBIDDEN', error: '没有权限删除这条评论' });
+    }
+    assert.equal((await call('PUT', join, outsider, { key })).status, 200);
+    const denied = await remove(outsider, first.id);
+    assert.equal(denied.status, 403);
+    assert.deepEqual(denied.data, { code: 'DINNER_COMMENT_FORBIDDEN', error: '不能删除别人的评论' });
+    for (const invalid of [0, '1.5', '9007199254740992']) {
+        const missing = await remove(organizer, invalid);
+        assert.equal(missing.status, 404);
+        assert.equal(missing.data.code, 'DINNER_COMMENT_NOT_FOUND');
+    }
+    assert.equal((await call('DELETE', `/4/comments/${first.id}`, organizer)).data.code, 'DINNER_COMMENT_NOT_FOUND');
+    const revised = await call('PUT', save, member, { ...proposal, places: ['更新的地点'] });
+    assert.equal(revised.status, 200);
+    assert.deepEqual(comments(revised.data).map(comment => comment.id), [first.id, own.id]);
+
+    db._raw.prepare("UPDATE DinnerEvent SET status = 'closed' WHERE id = ?").run(id);
+    const ended = await post(organizer, '结束后发布', organizerId);
+    assert.equal(ended.status, 409);
+    assert.equal(ended.data.code, 'DINNER_ENDED');
+    assert.equal((await post(moderator, '结束后越权')).status, 403);
+    const moderated = await remove(moderator, own.id);
+    assert.equal(moderated.status, 200);
+    assert.deepEqual(comments(moderated.data).map(comment => comment.id), [first.id]);
+    const ownDelete = await remove(organizer, first.id);
+    assert.equal(ownDelete.status, 200);
+    assert.equal(ownDelete.data.can_comment, false);
+    db._raw.prepare("UPDATE DinnerEvent SET status = 'open' WHERE id = ?").run(id);
+    for (const token of [member, organizer]) {
+        const another = await post(member, '可删除的评论');
+        assert.equal(another.status, 201);
+        assert.equal((await remove(token, comments(another.data)[0].id)).status, 200);
+    }
+    const audits = db._raw.prepare("SELECT admin_id, target_user_id, details FROM AdminAudit WHERE action = 'delete-dinner-comment'").all();
+    assert.deepEqual(audits, [{ admin_id: moderatorId, target_user_id: memberId,
+        details: JSON.stringify({ dinner_id: id, comment_id: own.id, content: '😀'.repeat(50) }) }]);
+
+    assert.equal((await call('PUT', save, outsider, proposal)).status, 200);
+    const createCrossComments = async () => {
+        assert.equal((await post(outsider, '给成员')).status, 201);
+        assert.equal((await post(member, '给另一位成员', outsiderId)).status, 201);
+    };
+    const storedComments = () => db._raw.prepare('SELECT content FROM DinnerProposalComment WHERE dinner_id = ? ORDER BY id').all(id)
+        .map(row => row.content);
+    await createCrossComments();
+    assert.equal((await call('PUT', save, member, { places: [], times: [] })).status, 200);
+    assert.deepEqual(storedComments(), ['给另一位成员']);
+    assert.equal((await call('PUT', save, member, proposal)).status, 200);
+    await createCrossComments();
+    assert.equal((await call('DELETE', join, member)).data.can_view_proposals, false);
+    assert.deepEqual(storedComments(), []);
+
+    assert.equal((await call('PUT', join, member, { key })).status, 200);
+    assert.equal((await call('PUT', save, member, proposal)).status, 200);
+    await createCrossComments();
+    db._raw.prepare('DELETE FROM User WHERE id = ?').run(outsiderId); // 与账号注销接口相同的删除操作
+    assert.deepEqual(storedComments(), []);
+    assert.equal((await post(organizer, '随聚餐删除')).status, 201);
+    assert.equal((await call('DELETE', event, organizer)).status, 200);
+    assert.deepEqual(storedComments(), []);
+    assert.deepEqual(db._raw.pragma('foreign_key_check'), []);
+}
+
+async function testProposalCommentLimits(call, { organizer, organizerId, member, memberId }) {
+    const create = async title => {
+        const result = await call('POST', '', organizer, { title });
+        assert.equal(result.status, 201);
+        const { id } = result.data;
+        assert.equal((await call('PUT', `/${id}/participants/me`, member)).status, 200);
+        assert.equal((await call('PUT', `/${id}/proposals/me`, member, { places: ['地点'], times: [] })).status, 200);
+        return id;
+    };
+    const first = await create('限额测试甲');
+    const second = await create('限额测试乙');
+    const post = id => call('POST', `/${id}/proposals/${memberId}/comments`, organizer, { content: '测试限额' });
+    const sql = db._raw;
+    const seed = sql.prepare(`INSERT INTO DinnerProposalComment (dinner_id, proposal_user_id, author_id, content, created_at)
+        VALUES (?, ?, ?, '计数样本', ?)`);
+    const day = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+    const midnight = Date.parse(`${day}T00:00:00+08:00`);
+    const today = new Date(midnight).toISOString();
+    const yesterday = new Date(midnight - 1).toISOString();
+    seed.run(first, memberId, organizerId, yesterday);
+    const refundable = seed.run(first, memberId, organizerId, today).lastInsertRowid;
+    for (let i = 1; i < 49; i++) seed.run(first, memberId, organizerId, today);
+    const results = await Promise.all([post(first), post(second)]);
+    assert.deepEqual(results.map(result => result.status).sort(), [201, 429]);
+    assert.equal(results.find(result => result.status === 429).data.code, 'DINNER_COMMENT_QUOTA');
+    assert.equal((await call('DELETE', `/${first}/comments/${refundable}`, organizer)).status, 200);
+    assert.equal((await post(second)).status, 201);
+
+    const count = sql.prepare('SELECT COUNT(*) AS n FROM DinnerProposalComment WHERE dinner_id = ?').get(first).n;
+    for (let i = count; i < 100; i++) seed.run(first, memberId, organizerId, yesterday);
+    const full = await post(first);
+    assert.equal(full.status, 409);
+    assert.equal(full.data.code, 'DINNER_COMMENT_FULL');
+    const all = (await call('GET', `/${first}`, organizer)).data.members.find(item => item.id === memberId).proposal.comments;
+    assert.equal(all.length, 100);
+    assert.deepEqual(all.map(comment => comment.id), all.map(comment => comment.id).sort((a, b) => a - b));
+    for (const id of [first, second]) assert.equal((await call('DELETE', `/${id}`, organizer)).status, 200);
+}
+
 async function main() {
     testQqGroupValidation();
     const organizerId = randomUUID();
@@ -256,8 +435,10 @@ async function main() {
         return jwt.sign({ id, sid }, JWT_SECRET, { algorithm: 'HS256' });
     };
     const organizer = await addUser('发起人', organizerId);
-    const member = await addUser('成员');
-    const outsider = await addUser('其他住民');
+    const memberId = randomUUID();
+    const member = await addUser('成员', memberId);
+    const outsiderId = randomUUID();
+    const outsider = await addUser('其他住民', outsiderId);
     const moderatorId = randomUUID();
     const moderator = await addUser('管理员', moderatorId);
     db._raw.prepare("UPDATE User SET admin_level = 'KOMACHI' WHERE id = ?").run(moderatorId);
@@ -313,6 +494,7 @@ async function main() {
         const joins = await Promise.all([member, outsider].map(token => call('PUT', `${event}/participants/me`, token)));
         assert.deepEqual(joins.map(result => result.status).sort(), [200, 409]);
         const joined = joins[0].status === 200 ? member : outsider;
+        const notJoined = joined === member ? outsider : member;
         assert.equal((await call('PUT', `${event}/participants/me`, joined)).data.participant_count, 2);
         assert.equal((await call('PUT', `${event}/proposals/me`, joined, { ...proposal, places: [...proposal.places, '四店'] })).status, 400);
         assert.equal((await call('PUT', `${event}/proposals/me`, joined, { ...proposal, times: [time, new Date(Date.now() + 172_800_000).toISOString()] })).status, 400);
@@ -330,13 +512,18 @@ async function main() {
         assert.deepEqual((await call('PUT', `${event}/proposals/me`, joined, sameNames)).data.my_proposal, sameNames, '同名不同标记按槽位保留');
         await call('PUT', `${event}/proposals/me`, joined, { ...proposal, place_refs: [] });
         assert.equal((await call('GET', event, organizer)).data.proposals.length, 1);
-        assert.equal((await call('GET', event)).data.proposals, undefined);
-        const people = (await call('GET', event)).data.members;
+        const guest = (await call('GET', event)).data;
+        assert.equal(guest.proposals, undefined);
+        assert.equal(guest.can_view_proposals, false);
+        const people = guest.members;
         assert.equal(people.length, 2);
         assert.equal(people[0].id, organizerId);
         assert.equal(people[0].is_organizer, true);
         assert.equal(people[0].username, '发起人');
-        assert.deepEqual(people[1].proposal, proposal);
+        assert.equal(people[1].proposal, null);
+        const loggedGuest = (await call('GET', event, notJoined)).data;
+        assert.equal(loggedGuest.can_view_proposals, false);
+        assert.equal(loggedGuest.members[1].proposal, null);
         assert.equal(typeof people[1].has_avatar, 'boolean');
         assert.equal(people[1].password, undefined);
         assert.equal((await call('PATCH', `${event}/schedule`, joined, { accept_proposals: false })).status, 403);
@@ -346,7 +533,8 @@ async function main() {
         init();
         assert.equal((await call('GET', event)).data.accept_proposals, false, '再次初始化不会重置关闭的开关');
         assert.equal((await call('PUT', `${event}/proposals/me`, joined, { places: ['新店'], times: [] })).status, 409);
-        assert.deepEqual((await call('GET', event)).data.members[1].proposal, proposal, '关闭后保留已有提案');
+        assert.deepEqual((await call('GET', event, organizer)).data.members[1].proposal,
+            { ...proposal, comments: [] }, '关闭后保留已有提案');
         assert.equal((await call('PATCH', `${event}/schedule`, organizer, { accept_proposals: true })).data.accept_proposals, true);
 
         const scheduled = await call('PATCH', `${event}/schedule`, organizer, { place_name: '二店' });
@@ -367,7 +555,9 @@ async function main() {
         assert.equal((await call('POST', '', organizer, { title: '非法开关', accept_proposals: 'false' })).status, 400);
         await testPrivateDinners(call, { organizer, member, outsider, moderator, banned, organizerId });
         await testJoinedFirst(call, { organizer, member, outsider });
-        console.log('聚餐迁移、列表筛选与排序、参与、提案、私密访问、QQ 群校验与分享通过');
+        await testProposalCommentLimits(call, { organizer, organizerId, member, memberId });
+        await testProposalComments(call, { organizer, organizerId, member, memberId, outsider, outsiderId, moderator, moderatorId });
+        console.log('聚餐迁移、列表筛选与排序、参与、提案及评论、私密访问、QQ 群校验、分享与级联清理通过');
     } finally {
         await new Promise(resolve => server.close(resolve));
     }

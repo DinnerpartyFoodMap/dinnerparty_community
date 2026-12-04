@@ -19,7 +19,7 @@ let browser, server, vite;
 async function main() {
     init();
     const users = {};
-    for (const [key, name] of [['organizer', '聚餐发起人'], ['member', '提案住民']]) {
+    for (const [key, name] of [['organizer', '聚餐发起人'], ['member', '提案住民'], ['outsider', '路过住民']]) {
         const id = randomUUID();
         db._raw.prepare('INSERT INTO User (id, username, password, avatar_url) VALUES (?, ?, ?, ?)').run(id, name, 'unused', key === 'member' ? '/uploads/member.png' : null);
         users[key] = { id, token: jwt.sign({ id }, JWT_SECRET) };
@@ -107,33 +107,94 @@ async function main() {
     assert.equal(await page.getByLabel('候选地点 1', { exact: true }).inputValue(), '地图标记面馆');
     await page.getByLabel('候选时间 1').fill('2099/01/02 18:30:45');
     await page.getByRole('button', { name: '保存提案' }).click();
-    await page.getByRole('button', { name: '查看提案' }).waitFor();
+    // 成员提案平铺在加入者下面：没有「查看提案」，也没有弹窗
+    const memberProposal = page.getByRole('article', { name: '提案住民的提案' });
+    await memberProposal.waitFor();
     const savedProposal = db._raw.prepare('SELECT * FROM DinnerProposal WHERE dinner_id = ?').get(id);
     assert.equal(JSON.parse(savedProposal.places).length, 3);
     assert.equal(JSON.parse(savedProposal.times).length, 1);
-    assert.equal(await page.getByText('候选店2', { exact: true }).count(), 0, '提案正文默认不展示');
-    assert.equal(await page.getByRole('button', { name: '查看提案' }).evaluate(el => getComputedStyle(el).borderTopWidth), '0px');
-    await page.getByRole('button', { name: '查看提案' }).click();
-    await page.getByRole('dialog', { name: '提案住民的提案' }).waitFor();
-    assert.equal(await page.getByRole('dialog').getByText('2099/01/02 18:30:45', { exact: true }).count(), 1);
-    assert.equal(await page.getByRole('dialog').getByText('候选店2', { exact: true }).count(), 1);
-    // 地图选中的站内地点：店名本身是按钮链接（不再另起一行「在地图上查看」），手填的候选店仍是普通文字
-    assert.equal(await page.getByRole('dialog').getByRole('link').count(), 0);
-    assert.equal(await page.getByRole('dialog').getByRole('button', { name: '候选店2' }).count(), 0);
-    await page.getByRole('dialog').getByRole('button', { name: '在地图上打开地图标记面馆' }).click();
-    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert.equal(await page.getByRole('button', { name: '查看提案' }).count(), 0);
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    const [membersHeading, proposalsHeading] = await Promise.all([
+        page.getByRole('heading', { name: '加入者' }).boundingBox(), page.getByRole('heading', { name: '成员提案' }).boundingBox()
+    ]);
+    assert.ok(proposalsHeading.y > membersHeading.y, '成员提案在加入者下面');
+    assert.equal(await memberProposal.getByText('2099/01/02 18:30:45', { exact: true }).count(), 1);
+    assert.equal(await memberProposal.getByText('候选店2', { exact: true }).count(), 1);
+    // 地图选中的站内地点：店名本身是按钮链接，手填的候选店仍是普通文字；成员不能采用
+    assert.equal(await memberProposal.getByRole('link').count(), 0);
+    assert.equal(await memberProposal.getByRole('button', { name: '候选店2' }).count(), 0);
+    assert.equal(await memberProposal.getByRole('button', { name: '采用地点' }).count(), 0);
+
+    // 评论：提案人自己也能回复；空白折叠；按码位算 200 字，超了就在输入框下面提示，不发请求
+    const commentInput = memberProposal.getByLabel('评论提案住民的提案');
+    const sendComment = memberProposal.getByRole('button', { name: '发送', exact: true });
+    const commentRows = memberProposal.locator('.dinner-comment');
+    const commentCount = () => db._raw.prepare('SELECT COUNT(*) AS count FROM DinnerProposalComment WHERE dinner_id = ?').get(id).count;
+    await commentInput.fill('  第一条   评论 ');
+    await sendComment.click();
+    await commentRows.filter({ hasText: '第一条 评论' }).waitFor();
+    assert.equal(await commentInput.inputValue(), '');
+    assert.equal(await memberProposal.getByRole('heading', { name: '评论（1）' }).count(), 1);
+    await commentInput.fill('字'.repeat(201));
+    await sendComment.click();
+    await memberProposal.getByRole('alert').filter({ hasText: '评论不能超过 200 个字' }).waitFor();
+    assert.equal(commentCount(), 1);
+    await commentInput.fill('😀'.repeat(200));
+    await sendComment.click();
+    await page.waitForFunction(() => !document.querySelector('.dinner-comments [role="alert"]') && !document.querySelector('input[aria-label="评论提案住民的提案"]').value);
+    assert.equal(commentCount(), 2);
+    for (const text of ['第三条', '第四条']) {
+        await commentInput.fill(text);
+        await sendComment.click();
+        await commentRows.filter({ hasText: text }).waitFor();
+    }
+    // 默认只显示最新 3 条，点开显示全部
+    assert.equal(await commentRows.count(), 3);
+    assert.equal(await commentRows.filter({ hasText: '第一条 评论' }).count(), 0);
+    await memberProposal.getByRole('button', { name: '查看全部 4 条评论' }).click();
+    assert.equal(await commentRows.count(), 4);
+    // 删除自己的评论：先确认
+    await commentRows.filter({ hasText: '第四条' }).getByRole('button', { name: '删除提案住民的评论' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '删除', exact: true }).click();
+    await page.getByRole('status').filter({ hasText: '评论已删除' }).waitFor();
+    assert.equal(commentCount(), 3);
+
+    // 举报：标题后面的小号「举报」，预填聚餐标题、编号和不带密钥的链接
+    await page.getByRole('button', { name: '举报聚餐周末聚餐' }).click();
+    const report = await page.evaluate(() => window.__DINNER_FEEDBACK.at(-1));
+    assert.equal(report.type, 'report');
+    assert.ok(report.content.startsWith(`举报聚餐：周末聚餐（编号 ${id}）\n`) && report.content.includes(`/dinners/${id}\n`), report.content);
+
+    // 没加入的人看不到提案和评论，只有一句提示；也不能评论
+    await open('detail', 'outsider');
+    await page.getByText('加入聚餐后可以看到大家的提案和评论。', { exact: true }).waitFor();
+    assert.equal(await page.getByText('候选店2', { exact: true }).count(), 0);
+    assert.equal(await page.getByText(/第三条/).count(), 0);
+    assert.equal(await page.getByRole('textbox', { name: /^评论/ }).count(), 0);
+
+    await open('detail');
+    const organizerView = page.getByRole('article', { name: '提案住民的提案' });
+    await organizerView.getByRole('button', { name: '在地图上打开地图标记面馆' }).click();
     assert.deepEqual(await page.evaluate(() => window.__DINNER_OPENED_PLACES), [[42, { dinnerId: id, proposal: users.member.id }]]);
-    // 从地图返回（App 把这条历史记录改成了 /dinners/<id>?proposal=<住民 id>）：详情读完后重新打开那份提案
+    // 发起人能删别人的评论，能评论
+    assert.equal(await organizerView.getByRole('button', { name: '删除提案住民的评论' }).count(), 3);
+    await organizerView.getByLabel('评论提案住民的提案').fill('发起人看过了');
+    await organizerView.getByRole('button', { name: '发送', exact: true }).click();
+    await organizerView.locator('.dinner-comment').filter({ hasText: '发起人看过了' }).waitFor();
+    // 从地图返回（App 把这条历史记录改成了 /dinners/<id>?proposal=<住民 id>）：详情读完后滚到那份提案
     await open('list');
+    await page.setViewportSize({ width: 1280, height: 400 });
     await page.evaluate(value => window.__DINNER_OPEN(value), { screen: 'detail', user: 'organizer', id, proposal: users.member.id });
-    await page.getByRole('dialog', { name: '提案住民的提案' }).waitFor();
-    await page.keyboard.press('Escape');
-    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => {
+        const target = document.getElementById(document.querySelector('.dinner-proposal')?.id || '_');
+        const box = target?.getBoundingClientRect();
+        return box && box.top >= -1 && box.top < 120;
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
 
     await open('detail');
     await page.getByRole('button', { name: '保存安排' }).waitFor();
-    assert.equal(await page.getByText('候选店2', { exact: true }).count(), 0);
-    await page.getByRole('button', { name: '查看提案' }).click();
     // 采用地点 / 采用时间：主题色底，靠这一行的右边
     const themePrimary = await page.evaluate(() => {
         const probe = document.createElement('span');
@@ -144,7 +205,7 @@ async function main() {
         return color;
     });
     for (const name of ['采用地点', '采用时间']) {
-        const adopt = page.getByRole('dialog').getByRole('button', { name, exact: true }).first();
+        const adopt = page.getByRole('article', { name: '提案住民的提案' }).getByRole('button', { name, exact: true }).first();
         assert.equal(await adopt.evaluate(element => getComputedStyle(element).backgroundColor), themePrimary, `${name}用主题色底`);
         const [button, line] = await Promise.all([adopt.boundingBox(), adopt.locator('xpath=..').boundingBox()]);
         assert.ok(Math.abs(button.x + button.width - line.x - line.width) < 1, `${name}靠右 ${JSON.stringify({ button, line })}`);
@@ -159,7 +220,6 @@ async function main() {
     await adoptionNotice.waitFor({ state: 'hidden' });
     await page.waitForFunction(() => document.querySelector('input[aria-label="聚餐地点"]')?.value === '候选店2');
     assert.equal(await page.getByLabel('聚餐地点', { exact: true }).inputValue(), '候选店2');
-    await page.getByRole('button', { name: '查看提案' }).click();
     await page.getByRole('button', { name: '采用时间', exact: true }).click();
     await adoptionNotice.waitFor();
     assert.equal(row().start_time, null, '采用时间后仍需保存安排');
@@ -171,15 +231,23 @@ async function main() {
     assert.equal(await page.getByRole('switch', { name: '接受提案' }).count(), 0);
     await open('detail', 'member');
     await page.getByRole('button', { name: '保存提案' }).waitFor();
-    assert.equal(await page.getByRole('button', { name: '查看提案' }).count(), 1);
 
+    // 窄屏：提案和评论不撑出横向滚动，评论输入框和发送按钮在同一行
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole('button', { name: '查看提案' }).click();
-    await page.getByRole('dialog').waitFor();
-    assert.equal(await page.getByRole('dialog').getByText('候选店2', { exact: true }).count(), 1);
-    await page.keyboard.press('Escape');
-    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    const narrowProposal = page.getByRole('article', { name: '提案住民的提案' });
+    assert.equal(await narrowProposal.getByText('候选店2', { exact: true }).count(), 1);
+    const [narrowInput, narrowSend] = await Promise.all([
+        narrowProposal.getByLabel('评论提案住民的提案').boundingBox(), narrowProposal.getByRole('button', { name: '发送', exact: true }).boundingBox()
+    ]);
+    assert.ok(Math.abs(narrowInput.y + narrowInput.height / 2 - narrowSend.y - narrowSend.height / 2) < 2 && narrowSend.x > narrowInput.x, '发送在输入框右边');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    // 清空有评论的提案前先确认；取消后提案还在
+    for (let number = 1; number <= 3; number++) await page.getByLabel(`候选地点 ${number}`, { exact: true }).fill('');
+    await page.getByLabel('候选时间 1').fill('');
+    await page.getByRole('button', { name: '保存提案' }).click();
+    await page.getByRole('alertdialog').getByText(/清空提案会同时删除这份提案下的 \d+ 条评论/).waitFor();
+    await page.getByRole('alertdialog').getByRole('button', { name: '取消' }).click();
+    assert.ok(db._raw.prepare('SELECT 1 FROM DinnerProposal WHERE dinner_id = ?').get(id), '取消后提案还在');
     if (process.env.DINNER_UI_ARTIFACT_DIR) {
         fs.mkdirSync(process.env.DINNER_UI_ARTIFACT_DIR, { recursive: true });
         await page.screenshot({ path: path.join(process.env.DINNER_UI_ARTIFACT_DIR, 'dinner-mobile.png') });
@@ -201,6 +269,33 @@ async function main() {
     assert.equal(nativeDetail.members[0].isOrganizer, true);
     assert.equal(nativeDetail.members[1].proposal.times.length, 1);
     assert.ok(nativeDetail.shareText.startsWith('聚餐发起人在候选店2发起了一次聚餐，快来看看吧：'));
+    // 原生页的提案平铺与评论：数据由网页整理好（时间、带数字的标题），举报走网页的意见反馈
+    assert.equal(nativeDetail.proposalsMode, 'list');
+    assert.equal(nativeDetail.canComment, true);
+    assert.equal(nativeDetail.canReport, true);
+    assert.equal(nativeDetail.commentPreview, 3);
+    assert.equal(nativeDetail.members[1].comments.length, 4);
+    assert.equal(nativeDetail.members[1].commentsTitle, '评论（4）');
+    assert.equal(nativeDetail.members[1].moreComments, '查看全部 4 条评论');
+    assert.ok(nativeDetail.members[1].comments.every(comment => comment.canDelete && /^\d{2}\/\d{2} \d{2}:\d{2}$/.test(comment.time)));
+    const emitNativeValues = async (type, requestId, values) => page.evaluate(({ type, requestId, values }) => {
+        const native = window.__DINNER_NATIVE;
+        native.listener({ id: native.options.id, type, requestId, values });
+    }, { type, requestId, values });
+    const nativeResponse = requestId => page.waitForFunction(requestId => window.__DINNER_NATIVE.responses.find(response => response.requestId === requestId), requestId)
+        .then(() => page.evaluate(requestId => window.__DINNER_NATIVE.responses.find(response => response.requestId === requestId), requestId));
+    await emitNativeValues('comment', 'comment-test', { dinnerId: id, proposalUserId: users.member.id, content: '  原生 评论 ' });
+    const commented = await nativeResponse('comment-test');
+    assert.equal(commented.ok, true);
+    assert.equal(commented.payload.item.members[1].comments.at(-1).content, '原生 评论');
+    await emitNativeValues('comment', 'comment-empty', { dinnerId: id, proposalUserId: users.member.id, content: '   ' });
+    assert.deepEqual(await nativeResponse('comment-empty'), { id: await page.evaluate(() => window.__DINNER_NATIVE.options.id), requestId: 'comment-empty', ok: false, message: '评论不能为空' });
+    const nativeCommentId = commented.payload.item.members[1].comments.at(-1).id;
+    await emitNativeValues('deleteComment', 'comment-delete', { dinnerId: id, commentId: nativeCommentId });
+    assert.equal((await nativeResponse('comment-delete')).payload.item.members[1].comments.some(comment => comment.id === nativeCommentId), false);
+    await emitNativeValues('report', 'report-test', { dinnerId: id, title: '周末聚餐' });
+    assert.equal((await nativeResponse('report-test')).ok, true);
+    assert.ok((await page.evaluate(() => window.__DINNER_FEEDBACK.at(-1).content)).startsWith(`举报聚餐：周末聚餐（编号 ${id}）`));
     for (const cancel of [false, true]) {
         const requestId = cancel ? 'pick-cancel' : 'pick-marker';
         await emitNative('pickPlace', requestId);
@@ -249,7 +344,7 @@ async function main() {
     await page.getByText('发起人已关闭提案提交。', { exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: '保存提案' }).count(), 0);
     assert.deepEqual(errors, []);
-    console.log('聚餐浏览器测试通过：创建、地图回填、日历布局、成员头像、提案弹窗、采纳、开关、分享、窄屏与原生选点会话');
+    console.log('聚餐浏览器测试通过：创建、地图回填、日历布局、成员头像、提案平铺与评论、只给成员看、举报、采纳、开关、分享、窄屏与原生选点会话');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-    createDinner, deleteDinner, DINNER_PAGE_SIZE, fetchDinnerById, fetchDinners,
+    createDinner, deleteDinner, deleteDinnerComment, DINNER_PAGE_SIZE, fetchDinnerById, fetchDinners, postDinnerComment,
     saveDinnerProposal, saveDinnerSchedule, setDinnerParticipation
 } from '../api/client.js';
 import { t } from '../i18n/index.js';
@@ -14,6 +14,10 @@ import { QQ_GROUP_TOOL_URL, validateQqGroupFields } from './qqGroup.js';
 import { markdownToNativeInline, markdownToPlainText } from '../components/markdown/markdownText.js';
 import { removeQueryParams } from '../platform/navigation.js';
 import { DINNER_PROPOSAL_PARAM } from './dinnerReturn.js';
+import {
+    DINNER_COMMENT_PREVIEW, dinnerCommentErrorText, dinnerProposalsMode, formatDinnerCommentTime, normalizeDinnerComment, ownProposalCommentCount
+} from './dinnerComments.js';
+import { dinnerReportPrefill } from '../feedback/feedbackTypes.js';
 
 export function supportsNativeDinners() {
     return getPlatform() === 'ios' && isPluginAvailable('NativeDinner');
@@ -62,6 +66,13 @@ function dinnerLabels() {
         makePublic: t('dinner:detail.makePublic'), confirmMakePublic: t('dinner:detail.confirmMakePublic'), madePublic: t('dinner:detail.madePublic'),
         clearContact: t('dinner:detail.clearContact'), contactCleared: t('dinner:detail.contactCleared')
     });
+    // 成员提案平铺、提案评论、举报（2026-12-04）；viewProposal / noProposal / proposalTitle 留给旧安装包的弹窗
+    Object.assign(labels, {
+        proposalsMembersOnly: t('dinner:proposal.membersOnly'),
+        commentPlaceholder: t('dinner:comments.placeholder'), commentSend: t('dinner:comments.send'),
+        commentDelete: t('dinner:comments.delete'), confirmDeleteComment: t('dinner:comments.confirmDelete'),
+        reportDinner: t('dinner:detail.reportNative')
+    });
     for (let number = 1; number <= 3; number += 1) {
         labels[`proposalPlace${number}`] = t('dinner:proposal.place', { number });
         labels[`proposalTime${number}`] = t('dinner:proposal.time', { number });
@@ -95,7 +106,10 @@ function nativeDinner(item, backendUrl, currentUserId, isAdmin, linkKey = '') {
     // 私密聚餐：成员从详情拿到密钥；拿着分享链接打开的人用链接里的密钥
     const isPrivate = item.visibility === 'private';
     const shareKey = isPrivate ? (item.share_key || linkKey) : '';
+    // 管理员从举报链接（不带密钥）打开别人的私密聚餐：不能加入，也给不出能打开的分享链接
+    const canJoin = !isPrivate || !!shareKey || !!item.is_joined;
     const shareUrl = shareLink(backendUrl, item.id, shareKey);
+    const ownComments = ownProposalCommentCount(item, currentUserId);
     const toProposal = proposal => ({
         places: proposal.places,
         times: proposal.times.map(value => Date.parse(value)).filter(Number.isFinite),
@@ -108,7 +122,12 @@ function nativeDinner(item, backendUrl, currentUserId, isAdmin, linkKey = '') {
         id: item.id, title: item.title, description: markdownToPlainText(item.description), place: item.place_name,
         // 说明是 Markdown：原生只显示行内格式（粗体、斜体、链接、代码）；旧安装包仍读纯文本 description
         descriptionMarkdown: markdownToNativeInline(item.description),
-        isPrivate, canShare: !isPrivate || !!shareKey,
+        isPrivate, canShare: !isPrivate || !!shareKey, canJoin,
+        // 提案区：list 平铺提案，membersOnly 只有「加入后可见」的提示，hidden 不显示
+        proposalsMode: dinnerProposalsMode(item, { canJoin }),
+        canComment: item.can_comment === true, canReport: true, commentPreview: DINNER_COMMENT_PREVIEW,
+        // 清空自己的提案会删掉这份提案下的评论：有评论时原生页先用这句确认
+        clearProposalConfirm: ownComments ? t('dinner:proposal.confirmClear', { count: ownComments }) : '',
         qqGroup: item.qq_group || '', qqGroupLink: item.qq_group_link || '',
         start: Number.isFinite(start) ? start : null,
         timeLabel: Number.isFinite(start) ? '' : t('dinner:timeTbd'),
@@ -135,7 +154,14 @@ function nativeDinner(item, backendUrl, currentUserId, isAdmin, linkKey = '') {
             avatar: resolveAvatarUrl(member, backendUrl, { serverFallback: true }),
             isOrganizer: member.is_organizer,
             proposal: member.proposal ? toProposal(member.proposal) : null,
-            proposalTitle: t('dinner:detail.memberProposal', { name: member.username || t('dinner:anonymous') })
+            proposalTitle: t('dinner:detail.memberProposal', { name: member.username || t('dinner:anonymous') }),
+            comments: (member.proposal?.comments || []).map(comment => ({
+                id: comment.id, author: comment.author?.username || t('dinner:anonymous'), content: comment.content,
+                time: formatDinnerCommentTime(comment.created_at), canDelete: comment.can_delete === true
+            })),
+            commentsTitle: t('dinner:comments.title', { count: member.proposal?.comments?.length || 0 }),
+            moreComments: t('dinner:comments.showAll', { count: member.proposal?.comments?.length || 0 }),
+            commentLabel: t('dinner:comments.inputLabel', { name: member.username || t('dinner:anonymous') })
         })),
         shareText: t('dinner:detail.shareText', {
             creator: item.creator_name || t('dinner:anonymous'),
@@ -153,7 +179,7 @@ function schedule(values) {
 /**
  * link：从分享链接打开的聚餐 { dinnerId, key }。只有那一场的查看、加入带密钥，换到别的聚餐不带。
  */
-async function dinnerAction({ type, values = {} }, backendUrl, token, signal, present, link = {}) {
+async function dinnerAction({ type, values = {} }, backendUrl, token, signal, present, link = {}, onOpenFeedback) {
     if (type === 'list') {
         const offset = Number.isSafeInteger(values.offset) && values.offset >= 0 ? values.offset : 0;
         const query = typeof values.query === 'string' ? values.query.slice(0, 120) : '';
@@ -200,13 +226,31 @@ async function dinnerAction({ type, values = {} }, backendUrl, token, signal, pr
         case 'makePublic': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, { visibility: 'public' })) };
         case 'clearContact': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, { contact_info: '' })) };
         case 'delete': await deleteDinner(backendUrl, token, dinnerId); return {};
+        case 'comment': {
+            // 与网页同一口径先检查（码位计数），后端为准
+            const problem = dinnerCommentErrorText(values.content);
+            if (problem) throw new Error(problem);
+            const proposer = values.proposalUserId;
+            if (typeof proposer !== 'string' || !proposer || proposer.length > 64) throw new Error(t('dinner:updateFailed'));
+            return { item: present(await postDinnerComment(backendUrl, token, dinnerId, proposer, normalizeDinnerComment(values.content), { key }), key) };
+        }
+        case 'deleteComment': {
+            if (!validId(values.commentId)) throw new Error(t('dinner:updateFailed'));
+            return { item: present(await deleteDinnerComment(backendUrl, token, dinnerId, values.commentId), key) };
+        }
+        // 举报这场聚餐：意见反馈页叠在原生聚餐页上（和住民主页的举报一样），聚餐页不用关
+        case 'report': {
+            const title = typeof values.title === 'string' ? values.title.slice(0, 120) : '';
+            onOpenFeedback?.(dinnerReportPrefill({ id: dinnerId, title }));
+            return {};
+        }
         default: throw new Error(t('dinner:updateFailed'));
     }
 }
 
-export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKey = '', proposal = '', create, dark, themeColor, currentUserId, isAdmin, onBack, onAuth, onUnavailable, onOpenPlace, mapPicker: MapPicker = FullScreenMapPicker }) {
-    const callbacks = useRef({ onBack, onAuth, onUnavailable, onOpenPlace });
-    callbacks.current = { onBack, onAuth, onUnavailable, onOpenPlace };
+export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKey = '', proposal = '', create, dark, themeColor, currentUserId, isAdmin, onBack, onAuth, onUnavailable, onOpenPlace, onOpenFeedback, mapPicker: MapPicker = FullScreenMapPicker }) {
+    const callbacks = useRef({ onBack, onAuth, onUnavailable, onOpenPlace, onOpenFeedback });
+    callbacks.current = { onBack, onAuth, onUnavailable, onOpenPlace, onOpenFeedback };
     const latestTheme = useRef(null);
     latestTheme.current = { ...nativeThemeColors(), primary: themeColor, dark };
     const nativeSession = useRef(null);
@@ -264,7 +308,8 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKe
                             });
                         } else {
                             payload = await dinnerAction(event, backendUrl, token, signal,
-                                (item, key) => nativeDinner(item, backendUrl, currentUserId, isAdmin, key), { dinnerId, key: dinnerKey });
+                                (item, key) => nativeDinner(item, backendUrl, currentUserId, isAdmin, key), { dinnerId, key: dinnerKey },
+                                prefill => callbacks.current.onOpenFeedback?.(prefill));
                         }
                         response = { ok: true, payload };
                     } catch (error) {

@@ -37,6 +37,16 @@ export function userReportPrefill(user) {
     };
 }
 
+/** 举报聚餐：预填标题、编号与链接。链接不带私密密钥（管理员凭权限能打开私密聚餐，密钥不进反馈表） */
+export function dinnerReportPrefill(dinner) {
+    return {
+        type: 'report',
+        content: t('feedback:dinnerReport.template', {
+            title: dinner.title || '', id: dinner.id, link: buildPublicUrl(`/dinners/${encodeURIComponent(dinner.id)}`)
+        })
+    };
+}
+
 /** 举报公开日记：预填标题、作者与公开链接 */
 export function diaryReportPrefill(journey) {
     return {

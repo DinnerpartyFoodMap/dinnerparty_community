@@ -12,16 +12,21 @@
 
 - `/dinners` 与 `/api/dinners` 提供等价接口。`GET /dinners` 可选登录，返回公开活动和自己发起或已加入的私密活动。搜索 `q` 遵循同一可见范围，匹配标题、说明、地点和发起人。`offset` 用于翻页，每页最多 50 条。默认仅返回开放中活动，含开始时间待定的活动。`include_ended=1` 也返回已关闭或开始时间已到的活动。开放中的排在已结束前；同一组里当前住民发起或已加入的排最前，其余开放中的按开始时间（待定的在后），已结束的按开始时间倒序。每项带 `visibility`，列表省略 `share_key`，响应使用 `Cache-Control: private, no-store`。
 - `POST /dinners` 创建活动，返回发起人视角的详情。`place_name` 和 `start_time` 可分别留空，`accept_proposals` 为布尔值，默认 `true`。`visibility` 接受 `public`（默认）或 `private`，其他值返回 400。私密活动创建时生成唯一随机 `share_key`。旧库在启动时自动补列，旧活动继续公开并保留 ID、原有提案设置和旧联系方式。
-- 私密活动的详情、退出、提案、安排和删除允许发起人、已加入成员、有 `manage_comments` 权限的管理员或持正确 key 的请求访问。key 可置于查询参数 `key` 或 JSON 请求体的 `key`，比较前截掉第一个 `?`、`&` 或 `#` 及其后的内容，兼容 QQ、微信追加的参数。无访问权与活动不存在均返回 404 `{ error: '聚餐活动不存在' }`，先于业务权限与状态检查。写入需要登录，原有成员、发起人、状态与容量限制仍适用。发起人及有 `manage_comments` 权限的管理员可删除活动，管理删除记审计。
-- `GET /dinners/:id` 返回 `visibility`、`qq_group`、`qq_group_link`。私密活动仅对发起人和已加入成员返回 `share_key`。活动结束后，有访问权的住民仍可查看详情。详情中的 `members` 由发起人置顶，其余按名字与 ID 稳定排序，仅含用户 ID、名字、标准头像字段、发起人标识和提案。兼容保留发起人的 `proposals` 与成员的 `my_proposal` 字段。前端通过加入者列表中的弹窗展示提案。
-- `PUT /dinners/:id/participants/me` 加入，`DELETE /dinners/:id/participants/me` 退出。发起人自动计入总人数。未加入的住民（含管理员）须凭链接 key 加入私密活动，成功后可免 key 查看。退出后移除列表中的私密活动并撤销该成员的免 key 权限。退出或删除活动会撤回相关提案。加入、容量校验和提案变更使用 SQLite 事务。
+- 私密活动的详情、退出、提案、提案评论、安排和删除允许发起人、已加入成员、有 `manage_comments` 权限的管理员或持正确 key 的请求访问，随后校验各接口的业务权限。key 可置于查询参数 `key` 或 JSON 请求体的 `key`，比较前截掉第一个 `?`、`&` 或 `#` 及其后的内容，兼容 QQ、微信追加的参数。无访问权与活动不存在均优先返回 404 `{ error: '聚餐活动不存在' }`。有访问权的请求写入时仍需登录。发起人及有 `manage_comments` 权限的管理员可删除活动，管理删除记审计。
+- `GET /dinners/:id` 返回 `visibility`、`qq_group`、`qq_group_link`。私密活动仅对发起人和已加入成员返回 `share_key`。活动结束后，有访问权的住民仍可查看详情。`members` 由发起人置顶，其余按名字与 ID 稳定排序。只有发起人、已加入成员及有 `manage_comments` 权限的管理员的 `can_view_proposals` 为 `true`。其他访客的 `members[].proposal` 为 `null`，响应省略 `proposals`，持 key 访问也适用此规则。`can_comment` 仅对未结束活动的发起人和已加入成员为 `true`。
+- 可见的 `members[].proposal` 带按 ID 升序排列的完整 `comments` 数组。每条为 `{ id, author: { id, username }, content, created_at, can_delete }`，`created_at` 为 ISO 8601 UTC，作者、活动发起人和有 `manage_comments` 权限的管理员可删除。兼容字段 `proposals`（发起人）与 `my_proposal`（已加入成员）保留原有结构，不含评论。列表、分享页和 OG 图均不含提案或评论。
+- `PUT /dinners/:id/participants/me` 加入，`DELETE /dinners/:id/participants/me` 退出。发起人自动计入总人数。未加入的住民（含管理员）须凭链接 key 加入私密活动，成功后可免 key 查看。退出后移除列表中的私密活动并撤销该成员的免 key 权限。加入、容量校验和提案变更使用 SQLite 事务。
 - `PUT /dinners/:id/proposals/me` 供已加入的成员覆盖自己的 `{ places, times }`，最多三个地点和一个时间。关闭接受提案后返回 409，保留原提案。
 - 提案可附 `place_refs: [{ name, id }]`，只保留与所提名称一致、当前公开的站内地点标记；读取时 `places` 仍返回字符串数组，有关联时另附 `place_refs`。旧字符串提案仍可读取；旧客户端省略关联字段保存时保留未改名地点的原有关联。
+- `POST /dinners/:id/proposals/:userId/comments` 接收 `{ content, key? }`，成功返回 201 和当前住民视角的详情。正文为纯文本，去掉首尾空白并折叠连续空白，最多 200 个 Unicode 码位。非字符串或规整后为空返回 400 `DINNER_COMMENT_INVALID`，超长返回 400 `DINNER_COMMENT_TOO_LONG`。发起人与已加入成员可评论，包括在自己的提案下回复。每份提案最多 100 条现存评论，每位作者在每个北京自然日（UTC+8）跨聚餐最多保有 50 条当日评论，删除后返还额度。
+- 发布评论在同一 SQLite 写事务中依次校验成员身份、活动状态、提案、单份上限及作者当日额度。相应错误为 403 `DINNER_COMMENT_FORBIDDEN`、409 `DINNER_ENDED`、404 `DINNER_PROPOSAL_NOT_FOUND`（含 `userId` 超过 64 字符）、409 `DINNER_COMMENT_FULL`、429 `DINNER_COMMENT_QUOTA`。
+- `DELETE /dinners/:id/comments/:commentId` 成功返回 200 和当前住民视角的详情，活动结束后仍可删除。先校验是否为发起人、已加入成员或有 `manage_comments` 权限的管理员，再查正安全整数格式且属于该聚餐的评论 ID，最后校验删除权限。身份或权限不足返回 403 `DINNER_COMMENT_FORBIDDEN`，无效 ID 或评论不存在返回 404 `DINNER_COMMENT_NOT_FOUND`。仅以管理员身份删除时写入 `delete-dinner-comment` 审计，记录作者 ID、聚餐 ID、评论 ID 及正文前 50 个码位。
+- 启动时自动创建评论表。更新提案保留评论，提交两个空数组清空提案时级联删除提案下的评论。退出聚餐在同一事务中删除成员在该场的所有评论，并级联删除该成员的提案和提案下的评论。删除聚餐级联清理全部提案与评论。账号注销级联删除该账号发表的评论，以及其成员提案和提案下的评论。
 - 仅发起人可通过 `PATCH /dinners/:id/schedule` 更改正式安排、`accept_proposals`、可见范围或联系方式。至少提交一个修改字段。`visibility: 'public'` 将私密活动公开并清空 key，公开活动重复提交该字段时可见范围无变化。传 `'private'` 返回 400。
 - 创建和更新支持 `qq_group` 与 `qq_group_link`。群号去掉首尾空白后须为 5–12 位数字且首位非零。加群链接可粘贴裸链接、一键加群 HTML 或含链接的分享文字。输入最多 2000 个字符，优先取带引号的 `href`，否则提取首个 HTTPS 链接，解码其中的 `&amp;` 后原样保留，最多 500 个字符。仅接受 `qm.qq.com` 或 `qun.qq.com` 的 HTTPS 链接，禁止凭证、非默认端口和片段。合法路径为 `/cgi-bin/qm/qr`（`k` 为 8–64 位字母、数字、下划线或短横线）、`/q/<4–32 位字母数字>` 或 `/universal-share/share`。样例见 [QQ 群链接校验清单](../qqGroupLinkCases.json)。
 - 更新 QQ 群字段时可传空字符串清空，保存后的加群链接必须配有群号。能访问活动详情的人即可看到 QQ 群联系方式。新建请求忽略 `contact_info`，旧活动的自由文本在群号为空时仍显示，发起人只能用 `contact_info: ''` 清空。
 - `GET /dinners/:id/share` 和 `GET /dinners/:id/og-image` 的私密访问只认查询参数 `key`，登录状态不影响访问。私密响应发送 `Cache-Control: private, no-store`、`X-Robots-Tag: noindex, nofollow` 和 `Referrer-Policy: no-referrer`，分享页同时提供对应的 robots、referrer 元标签。`og:image` 和打开详情页的链接传递 key，前端地址格式为 `/#/dinners/:id?key=<key>`。公开活动继续使用原分享地址与缓存策略。JSON 详情保留 Markdown 原文，分享页正文和链接卡片描述将活动说明转为纯文本并进行 HTML 转义。
-- `node tests/community/test_dinners.js` 覆盖旧库迁移、搜索、并发加入、提案、安排、私密访问、QQ 群校验、分享页和删除级联。`node tests/community/test_dinners_ui.js` 为聚餐浏览器集成，需 Playwright 与 Edge（支持 `PLAYWRIGHT_MODULE` / `PLAYWRIGHT_CHANNEL`）。
+- `node tests/community/test_dinners.js` 覆盖旧库迁移、搜索、并发加入、提案及评论权限、评论限额、安排、私密访问、QQ 群校验、分享页和删除级联。`node tests/community/test_dinners_ui.js` 为聚餐浏览器集成，需 Playwright 与 Edge（支持 `PLAYWRIGHT_MODULE` / `PLAYWRIGHT_CHANNEL`）。
 
 ## 其他社区功能
 

@@ -301,6 +301,24 @@ private struct NativeDinnerPlaceRef: Equatable {
     let name: String
 }
 
+/// 提案下的一条评论（时间由网页按本地时区排好版）
+private struct NativeDinnerComment: Identifiable {
+    let id: Int
+    let author: String
+    let content: String
+    let time: String
+    let canDelete: Bool
+
+    init?(_ value: JSObject) {
+        guard let id = (value["id"] as? NSNumber)?.intValue, id > 0 else { return nil }
+        self.id = id
+        author = value["author"] as? String ?? ""
+        content = value["content"] as? String ?? ""
+        time = value["time"] as? String ?? ""
+        canDelete = value["canDelete"] as? Bool ?? false
+    }
+}
+
 private struct NativeDinnerMember: Identifiable {
     let id: String
     let name: String
@@ -308,6 +326,11 @@ private struct NativeDinnerMember: Identifiable {
     let isOrganizer: Bool
     let proposal: NativeDinnerProposal?
     let proposalTitle: String
+    let comments: [NativeDinnerComment]
+    /// 「评论（N）」「查看全部 N 条评论」「评论某某的提案」（无障碍）由网页带数字排好
+    let commentsTitle: String
+    let moreComments: String
+    let commentLabel: String
 
     init(_ value: JSObject) {
         id = value["id"] as? String ?? ""
@@ -316,6 +339,10 @@ private struct NativeDinnerMember: Identifiable {
         isOrganizer = value["isOrganizer"] as? Bool ?? false
         proposal = (value["proposal"] as? JSObject).map(NativeDinnerProposal.init)
         proposalTitle = value["proposalTitle"] as? String ?? ""
+        comments = (value["comments"] as? [JSObject] ?? []).compactMap(NativeDinnerComment.init)
+        commentsTitle = value["commentsTitle"] as? String ?? ""
+        moreComments = value["moreComments"] as? String ?? ""
+        commentLabel = value["commentLabel"] as? String ?? ""
     }
 }
 
@@ -352,6 +379,17 @@ private struct NativeDinner: Identifiable {
     let qqGroup: String
     let qqGroupLinkText: String
     let qqGroupLink: URL?
+    /// 管理员从举报链接（不带密钥）打开别人的私密聚餐时为 false：不能加入
+    let canJoin: Bool
+    /// 提案区：list 平铺提案，membersOnly 只有「加入后可见」的提示，hidden 不显示
+    let proposalsMode: String
+    let canComment: Bool
+    /// 旧网页不处理举报请求，没带这个字段时不显示举报
+    let canReport: Bool
+    /// 每份提案默认显示最新几条评论
+    let commentPreview: Int
+    /// 清空自己的提案前的确认（提案下有评论时才有）
+    let clearProposalConfirm: String
 
     init?(_ value: JSObject) {
         guard let id = value["id"] as? Int, let title = value["title"] as? String else { return nil }
@@ -388,6 +426,12 @@ private struct NativeDinner: Identifiable {
         qqGroupLink = URL(string: qqGroupLinkText).flatMap { url in
             url.scheme == "https" && ["qm.qq.com", "qun.qq.com"].contains(url.host ?? "") ? url : nil
         }
+        canJoin = value["canJoin"] as? Bool ?? true
+        proposalsMode = value["proposalsMode"] as? String ?? "list"
+        canComment = value["canComment"] as? Bool ?? false
+        canReport = value["canReport"] as? Bool ?? false
+        commentPreview = max((value["commentPreview"] as? NSNumber)?.intValue ?? 3, 1)
+        clearProposalConfirm = value["clearProposalConfirm"] as? String ?? ""
     }
 }
 
@@ -839,37 +883,52 @@ private struct NativeDinnerDetail: View {
     @State private var places = Array(repeating: "", count: 3)
     @State private var placeRefs: [NativeDinnerPlaceRef?] = Array(repeating: nil, count: 3)
     @State private var proposalTime: Date?
-    @State private var selectedMember: NativeDinnerMember?
-    @State private var adoptionPending = false
     @State private var adoptionToast: UUID?
     @State private var qqGroupDraft = ""
     @State private var qqLinkDraft = ""
     @State private var confirmMakePublic = false
+    /// 从提案里的地点回来时要滚到的提案（提案人的住民 id）
+    @State private var scrollTarget: String?
+    /// 每份提案（按提案人）正在写的评论
+    @State private var commentDrafts: [String: String] = [:]
+    /// 已展开全部评论的提案（按提案人）
+    @State private var expandedComments: Set<String> = []
+    @State private var pendingDeleteComment: NativeDinnerComment?
+    @State private var confirmClearProposal = false
     @Environment(\.openURL) private var openURL
     @Environment(\.nativePrimaryText) private var primaryText
 
     var body: some View {
-        Form {
-            if let item {
-                summary(item)
-                members(item)
-                if !item.isEnded && item.isOrganizer { schedule(item) }
-                if !item.isEnded && item.isOrganizer { organizerSettings(item) }
-                if !item.isEnded && item.acceptProposals && !item.isOrganizer && item.isJoined { proposal }
-                if !item.isEnded && !item.acceptProposals { Text(session.text("proposalsClosed")).foregroundStyle(.secondary) }
-                if !saved.isEmpty { Text(saved).foregroundStyle(FM.successText).listRowBackground(FM.bgSurface) }
-                Section {
-                    if item.canShare { ShareLink(item: item.shareText) { Text(session.text("share")) } }
-                    if item.canDelete {
-                        Button(session.text("delete"), role: .destructive) { confirmDelete = true }.disabled(busy)
-                    }
-                } footer: {
-                    if item.isPrivate && item.canShare { Text(session.text("privateShareHint")) }
-                }.listRowBackground(FM.bgSurface)
-            } else if !loadError.isEmpty {
-                Text(loadError).foregroundStyle(FM.dangerText).listRowBackground(FM.bgSurface)
-                Button(session.text("retry")) { revision += 1 }.listRowBackground(FM.bgSurface)
-            } else { ProgressView(session.text("loading")).listRowBackground(FM.bgSurface) }
+        ScrollViewReader { proxy in
+            Form {
+                if let item {
+                    summary(item)
+                    members(item)
+                    proposals(item)
+                    if !item.isEnded && item.isOrganizer { schedule(item) }
+                    if !item.isEnded && item.isOrganizer { organizerSettings(item) }
+                    if !item.isEnded && item.acceptProposals && !item.isOrganizer && item.isJoined { proposal }
+                    if !item.isEnded && !item.acceptProposals { Text(session.text("proposalsClosed")).foregroundStyle(.secondary) }
+                    if !saved.isEmpty { Text(saved).foregroundStyle(FM.successText).listRowBackground(FM.bgSurface) }
+                    Section {
+                        if item.canShare { ShareLink(item: item.shareText) { Text(session.text("share")) } }
+                        if item.canReport { Button(session.text("reportDinner")) { report(item) } }
+                        if item.canDelete {
+                            Button(session.text("delete"), role: .destructive) { confirmDelete = true }.disabled(busy)
+                        }
+                    } footer: {
+                        if item.isPrivate && item.canShare { Text(session.text("privateShareHint")) }
+                    }.listRowBackground(FM.bgSurface)
+                } else if !loadError.isEmpty {
+                    Text(loadError).foregroundStyle(FM.dangerText).listRowBackground(FM.bgSurface)
+                    Button(session.text("retry")) { revision += 1 }.listRowBackground(FM.bgSurface)
+                } else { ProgressView(session.text("loading")).listRowBackground(FM.bgSurface) }
+            }
+            .onChange(of: scrollTarget) { _, target in
+                guard let target else { return }
+                withAnimation { proxy.scrollTo(target, anchor: .top) }
+                scrollTarget = nil
+            }
         }
         .nativePageBackground()
         .scrollDismissesKeyboard(.interactively)
@@ -878,54 +937,6 @@ private struct NativeDinnerDetail: View {
         .onAppear { visible = true }
         .onDisappear { visible = false }
         .task(id: revision) { await load() }
-        .sheet(item: $selectedMember, onDismiss: {
-            if adoptionPending { adoptionPending = false; adoptionToast = UUID() }
-        }) { member in
-            NavigationStack {
-                List {
-                    if let proposal = member.proposal {
-                        if !proposal.places.isEmpty {
-                            Section(session.text("places")) {
-                                ForEach(Array(proposal.places.enumerated()), id: \.offset) { index, place in
-                                    HStack {
-                                        // 地图选中的站内地点：店名本身是链接，回地图打开这家店
-                                        if let ref = proposal.placeRefs[index] {
-                                            Button { selectedMember = nil; session.openPlace(ref.id, dinnerID: id, memberID: member.id) } label: {
-                                                Text(place).underline().foregroundStyle(primaryText)
-                                            }
-                                            .buttonStyle(.borderless)
-                                        } else {
-                                            Text(place)
-                                        }
-                                        if item?.isOrganizer == true && item?.isEnded == false {
-                                            Spacer()
-                                            Button(session.text("usePlace")) { schedulePlace = place; adoptionPending = true; selectedMember = nil }
-                                                .modifier(NativeDinnerPrimaryButton(size: .small)).fixedSize()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if !proposal.times.isEmpty {
-                            Section(session.text("times")) {
-                                ForEach(proposal.times, id: \.self) { time in
-                                    HStack {
-                                        Text(dinnerDateText(time))
-                                        if item?.isOrganizer == true && item?.isEnded == false {
-                                            Spacer()
-                                            Button(session.text("useTime")) { scheduleTime = time; adoptionPending = true; selectedMember = nil }
-                                                .modifier(NativeDinnerPrimaryButton(size: .small)).fixedSize()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                .navigationTitle(member.proposalTitle).navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(session.text("back")) { selectedMember = nil } } }
-            }.nativeThemeColors(session.colors)
-        }
         .overlay(alignment: .bottom) {
             if adoptionToast != nil {
                 Text(session.text("adopted"))
@@ -952,6 +963,21 @@ private struct NativeDinnerDetail: View {
         }
         .alert(session.text("confirmLeave"), isPresented: $confirmLeave) {
             Button(session.text("leave"), role: .destructive) { Task { await change("leave") } }
+            Button(session.text("cancel"), role: .cancel) {}
+        }
+        .alert(session.text("confirmDeleteComment"), isPresented: Binding(
+            get: { pendingDeleteComment != nil }, set: { if !$0 { pendingDeleteComment = nil } }
+        )) {
+            Button(session.text("commentDelete"), role: .destructive) {
+                if let comment = pendingDeleteComment {
+                    Task { await change("deleteComment", values: ["commentId": comment.id], resetDrafts: false) }
+                }
+                pendingDeleteComment = nil
+            }
+            Button(session.text("cancel"), role: .cancel) { pendingDeleteComment = nil }
+        }
+        .alert(item?.clearProposalConfirm ?? "", isPresented: $confirmClearProposal) {
+            Button(session.text("saveProposal"), role: .destructive) { saveProposal() }
             Button(session.text("cancel"), role: .cancel) {}
         }
         .alert(actionError, isPresented: Binding(get: { !actionError.isEmpty }, set: { if !$0 { actionError = "" } })) {
@@ -992,7 +1018,7 @@ private struct NativeDinnerDetail: View {
                     Button(session.text("leave")) { confirmLeave = true }.disabled(busy)
                 } else if dinner.isFull {
                     Text(session.text("full")).foregroundStyle(.secondary)
-                } else {
+                } else if dinner.canJoin {
                     Button(session.text("join")) {
                         if session.canWrite { Task { await change("join") } }
                         else { session.login(dinnerID: id) }
@@ -1017,14 +1043,134 @@ private struct NativeDinnerDetail: View {
                             .background(FM.organizerBadge, in: Capsule())
                     }
                     Spacer(minLength: 0)
-                    if member.proposal != nil {
-                        Button(session.text("viewProposal")) { selectedMember = member }.buttonStyle(.borderless)
-                    } else if !member.isOrganizer {
-                        Text(session.text("noProposal")).font(.caption).foregroundStyle(.secondary)
-                    }
                 }
             }
         }.listRowBackground(FM.bgSurface)
+    }
+
+    /// 加入者下面的成员提案：每份提案一组平铺（地点、时间、评论、写评论），发起人在每一行右边采用
+    @ViewBuilder
+    private func proposals(_ dinner: NativeDinner) -> some View {
+        let proposers = dinner.members.filter { $0.proposal != nil }
+        if dinner.proposalsMode == "membersOnly" {
+            Section(session.text("suggestions")) {
+                Text(session.text("proposalsMembersOnly")).foregroundStyle(.secondary)
+            }.listRowBackground(FM.bgSurface)
+        } else if dinner.proposalsMode == "list" {
+            if proposers.isEmpty {
+                Section(session.text("suggestions")) {
+                    Text(session.text("noSuggestions")).foregroundStyle(.secondary)
+                }.listRowBackground(FM.bgSurface)
+            } else {
+                ForEach(proposers) { member in proposalSection(dinner, member: member) }
+            }
+        }
+    }
+
+    private func proposalSection(_ dinner: NativeDinner, member: NativeDinnerMember) -> some View {
+        let canAdopt = dinner.isOrganizer && !dinner.isEnded
+        let places = member.proposal?.places ?? []
+        let times = member.proposal?.times ?? []
+        let shown = expandedComments.contains(member.id) ? member.comments : Array(member.comments.suffix(dinner.commentPreview))
+        return Section {
+            // 标题行带 id：从提案里的地点回来时滚到这里
+            Text(member.proposalTitle).font(.headline).id(member.id)
+            if !places.isEmpty {
+                Text(session.text("places")).font(.footnote).foregroundStyle(.secondary)
+                ForEach(Array(places.enumerated()), id: \.offset) { index, place in
+                    HStack {
+                        // 地图选中的站内地点：店名本身是链接，回地图打开这家店
+                        if let ref = member.proposal?.placeRefs[index] {
+                            Button { session.openPlace(ref.id, dinnerID: id, memberID: member.id) } label: {
+                                Text(place).underline().foregroundStyle(primaryText)
+                            }
+                            .buttonStyle(.borderless)
+                        } else {
+                            Text(place)
+                        }
+                        if canAdopt {
+                            Spacer()
+                            Button(session.text("usePlace")) { schedulePlace = place; adoptionToast = UUID() }
+                                .modifier(NativeDinnerPrimaryButton(size: .small)).fixedSize()
+                        }
+                    }
+                }
+            }
+            if !times.isEmpty {
+                Text(session.text("times")).font(.footnote).foregroundStyle(.secondary)
+                ForEach(times, id: \.self) { time in
+                    HStack {
+                        Text(dinnerDateText(time))
+                        if canAdopt {
+                            Spacer()
+                            Button(session.text("useTime")) { scheduleTime = time; adoptionToast = UUID() }
+                                .modifier(NativeDinnerPrimaryButton(size: .small)).fixedSize()
+                        }
+                    }
+                }
+            }
+            if !member.comments.isEmpty {
+                Text(member.commentsTitle).font(.footnote).foregroundStyle(.secondary)
+                ForEach(shown) { comment in commentRow(comment) }
+                if shown.count < member.comments.count {
+                    Button(member.moreComments) { expandedComments.insert(member.id) }.buttonStyle(.borderless)
+                }
+            }
+            if dinner.canComment { commentInput(member) }
+        }.listRowBackground(FM.bgSurface)
+    }
+
+    /// 一条评论：名字、内容、时间；能删的评论左滑或长按出「删除」（先确认）
+    @ViewBuilder
+    private func commentRow(_ comment: NativeDinnerComment) -> some View {
+        let row = VStack(alignment: .leading, spacing: 2) {
+            Text(comment.author).font(.subheadline.weight(.semibold))
+            Text(comment.content).fixedSize(horizontal: false, vertical: true)
+            Text(comment.time).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if comment.canDelete {
+            row
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(session.text("commentDelete"), role: .destructive) { pendingDeleteComment = comment }
+                }
+                .contextMenu {
+                    Button(session.text("commentDelete"), role: .destructive) { pendingDeleteComment = comment }
+                }
+        } else {
+            row
+        }
+    }
+
+    private func commentInput(_ member: NativeDinnerMember) -> some View {
+        let draft = Binding(get: { commentDrafts[member.id] ?? "" }, set: { commentDrafts[member.id] = $0 })
+        let empty = (commentDrafts[member.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return HStack(spacing: FM.Space.s2) {
+            TextField(session.text("commentPlaceholder"), text: draft)
+                .submitLabel(.send)
+                .onSubmit { sendComment(member) }
+                .accessibilityLabel(member.commentLabel)
+            Button(session.text("commentSend")) { sendComment(member) }
+                .buttonStyle(.borderless)
+                .disabled(busy || empty)
+        }
+    }
+
+    /// 发评论不覆盖正在填的安排、提案和 QQ 群草稿；成功后只清空这份提案的输入框
+    private func sendComment(_ member: NativeDinnerMember) {
+        let content = (commentDrafts[member.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty, !busy else { return }
+        Task {
+            if await change("comment", values: ["proposalUserId": member.id, "content": content], resetDrafts: false) {
+                commentDrafts[member.id] = ""
+            }
+        }
+    }
+
+    /// 举报这场聚餐：网页打开意见反馈（预填聚餐标题、编号和链接），反馈页叠在聚餐页上；没登录先登录
+    private func report(_ dinner: NativeDinner) {
+        guard session.canWrite else { session.login(dinnerID: id); return }
+        Task { _ = try? await session.request("report", values: ["dinnerId": id, "title": dinner.title]) }
     }
 
     @ViewBuilder
@@ -1067,17 +1213,24 @@ private struct NativeDinnerDetail: View {
             }
             NativeDinnerDateField(session: session, title: session.text("proposalTime1"), date: $proposalTime)
             Button(session.text(busy ? "saving" : "saveProposal")) {
-                let slots = places.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                let filledPlaces = slots.filter { !$0.isEmpty }
-                // 三格原文与地图选中的地点：网页换算成接口的 place_refs（index 为在非空地点里的位置）
-                let refs: [[String: Any]] = slots.indices.compactMap { index in
-                    guard let ref = placeRefs[index], !slots[index].isEmpty, ref.name == slots[index] else { return nil }
-                    return ["index": index, "id": ref.id, "name": slots[index]]
-                }
-                Task { await change("proposal", values: ["places": filledPlaces, "slots": slots, "placeRefs": refs,
-                                                         "times": proposalTime.map { [nativeDinnerISO($0)] } ?? []], success: "proposalSaved") }
+                // 清空提案会把这份提案下的评论一起删掉：有评论时先确认
+                let cleared = places.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } && proposalTime == nil
+                if cleared && !(item?.clearProposalConfirm ?? "").isEmpty { confirmClearProposal = true }
+                else { saveProposal() }
             }.modifier(NativeDinnerPrimaryButton()).disabled(busy)
         }.listRowBackground(FM.bgSurface)
+    }
+
+    private func saveProposal() {
+        let slots = places.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let filledPlaces = slots.filter { !$0.isEmpty }
+        // 三格原文与地图选中的地点：网页换算成接口的 place_refs（index 为在非空地点里的位置）
+        let refs: [[String: Any]] = slots.indices.compactMap { index in
+            guard let ref = placeRefs[index], !slots[index].isEmpty, ref.name == slots[index] else { return nil }
+            return ["index": index, "id": ref.id, "name": slots[index]]
+        }
+        Task { await change("proposal", values: ["places": filledPlaces, "slots": slots, "placeRefs": refs,
+                                                 "times": proposalTime.map { [nativeDinnerISO($0)] } ?? []], success: "proposalSaved") }
     }
 
     private func apply(_ payload: JSObject, resetDrafts: Bool = true) throws {
@@ -1107,23 +1260,26 @@ private struct NativeDinnerDetail: View {
             let loadRevision = revision
             try apply(payload, resetDrafts: draftRevision != loadRevision)
             draftRevision = loadRevision
-            await reopenPendingProposal()
+            await scrollToPendingProposal()
         } catch {
             if !Task.isCancelled && !(error is CancellationError) { loadError = session.message(error, fallback: "loadError") }
         }
     }
 
-    /// 从提案里的地点回来：详情读完、整页弹出动画结束后重新打开那份提案（只一次；提案已撤回就不开）
-    private func reopenPendingProposal() async {
+    /// 从提案里的地点回来：详情读完、整页弹出动画结束后滚到那份提案（只一次；提案已撤回就不滚）
+    private func scrollToPendingProposal() async {
         guard session.hasPendingProposal(for: id) else { return }
         await session.waitUntilPresented()
         guard !Task.isCancelled, let memberID = session.takePendingProposal(for: id),
-              let member = item?.members.first(where: { $0.id == memberID && $0.proposal != nil }) else { return }
-        selectedMember = member
+              item?.proposalsMode == "list",
+              item?.members.contains(where: { $0.id == memberID && $0.proposal != nil }) == true else { return }
+        scrollTarget = memberID
     }
 
-    private func change(_ action: String, values: [String: Any] = [:], success: String? = nil) async {
-        guard !busy else { return }
+    /// resetDrafts 为 false 时只更新详情，不覆盖正在填的安排、提案和 QQ 群（评论、改接受提案开关用）；返回是否成功
+    @discardableResult
+    private func change(_ action: String, values: [String: Any] = [:], success: String? = nil, resetDrafts: Bool = true) async -> Bool {
+        guard !busy else { return false }
         busy = true
         saved = ""
         defer { busy = false }
@@ -1131,12 +1287,14 @@ private struct NativeDinnerDetail: View {
         input["dinnerId"] = id
         do {
             let payload = try await session.request(action, values: input)
-            guard visible else { return }
+            guard visible else { return false }
             if action == "delete" { onDelete() }
-            else { try apply(payload, resetDrafts: action != "acceptProposals") }
+            else { try apply(payload, resetDrafts: resetDrafts && action != "acceptProposals") }
             if let success { saved = session.text(success) }
+            return true
         } catch {
             if !(error is CancellationError) { actionError = session.message(error, fallback: "actionError") }
+            return false
         }
     }
 }

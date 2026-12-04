@@ -925,6 +925,7 @@ export default function App() {
                 dinnerKey={dinnerKey}
                 initialProposal={dinnerProposal}
                 onOpenPlace={openPlaceFromDinner}
+                onOpenFeedback={openFeedback}
                 token={token}
                 currentUserId={user && user.id}
                 isAdmin={isAdmin}
@@ -1260,7 +1261,7 @@ export default function App() {
 
                         {nativeDinnerActive && <NativeDinnerHost
                             backendUrl={BACKEND_URL} token={token} dinnerId={dinnerId} dinnerKey={dinnerKey} create={showDinnerCreate}
-                            proposal={dinnerProposal} onOpenPlace={openPlaceFromDinner}
+                            proposal={dinnerProposal} onOpenPlace={openPlaceFromDinner} onOpenFeedback={openFeedback}
                             currentUserId={user?.id} isAdmin={isAdmin} dark={dark} themeColor={getThemeColor()}
                             onBack={backFromProfile} onAuth={authFromDinner} onUnavailable={() => setNativeDinnerFailed(true)}
                         />}

@@ -1,9 +1,12 @@
 const { timingSafeEqual } = require('node:crypto');
+const { beijingClock, DAY_MS } = require('../../../infrastructure/beijingClock');
 const { avatarColumns, avatarFields } = require('../../accounts/services/userAvatar');
 const { hasPermission } = require('../../admin/services/adminPermissions');
 const { QQ_GROUP_REQUIRED } = require('./qqGroup');
 
 const DINNER_NOT_FOUND = '聚餐活动不存在';
+const PROPOSAL_COMMENT_LIMIT = 100;
+const DAILY_COMMENT_LIMIT = 50;
 
 const ended = `(LOWER(COALESCE(NULLIF(d.status, ''), 'open')) <> 'open'
     OR COALESCE(julianday(d.start_time) <= julianday('now'), 0))`;
@@ -41,7 +44,20 @@ function initDinnerParticipationSchema(sql) {
         times TEXT NOT NULL,
         PRIMARY KEY (dinner_id, user_id),
         FOREIGN KEY (dinner_id, user_id) REFERENCES DinnerParticipant(dinner_id, user_id) ON DELETE CASCADE
-    );`);
+    );
+    CREATE TABLE IF NOT EXISTS DinnerProposalComment (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        dinner_id INTEGER NOT NULL,
+        proposal_user_id TEXT NOT NULL,
+        author_id TEXT NOT NULL REFERENCES User(id) ON DELETE CASCADE,
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (dinner_id, proposal_user_id) REFERENCES DinnerProposal(dinner_id, user_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_dinner_proposal_comment_proposal
+        ON DinnerProposalComment(dinner_id, proposal_user_id, id);
+    CREATE INDEX IF NOT EXISTS idx_dinner_proposal_comment_author
+        ON DinnerProposalComment(author_id, created_at);`);
 }
 
 function serialize(row) {
@@ -106,25 +122,50 @@ function findAccessibleDinner(sql, id, viewer, { keys = [], allowModerator = tru
 }
 
 function dinnerDetail(sql, id, viewer, keys) {
-    const row = findAccessibleDinner(sql, id, viewer, { keys });
-    return row ? serializeDetail(sql, row, viewer?.id) : null;
+    return sql.transaction(() => {
+        const row = findAccessibleDinner(sql, id, viewer, { keys });
+        return row ? serializeDetail(sql, row, viewer) : null;
+    })();
 }
 
-function serializeDetail(sql, row, userId) {
+function commentsByProposal(sql, dinnerId, viewerId, canModerate) {
+    const comments = new Map();
+    const rows = sql.prepare(`SELECT c.id, c.proposal_user_id, c.author_id, u.username, c.content, c.created_at
+        FROM DinnerProposalComment c JOIN User u ON u.id = c.author_id
+        WHERE c.dinner_id = ? ORDER BY c.proposal_user_id, c.id`).all(dinnerId);
+    for (const row of rows) {
+        if (!comments.has(row.proposal_user_id)) comments.set(row.proposal_user_id, []);
+        comments.get(row.proposal_user_id).push({
+            id: row.id, author: { id: row.author_id, username: row.username },
+            content: row.content, created_at: row.created_at,
+            can_delete: canModerate || row.author_id === viewerId
+        });
+    }
+    return comments;
+}
+
+function serializeDetail(sql, row, viewer) {
     const { id } = row;
+    const userId = viewer?.id;
     const detail = serialize(row);
     detail.is_organizer = userId != null && row.creator_id === userId;
     detail.is_joined = detail.is_organizer || (userId != null && isParticipant(sql, id, userId));
+    const moderator = hasPermission(viewer, 'manage_comments');
+    detail.can_view_proposals = detail.is_joined || moderator;
+    detail.can_comment = detail.is_joined && !detail.is_ended;
     if (detail.is_joined && row.visibility === 'private') detail.share_key = row.share_key;
-    detail.members = sql.prepare(`SELECT u.id, u.username, ${avatarColumns('u')}, p.places, p.times,
+    const comments = detail.can_view_proposals
+        ? commentsByProposal(sql, id, userId, detail.is_organizer || moderator) : null;
+    const members = sql.prepare(`SELECT u.id, u.username, ${avatarColumns('u')}, p.places, p.times,
             (u.id = d.creator_id) AS is_organizer
         FROM DinnerEvent d JOIN User u ON u.id = d.creator_id
             OR u.id IN (SELECT user_id FROM DinnerParticipant WHERE dinner_id = d.id)
-        LEFT JOIN DinnerProposal p ON p.dinner_id = d.id AND p.user_id = u.id
-        WHERE d.id = ? ORDER BY is_organizer DESC, u.username, u.id`).all(id).map(member => ({
+        LEFT JOIN DinnerProposal p ON p.dinner_id = d.id AND p.user_id = u.id AND ?
+        WHERE d.id = ? ORDER BY is_organizer DESC, u.username, u.id`).all(Number(detail.can_view_proposals), id);
+    detail.members = members.map(member => ({
         id: member.id, username: member.username, ...avatarFields(member),
         is_organizer: Boolean(member.is_organizer),
-        proposal: member.places ? readProposal(member) : null
+        proposal: comments && member.places ? { ...readProposal(member), comments: comments.get(member.id) ?? [] } : null
     }));
     if (detail.is_organizer) {
         detail.proposals = sql.prepare(`SELECT p.*, u.username AS proposer_name FROM DinnerProposal p
@@ -137,13 +178,13 @@ function serializeDetail(sql, row, userId) {
     return detail;
 }
 
-function changeDinner(sql, id, user, access, change) {
+function changeDinner(sql, id, user, { keys, allowModerator, allowEnded = false }, change) {
     return sql.transaction(() => {
-        const row = findAccessibleDinner(sql, id, user, access);
+        const row = findAccessibleDinner(sql, id, user, { keys, allowModerator });
         if (!row) return { status: 404, error: DINNER_NOT_FOUND };
-        if (row.is_ended) return { status: 409, error: '聚餐活动已结束' };
+        if (row.is_ended && !allowEnded) return { status: 409, error: '聚餐活动已结束' };
         const error = change(row, row.creator_id === user.id);
-        return error || { detail: serializeDetail(sql, findDinner(sql, id), user.id) };
+        return error || { detail: serializeDetail(sql, findDinner(sql, id), user) };
     }).immediate();
 }
 
@@ -152,6 +193,7 @@ function setParticipation(sql, id, user, keys, joined) {
     return changeDinner(sql, id, user, { keys, allowModerator: !joined }, (row, organizer) => {
         if (organizer) return joined ? null : { status: 403, error: '发起人不能退出自己的聚餐' };
         if (!joined) {
+            sql.prepare('DELETE FROM DinnerProposalComment WHERE author_id = ? AND dinner_id = ?').run(userId, id);
             sql.prepare('DELETE FROM DinnerParticipant WHERE dinner_id = ? AND user_id = ?').run(id, userId);
         } else if (!isParticipant(sql, id, userId)) {
             if (row.max_participants != null && row.participant_count >= row.max_participants) {
@@ -183,6 +225,68 @@ function saveProposal(sql, id, user, keys, { places, times, placeRefs }) {
     });
 }
 
+function addProposalComment(sql, id, user, keys, proposalUserId, input) {
+    // 评论需要先校验成员身份，再检查活动是否结束。
+    return changeDinner(sql, id, user, { keys, allowEnded: true }, (row, organizer) => {
+        if (typeof input !== 'string') {
+            return { status: 400, code: 'DINNER_COMMENT_INVALID', error: '评论内容格式无效' };
+        }
+        const content = input.replace(/[\s\p{White_Space}]+/gu, ' ').trim();
+        if (!content) return { status: 400, code: 'DINNER_COMMENT_INVALID', error: '评论不能为空' };
+        if (Array.from(content).length > 200) {
+            return { status: 400, code: 'DINNER_COMMENT_TOO_LONG', error: '评论不能超过 200 个字' };
+        }
+        if (!organizer && !isParticipant(sql, row.id, user.id)) {
+            return { status: 403, code: 'DINNER_COMMENT_FORBIDDEN', error: '加入聚餐后才能评论' };
+        }
+        if (row.is_ended) return { status: 409, code: 'DINNER_ENDED', error: '聚餐活动已结束' };
+        if (proposalUserId.length > 64 || !sql.prepare('SELECT 1 FROM DinnerProposal WHERE dinner_id = ? AND user_id = ?')
+            .get(row.id, proposalUserId)) {
+            return { status: 404, code: 'DINNER_PROPOSAL_NOT_FOUND', error: '提案不存在' };
+        }
+        const count = sql.prepare(`SELECT COUNT(*) AS count FROM DinnerProposalComment
+            WHERE dinner_id = ? AND proposal_user_id = ?`).get(row.id, proposalUserId).count;
+        if (count >= PROPOSAL_COMMENT_LIMIT) {
+            return { status: 409, code: 'DINNER_COMMENT_FULL', error: '这份提案的评论已满' };
+        }
+        const now = new Date();
+        const dayStart = now.getTime() - beijingClock(now).msOfDay;
+        const dailyCount = sql.prepare(`SELECT COUNT(*) AS count FROM DinnerProposalComment
+            WHERE author_id = ? AND created_at >= ? AND created_at < ?`)
+            .get(user.id, new Date(dayStart).toISOString(), new Date(dayStart + DAY_MS).toISOString()).count;
+        if (dailyCount >= DAILY_COMMENT_LIMIT) {
+            return { status: 429, code: 'DINNER_COMMENT_QUOTA', error: '今天评论太多了，明天再来吧' };
+        }
+        sql.prepare(`INSERT INTO DinnerProposalComment (dinner_id, proposal_user_id, author_id, content, created_at)
+            VALUES (?, ?, ?, ?, ?)`).run(row.id, proposalUserId, user.id, content, now.toISOString());
+    });
+}
+
+function deleteProposalComment(sql, id, user, keys, rawCommentId, insertAdminAction) {
+    return changeDinner(sql, id, user, { keys, allowEnded: true }, (row, organizer) => {
+        const moderator = hasPermission(user, 'manage_comments');
+        if (!organizer && !moderator && !isParticipant(sql, row.id, user.id)) {
+            return { status: 403, code: 'DINNER_COMMENT_FORBIDDEN', error: '没有权限删除这条评论' };
+        }
+        const commentId = /^\d+$/.test(rawCommentId) ? Number(rawCommentId) : NaN;
+        const notFound = { status: 404, code: 'DINNER_COMMENT_NOT_FOUND', error: '评论不存在' };
+        if (!Number.isSafeInteger(commentId) || commentId < 1) return notFound;
+        const comment = sql.prepare('SELECT author_id, content FROM DinnerProposalComment WHERE dinner_id = ? AND id = ?')
+            .get(row.id, commentId);
+        if (!comment) return notFound;
+        const author = comment.author_id === user.id;
+        if (!author && !organizer && !moderator) {
+            return { status: 403, code: 'DINNER_COMMENT_FORBIDDEN', error: '不能删除别人的评论' };
+        }
+        sql.prepare('DELETE FROM DinnerProposalComment WHERE dinner_id = ? AND id = ?').run(row.id, commentId);
+        if (!author && !organizer) {
+            insertAdminAction(user.id, 'delete-dinner-comment', comment.author_id, JSON.stringify({
+                dinner_id: row.id, comment_id: commentId, content: Array.from(comment.content).slice(0, 50).join('')
+            }));
+        }
+    });
+}
+
 function setSchedule(sql, id, user, keys, { place, time, acceptProposals, visibility, qqGroup, qqGroupLink, clearContact }) {
     return changeDinner(sql, id, user, { keys }, (row, organizer) => {
         if (!organizer) return { status: 403, error: '只有聚餐发起人可以确定时间和地点' };
@@ -204,5 +308,5 @@ function setSchedule(sql, id, user, keys, { place, time, acceptProposals, visibi
 
 module.exports = {
     DINNER_NOT_FOUND, initDinnerParticipationSchema, listDinners, findAccessibleDinner,
-    dinnerDetail, setParticipation, saveProposal, setSchedule
+    dinnerDetail, setParticipation, saveProposal, addProposalComment, deleteProposalComment, setSchedule
 };

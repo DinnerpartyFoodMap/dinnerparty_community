@@ -40,6 +40,9 @@
     "userReport": {
         "template": "举报住民：{{username}}（编号 {{id}}）\n\n举报原因："
     },
+    "dinnerReport": {
+        "template": "举报聚餐：{{title}}（编号 {{id}}）\n{{link}}\n\n举报原因："
+    },
     "diaryReport": {
         "template": "举报日记：{{title}}（作者 {{author}}）\n{{link}}\n\n举报原因：",
         "untitled": "未命名日记"

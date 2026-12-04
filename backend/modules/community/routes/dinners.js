@@ -7,7 +7,8 @@ const { hasPermission } = require("../../admin/services/adminPermissions");
 const { insertAdminAction } = require("../../admin/services/adminAudit");
 const { markdownToPlainText } = require("../../places/services/markdownText");
 const {
-    DINNER_NOT_FOUND, listDinners, findAccessibleDinner, dinnerDetail, setParticipation, saveProposal, setSchedule
+    DINNER_NOT_FOUND, listDinners, findAccessibleDinner, dinnerDetail, setParticipation, saveProposal,
+    addProposalComment, deleteProposalComment, setSchedule
 } = require("../services/dinnerEvents");
 const { normalizeQqGroup, normalizeQqGroupLink, QQ_GROUP_REQUIRED } = require("../services/qqGroup");
 
@@ -189,8 +190,11 @@ router.post("/", requireAuth, (req, res) => {
     return res.status(201).json(dinnerDetail(sql, lastInsertRowid, req.user));
 });
 
-function sendChange(res, result) {
-    return result.error ? res.status(result.status).json({ error: result.error }) : res.json(result.detail);
+function sendChange(res, result, status = 200) {
+    if (result.error) {
+        return res.status(result.status).json({ error: result.error, ...(result.code && { code: result.code }) });
+    }
+    return res.status(status).json(result.detail);
 }
 
 router.put('/:id/participants/me',
@@ -220,6 +224,14 @@ router.put('/:id/proposals/me', requireDinnerAuth, (req, res) => {
             && db._raw.prepare("SELECT 1 FROM Place WHERE id = ? AND name = ? AND moderation_status = 'visible'").get(ref.id, ref.name))
     }));
 });
+
+router.post('/:id/proposals/:userId/comments', requireDinnerAuth, (req, res) =>
+    sendChange(res, addProposalComment(db._raw, req.params.id, req.user, dinnerKeys(req),
+        req.params.userId, req.body?.content), 201));
+
+router.delete('/:id/comments/:commentId', requireDinnerAuth, (req, res) =>
+    sendChange(res, deleteProposalComment(db._raw, req.params.id, req.user, dinnerKeys(req),
+        req.params.commentId, insertAdminAction)));
 
 router.patch('/:id/schedule', requireDinnerAuth, (req, res) => {
     const { place_name, start_time, accept_proposals, visibility, qq_group, qq_group_link, contact_info } = req.body || {};

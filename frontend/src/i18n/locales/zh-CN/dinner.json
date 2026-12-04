@@ -64,7 +64,7 @@
     "statusEnded": "已结束",
     "join": "加入聚餐",
     "leave": "退出聚餐",
-    "confirmLeave": "退出后会撤回你提交的提案。确认退出聚餐吗？",
+    "confirmLeave": "退出后会撤回你提交的提案并删除你发出的评论。确认退出聚餐吗？",
     "full": "人数已满",
     "participants": "{{count}} 人参加",
     "participantsLimited": "{{count}} / {{max}} 人参加",
@@ -83,7 +83,10 @@
     "madePublic": "已改为公开聚餐",
     "clearContact": "清除旧联系方式",
     "contactCleared": "已清除旧联系方式",
-    "contactLine": "联系方式：{{contact_info}}"
+    "contactLine": "联系方式：{{contact_info}}",
+    "report": "举报",
+    "reportLabel": "举报聚餐{{title}}",
+    "reportNative": "举报这场聚餐"
   },
   "proposal": {
     "title": "我的提案",
@@ -101,7 +104,23 @@
     "empty": "暂时没有成员提交提案。",
     "places": "候选地点",
     "times": "候选时间",
-    "openPlace": "在地图上打开{{name}}"
+    "openPlace": "在地图上打开{{name}}",
+    "membersOnly": "加入聚餐后可以看到大家的提案和评论。",
+    "confirmClear": "清空提案会同时删除这份提案下的 {{count}} 条评论。确认保存吗？"
+  },
+  "comments": {
+    "title": "评论（{{count}}）",
+    "line": "{{name}}：{{content}}",
+    "placeholder": "写评论…",
+    "inputLabel": "评论{{name}}的提案",
+    "send": "发送",
+    "delete": "删除",
+    "deleteLabel": "删除{{name}}的评论",
+    "confirmDelete": "删除这条评论吗？",
+    "deleted": "评论已删除",
+    "showAll": "查看全部 {{count}} 条评论",
+    "empty": "评论不能为空",
+    "tooLong": "评论不能超过 200 个字"
   },
   "schedule": {
     "title": "确定时间和地点",

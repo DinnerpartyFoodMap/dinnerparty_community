@@ -241,6 +241,9 @@ function normalizeDinner(item) {
         is_organizer: item.is_organizer === true,
         my_proposal: item.my_proposal ?? null,
         accept_proposals: item.accept_proposals !== false && item.accept_proposals !== 0,
+        // 提案与评论只给聚餐内的人（和管理员）看；旧后端不带这个字段，仍按能看处理
+        can_view_proposals: item.can_view_proposals !== false,
+        can_comment: item.can_comment === true,
         members: item.members ?? [],
         proposals: item.proposals ?? []
     };
@@ -294,7 +297,7 @@ async function changeDinner(backendUrl, token, id, path, method, payload, key) {
         body: payload === undefined ? undefined : JSON.stringify(payload)
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || t('dinner:updateFailed'));
+    if (!res.ok) throw Object.assign(new Error(data.error || t('dinner:updateFailed')), { status: res.status, code: data.code });
     return normalizeDinner(data);
 }
 
@@ -304,6 +307,15 @@ export function setDinnerParticipation(backendUrl, token, id, joined, { key } = 
 
 export function saveDinnerProposal(backendUrl, token, id, proposal) {
     return changeDinner(backendUrl, token, id, 'proposals/me', 'PUT', proposal);
+}
+
+/** 评论某位住民的提案（proposalUserId 是提案人的住民 id）；返回更新后的详情 */
+export function postDinnerComment(backendUrl, token, id, proposalUserId, content, { key } = {}) {
+    return changeDinner(backendUrl, token, id, `proposals/${encodeURIComponent(proposalUserId)}/comments`, 'POST', { content }, key);
+}
+
+export function deleteDinnerComment(backendUrl, token, id, commentId) {
+    return changeDinner(backendUrl, token, id, `comments/${encodeURIComponent(commentId)}`, 'DELETE');
 }
 
 export function saveDinnerSchedule(backendUrl, token, id, schedule) {

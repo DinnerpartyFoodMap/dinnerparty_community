@@ -2,14 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import Button from "../components/primitives/Button";
 import TextInput from "../components/forms/TextInput";
 import TextArea from "../components/forms/TextArea";
-import { createDinner, deleteDinner, DINNER_PAGE_SIZE, fetchDinnerById, fetchDinners, saveDinnerProposal, saveDinnerSchedule, setDinnerParticipation } from "../api/client";
+import {
+    createDinner, deleteDinner, deleteDinnerComment, DINNER_PAGE_SIZE, fetchDinnerById, fetchDinners, postDinnerComment,
+    saveDinnerProposal, saveDinnerSchedule, setDinnerParticipation
+} from "../api/client";
 import { useTips } from "../components/feedback/Tips";
 import ScrollableView from "../components/layout/ScrollableView";
 import { copyText } from "../platform/share";
 import { materialIcon } from '../platform/iconRegistry.js';
 import { useConfirm } from "../components/feedback/Confirm";
 import { t, tx } from "../i18n/index.js";
-import Modal from '../components/overlay/Modal';
 import { resolveAvatarUrl } from '../auth/avatarUrl.js';
 import defaultAvatar from '../img/default.png';
 import { DinnerDateField, DinnerPlaceField, DinnerPrivateSwitch, DinnerProposalSwitch, DinnerQqFields } from './DinnerFields';
@@ -19,6 +21,11 @@ import { openExternal, removeQueryParams } from '../platform/navigation';
 import { DINNER_PROPOSAL_PARAM } from './dinnerReturn.js';
 import { validateQqGroupFields } from './qqGroup.js';
 import { dinnerInputDateTime, formatDinnerDateTime } from './dinnerDateTime.js';
+import {
+    DINNER_COMMENT_INPUT_MAX, dinnerCommentErrorText, dinnerProposalAnchor, dinnerProposalsMode, formatDinnerCommentTime,
+    normalizeDinnerComment, ownProposalCommentCount, proposalMembers, visibleDinnerComments
+} from './dinnerComments.js';
+import { dinnerReportPrefill } from '../feedback/feedbackTypes.js';
 import './dinner.css';
 
 const formatDateTime = value => formatDinnerDateTime(value) || t('dinner:timeTbd');
@@ -368,7 +375,101 @@ function DinnerOrganizerSettings({ item, busy, onSave }) {
     </form>;
 }
 
-export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initialProposal = '', token, currentUserId, isAdmin, onBackList, onGoHome, onRequireAuth, onOpenPlace, mapPicker }) {
+/** 一份提案下的评论：默认显示最新几条，可以就地展开；能评论的人有输入框，出错就在输入框下面提示 */
+function DinnerComments({ member, canComment, busy, onSend, onDelete }) {
+    const comments = member.proposal.comments || [];
+    const [expanded, setExpanded] = useState(false);
+    const [draft, setDraft] = useState('');
+    const [error, setError] = useState('');
+    const shown = visibleDinnerComments(comments, expanded);
+    const proposer = member.username || t('dinner:anonymous');
+
+    const submit = async event => {
+        event.preventDefault();
+        if (busy) return;
+        const problem = dinnerCommentErrorText(draft);
+        if (problem) { setError(problem); return; }
+        setError('');
+        const result = await onSend(member, normalizeDinnerComment(draft));
+        if (result?.ok) setDraft('');
+        else if (result?.message) setError(result.message);
+    };
+
+    if (!comments.length && !canComment) return null;
+    return <div className="dinner-stack dinner-comments">
+        {!!comments.length && <h5>{t('dinner:comments.title', { count: comments.length })}</h5>}
+        {!!comments.length && <ul className="dinner-comment-list">
+            {shown.map(comment => {
+                const author = comment.author?.username || t('dinner:anonymous');
+                return <li className="dinner-comment" key={comment.id}>
+                    <p>{tx('dinner:comments.line', { name: <strong>{author}</strong>, content: comment.content })}</p>
+                    <div className="dinner-comment-meta">
+                        <span className="dinner-meta dinner-caption">{formatDinnerCommentTime(comment.created_at)}</span>
+                        {comment.can_delete && <Button variant="plain" className="dinner-comment-delete" disabled={busy}
+                            aria-label={t('dinner:comments.deleteLabel', { name: author })}
+                            onClick={() => onDelete(comment)}>{t('dinner:comments.delete')}</Button>}
+                    </div>
+                </li>;
+            })}
+        </ul>}
+        {comments.length > shown.length && <Button variant="plain" className="dinner-comments-more" onClick={() => setExpanded(true)}>
+            {t('dinner:comments.showAll', { count: comments.length })}
+        </Button>}
+        {canComment && <form className="dinner-comment-form" onSubmit={submit}>
+            <TextInput value={draft} maxLength={DINNER_COMMENT_INPUT_MAX} placeholder={t('dinner:comments.placeholder')}
+                aria-label={t('dinner:comments.inputLabel', { name: proposer })} aria-invalid={error ? true : undefined}
+                onChange={event => { setDraft(event.target.value); if (error) setError(''); }}
+                // 中文输入法按回车确认候选词时不发送
+                onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }} />
+            <Button type="submit" disabled={busy || !draft.trim()}>{t('dinner:comments.send')}</Button>
+        </form>}
+        {!!error && <p role="alert" className="dinner-error">{error}</p>}
+    </div>;
+}
+
+/** 加入者下面的成员提案：每份提案平铺（地点、时间、评论），发起人在每一行右边采用 */
+function DinnerProposals({ item, canJoin, commentBusy, onOpenPlace, onAdopt, onSendComment, onDeleteComment }) {
+    const mode = dinnerProposalsMode(item, { canJoin });
+    if (mode === 'hidden') return null;
+    const members = proposalMembers(item);
+    const canAdopt = item.is_organizer && !item.is_ended;
+    return <section className="dinner-card dinner-form" aria-labelledby="dinner-proposals-title">
+        <h3 id="dinner-proposals-title">{t('dinner:proposal.suggested')}</h3>
+        {mode === 'membersOnly' && <p className="dinner-meta">{t('dinner:proposal.membersOnly')}</p>}
+        {mode === 'list' && !members.length && <p className="dinner-meta">{t('dinner:proposal.empty')}</p>}
+        {mode === 'list' && members.map(member => {
+            const { proposal } = member;
+            const title = t('dinner:detail.memberProposal', { name: member.username || t('dinner:anonymous') });
+            return <article className="dinner-proposal dinner-stack" key={member.id} id={dinnerProposalAnchor(member.id)} aria-label={title}>
+                <h4>{title}</h4>
+                {!!proposal.places.length && <div className="dinner-stack">
+                    <h5>{t('dinner:proposal.places')}</h5>
+                    {proposal.places.map((place, index) => {
+                        // 地图选中的站内地点：店名本身就是链接，回地图打开这家店
+                        const ref = proposal.place_refs?.find(entry => entry.index === index);
+                        return <div className="dinner-proposal-row" key={index}>
+                            {ref && onOpenPlace ? <Button variant="plain" className="dinner-place-link"
+                                aria-label={t('dinner:proposal.openPlace', { name: place })}
+                                onClick={() => onOpenPlace(ref.id, { dinnerId: item.id, proposal: member.id })}>{place}</Button> : <p>{place}</p>}
+                            {canAdopt && <Button onClick={() => onAdopt({ place })}>{t('dinner:proposal.usePlace')}</Button>}
+                        </div>;
+                    })}
+                </div>}
+                {!!proposal.times.length && <div className="dinner-stack">
+                    <h5>{t('dinner:proposal.times')}</h5>
+                    {proposal.times.map(time => <div className="dinner-proposal-row" key={time}>
+                        <p>{formatDateTime(time)}</p>
+                        {canAdopt && <Button onClick={() => onAdopt({ time })}>{t('dinner:proposal.useTime')}</Button>}
+                    </div>)}
+                </div>}
+                <DinnerComments member={member} canComment={item.can_comment} busy={commentBusy}
+                    onSend={onSendComment} onDelete={onDeleteComment} />
+            </article>;
+        })}
+    </section>;
+}
+
+export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initialProposal = '', token, currentUserId, isAdmin, onBackList, onGoHome, onRequireAuth, onOpenPlace, onOpenFeedback, mapPicker }) {
     const confirm = useConfirm();
     const showTip = useTips();
     const session = useRef(null);
@@ -376,11 +477,12 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [actionError, setActionError] = useState('');
-    const [selectedMemberId, setSelectedMemberId] = useState(null);
+    const [scrollTarget, setScrollTarget] = useState('');
     const [scheduleSelection, setScheduleSelection] = useState(null);
     const [retry, setRetry] = useState(0);
     const [busy, setBusy] = useState(false);
-    // 从提案里的地点回来时，详情读完后重新打开那份提案；只用一次
+    const [commentBusy, setCommentBusy] = useState(false);
+    // 从提案里的地点回来时，详情读完后滚到那份提案；只用一次
     const pendingProposal = useRef(initialProposal);
 
     useEffect(() => {
@@ -389,15 +491,16 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
         session.current = signal;
         setLoading(true);
         setBusy(false);
+        setCommentBusy(false);
         setError('');
         setActionError('');
-        setSelectedMemberId(null);
+        setScrollTarget('');
         setScheduleSelection(null);
         fetchDinnerById(backendUrl, dinnerId, { token, signal, key: dinnerKey }).then(data => {
             if (signal.aborted) return;
             setItem(data);
             if (pendingProposal.current) {
-                setSelectedMemberId(pendingProposal.current);
+                setScrollTarget(pendingProposal.current);
                 pendingProposal.current = '';
                 removeQueryParams([DINNER_PROPOSAL_PARAM]);
             }
@@ -410,15 +513,24 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
         return () => controller.abort();
     }, [backendUrl, dinnerId, dinnerKey, token, retry]);
 
+    // 提案渲染出来以后再滚过去；提案已经撤回（找不到）就不滚
+    useEffect(() => {
+        if (!scrollTarget || loading || !item) return;
+        document.getElementById(dinnerProposalAnchor(scrollTarget))?.scrollIntoView({ block: 'start' });
+        setScrollTarget('');
+    }, [scrollTarget, loading, item]);
+
     // 私密聚餐：成员从详情拿到密钥，拿着链接打开的人用链接里的密钥
     const isPrivate = item?.visibility === 'private';
     const shareKey = isPrivate ? (item.share_key || dinnerKey) : '';
+    // 管理员从举报链接（不带密钥）打开别人的私密聚餐：没有密钥就不能加入，也给不出能打开的分享链接
+    const canShare = !isPrivate || !!shareKey;
+    const canJoin = canShare || !!item?.is_joined;
     const shareUrl = item ? buildShareUrl(item.id, backendUrl, shareKey) : '';
     const shareText = item ? t('dinner:detail.shareText', {
         creator: item.creator_name || t('dinner:anonymous'),
         place: item.place_name ? t('dinner:detail.sharePlace', { place: item.place_name }) : '', url: shareUrl
     }) : '';
-    const selectedMember = item?.members.find(member => member.id === selectedMemberId);
     const pickerProps = { backendUrl, token, onRequireAuth, mapPicker };
     const canDelete = !!(item && token && ((currentUserId && item.creator_id === String(currentUserId)) || isAdmin));
 
@@ -442,6 +554,45 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
         }
     };
 
+    // 评论与其他表单分开占用：发评论不锁住安排、提案表单；错误交回给那份提案的输入框
+    const sendComment = async (member, content) => {
+        if (!token) { onRequireAuth?.(); return { ok: false }; }
+        const signal = session.current;
+        if (commentBusy || !signal || signal.aborted) return { ok: false };
+        setCommentBusy(true);
+        try {
+            const updated = await postDinnerComment(backendUrl, token, item.id, member.id, content, { key: dinnerKey });
+            if (!signal.aborted) setItem(updated);
+            return { ok: !signal.aborted };
+        } catch (e) {
+            return { ok: false, message: signal.aborted ? '' : (e.message || t('dinner:updateFailed')) };
+        } finally {
+            if (!signal.aborted) setCommentBusy(false);
+        }
+    };
+
+    const removeComment = async comment => {
+        const signal = session.current;
+        if (!token || commentBusy || !signal || signal.aborted) return;
+        setCommentBusy(true);
+        try {
+            if (!await confirm(t('dinner:comments.confirmDelete'), { destructive: true, confirmLabel: t('dinner:comments.delete') }) || signal.aborted) return;
+            const updated = await deleteDinnerComment(backendUrl, token, item.id, comment.id);
+            if (signal.aborted) return;
+            setItem(updated);
+            showTip(t('dinner:comments.deleted'));
+        } catch (e) {
+            if (!signal.aborted) showTip(e.message || t('dinner:updateFailed'));
+        } finally {
+            if (!signal.aborted) setCommentBusy(false);
+        }
+    };
+
+    const adopt = selection => {
+        setScheduleSelection(selection);
+        showTip(t('dinner:proposal.adopted'));
+    };
+
     return <ScrollableView as="main" className="dinner-page">
         <div className="dinner-content dinner-list">
             <DinnerPageHeader title={t('dinner:detail.title')} onBackList={onBackList} onGoHome={onGoHome} />
@@ -453,7 +604,12 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
             </div>}
             {!loading && !error && item && <>
                 <section className="dinner-card dinner-stack">
-                    <div className="dinner-title-row"><h2>{item.title}</h2><DinnerPrivateBadge item={item} /></div>
+                    <div className="dinner-title-row">
+                        <h2>{item.title}</h2><DinnerPrivateBadge item={item} />
+                        {!!onOpenFeedback && <Button variant="plain" className="dinner-report"
+                            aria-label={t('dinner:detail.reportLabel', { title: item.title })}
+                            onClick={() => onOpenFeedback(dinnerReportPrefill(item))}>{t('dinner:detail.report')}</Button>}
+                    </div>
                     <DinnerSummary item={item} detail />
                     {!!item.description && <Markdown text={item.description} className="dinner-description" />}
                     <p className="dinner-meta">
@@ -463,7 +619,7 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
                     </p>
                     <DinnerQqGroup item={item} showTip={showTip} />
                     {!!item.contact_info && <p className="dinner-meta">{t('dinner:detail.contactLine', { contact_info: item.contact_info })}</p>}
-                    {!item.is_ended && !item.is_organizer && <div>
+                    {!item.is_ended && !item.is_organizer && canJoin && <div>
                         {item.is_joined ? <Button variant="secondary" disabled={busy} onClick={() => change(
                             () => setDinnerParticipation(backendUrl, token, item.id, false),
                             { confirmText: t('dinner:detail.confirmLeave') }
@@ -484,20 +640,25 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
                                 <span>{member.username || t('dinner:anonymous')}</span>
                                 {member.is_organizer && <span className="dinner-organizer-badge">{t('dinner:detail.organizer')}</span>}
                             </div>
-                            {member.proposal ? <Button variant="plain" className="dinner-view-proposal" onClick={() => setSelectedMemberId(member.id)}>
-                                {t('dinner:detail.viewProposal')}<span className="material-symbols-outlined" aria-hidden="true">{materialIcon('nextDay')}</span>
-                            </Button>
-                                : !member.is_organizer && <span className="dinner-meta dinner-caption">{t('dinner:detail.noProposal')}</span>}
                         </li>)}
                     </ul>
                 </section>
+                <DinnerProposals item={item} canJoin={canJoin} commentBusy={commentBusy} onOpenPlace={onOpenPlace}
+                    onAdopt={adopt} onSendComment={sendComment} onDeleteComment={removeComment} />
                 {!item.is_ended && !item.accept_proposals && <p className="dinner-meta">{t('dinner:proposal.closed')}</p>}
                 {!item.is_ended && item.accept_proposals && item.is_joined && !item.is_organizer && <DinnerProposalForm
                     {...pickerProps}
-                    proposal={item.my_proposal} busy={busy} onSave={proposal => change(
-                        () => saveDinnerProposal(backendUrl, token, item.id, proposal),
-                        { success: () => showTip(t('dinner:proposal.saved')) }
-                    )} />}
+                    proposal={item.my_proposal} busy={busy} onSave={proposal => {
+                        // 清空提案会把这份提案下的评论一起删掉：有评论时先确认
+                        const comments = !proposal.places.length && !proposal.times.length ? ownProposalCommentCount(item, currentUserId) : 0;
+                        return change(
+                            () => saveDinnerProposal(backendUrl, token, item.id, proposal),
+                            {
+                                confirmText: comments ? t('dinner:proposal.confirmClear', { count: comments }) : undefined,
+                                success: () => showTip(t('dinner:proposal.saved'))
+                            }
+                        );
+                    }} />}
                 {!item.is_ended && item.is_organizer && <DinnerScheduleForm {...pickerProps} selection={scheduleSelection} item={item} busy={busy} onSave={schedule => change(
                     () => saveDinnerSchedule(backendUrl, token, item.id, schedule),
                     { success: () => showTip(t('dinner:schedule.saved')) }
@@ -507,49 +668,22 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
                     { success: () => showTip(message) }
                 )} />}
                 {actionError && <p role="alert" className="dinner-error">{actionError}</p>}
-                <section className="dinner-card dinner-form">
-                    <h3>{t('dinner:detail.shareTitle')}</h3>
-                    {isPrivate && <p className="dinner-field-hint">{t('dinner:detail.privateShareHint')}</p>}
-                    <a className="dinner-link" href={shareUrl} target="_blank" rel="noreferrer">{t('dinner:detail.openSharePage')}</a>
+                {(canShare || canDelete) && <section className="dinner-card dinner-form">
+                    {canShare && <>
+                        <h3>{t('dinner:detail.shareTitle')}</h3>
+                        {isPrivate && <p className="dinner-field-hint">{t('dinner:detail.privateShareHint')}</p>}
+                        <a className="dinner-link" href={shareUrl} target="_blank" rel="noreferrer">{t('dinner:detail.openSharePage')}</a>
+                    </>}
                     <div className="dinner-actions">
-                        <Button variant="secondary" onClick={async () => showTip((await copyText(shareText))
-                            ? t('dinner:detail.linkCopied') : t('dinner:detail.copyFailed'))}>{t('dinner:detail.copyLink')}</Button>
+                        {canShare && <Button variant="secondary" onClick={async () => showTip((await copyText(shareText))
+                            ? t('dinner:detail.linkCopied') : t('dinner:detail.copyFailed'))}>{t('dinner:detail.copyLink')}</Button>}
                         {canDelete && <Button variant="destructive" disabled={busy} onClick={() => change(
                             () => deleteDinner(backendUrl, token, item.id),
                             { confirmText: t('dinner:detail.confirmDelete'), success: () => { showTip(t('dinner:detail.deleted')); onBackList?.(); } }
                         )}>{t('dinner:detail.delete')}</Button>}
                     </div>
-                </section>
+                </section>}
             </>}
-            <Modal open={!!selectedMember?.proposal && !loading && !error} onClose={() => setSelectedMemberId(null)}
-                title={t('dinner:detail.memberProposal', { name: selectedMember?.username || t('dinner:anonymous') })} width="480px" height="70%">
-                <div className="dinner-form">
-                    {!!selectedMember?.proposal?.places.length && <div className="dinner-stack">
-                        <h4>{t('dinner:proposal.places')}</h4>
-                        {selectedMember.proposal.places.map((place, index) => {
-                            // 地图选中的站内地点：店名本身就是链接，回地图打开这家店
-                            const ref = selectedMember.proposal.place_refs?.find(entry => entry.index === index);
-                            return <div className="dinner-proposal-row" key={index}>
-                            {ref && onOpenPlace ? <Button variant="plain" className="dinner-place-link"
-                                aria-label={t('dinner:proposal.openPlace', { name: place })}
-                                onClick={() => { setSelectedMemberId(null); onOpenPlace(ref.id, { dinnerId: item.id, proposal: selectedMember.id }); }}>{place}</Button> : <p>{place}</p>}
-                            {item.is_organizer && !item.is_ended && <Button onClick={() => {
-                                setScheduleSelection({ place }); setSelectedMemberId(null); showTip(t('dinner:proposal.adopted'));
-                            }}>{t('dinner:proposal.usePlace')}</Button>}
-                        </div>;
-                        })}
-                    </div>}
-                    {!!selectedMember?.proposal?.times.length && <div className="dinner-stack">
-                        <h4>{t('dinner:proposal.times')}</h4>
-                        {selectedMember.proposal.times.map(time => <div className="dinner-proposal-row" key={time}>
-                            <p>{formatDateTime(time)}</p>
-                            {item.is_organizer && !item.is_ended && <Button onClick={() => {
-                                setScheduleSelection({ time }); setSelectedMemberId(null); showTip(t('dinner:proposal.adopted'));
-                            }}>{t('dinner:proposal.useTime')}</Button>}
-                        </div>)}
-                    </div>}
-                </div>
-            </Modal>
         </div>
     </ScrollableView>;
 }

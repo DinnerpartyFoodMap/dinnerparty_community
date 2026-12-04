@@ -40,13 +40,16 @@ function Harness() {
     const [view, setView] = useState({ screen: 'create', user: 'organizer' });
     useEffect(() => { window.__DINNER_OPEN = setView; }, []);
     const common = { backendUrl: '', token: window.__DINNER_USERS[view.user]?.token, mapPicker: view.screen === 'create-real' ? undefined : MapPicker };
+    // 举报：意见反馈是外部边界，记下预填内容
+    const onOpenFeedback = prefill => { window.__DINNER_FEEDBACK = [...(window.__DINNER_FEEDBACK || []), prefill]; };
     return <div style={{ height: '100vh' }}>
-        {view.screen === 'native' ? <NativeDinnerHost {...common} dinnerId={view.id} currentUserId={window.__DINNER_USERS[view.user]?.id}
+        {view.screen === 'native' ? <NativeDinnerHost {...common} dinnerId={view.id} currentUserId={window.__DINNER_USERS[view.user]?.id} onOpenFeedback={onOpenFeedback}
             onBack={() => setView({ ...view, screen: 'detail' })} onUnavailable={() => setView({ ...view, screen: 'detail' })} />
             : view.screen.startsWith('create') ? <DinnerCreatePage {...common} isAuth onBackList={() => setView({ ...view, screen: 'list' })} onCreated={item => setView({ ...view, screen: 'detail', id: item.id })} />
             : view.screen === 'list' ? <DinnerListPage onGoCreate={() => setView({ ...view, screen: 'create' })} onOpenDetail={id => setView({ ...view, screen: 'detail', id })} />
                 : <DinnerDetailPage {...common} dinnerId={view.id} dinnerKey={view.key || ''} initialProposal={view.proposal || ''} currentUserId={window.__DINNER_USERS[view.user]?.id}
                     onOpenPlace={(placeId, origin) => { window.__DINNER_OPENED_PLACES = [...(window.__DINNER_OPENED_PLACES || []), [placeId, origin]]; }}
+                    onOpenFeedback={onOpenFeedback}
                     onBackList={() => setView({ ...view, screen: 'list' })} />}
     </div>;
 }
