@@ -31,6 +31,7 @@ async function fakeCloud() {
     const listings = [];
     const copyFailures = new Set();
     let purgeFails = false;
+    let ignoreParamsCode = null;
     const endpoint = await listen(http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://localhost');
         const key = decodeURIComponent(url.pathname.slice(1));
@@ -43,6 +44,9 @@ async function fakeCloud() {
         }
         if (url.searchParams.get('Action') === 'PurgeCaches') {
             purges.push(Object.fromEntries(url.searchParams));
+            if (ignoreParamsCode && url.searchParams.get('Type') === 'ignoreparams') {
+                return res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ Code: ignoreParamsCode }));
+            }
             return res.writeHead(purgeFails ? 503 : 200, { 'content-type': 'application/json' })
                 .end(JSON.stringify(purgeFails ? { Code: 'Unavailable' } : { TaskId: 'esi-1' }));
         }
@@ -68,7 +72,8 @@ async function fakeCloud() {
         if (req.method === 'GET') reads.push({ key, process: url.searchParams.get('x-oss-process') });
         return res.writeHead(200, { 'content-type': type, 'content-length': buffer.length }).end(req.method === 'HEAD' ? undefined : buffer);
     }));
-    return { endpoint, objects, purges, copied, reads, listings, copyFailures, failPurge(value) { purgeFails = value; } };
+    return { endpoint, objects, purges, copied, reads, listings, copyFailures, failPurge(value) { purgeFails = value; },
+        refuseIgnoreParams(code) { ignoreParamsCode = code; } };
 }
 
 function setEnv(cloud) {
@@ -355,7 +360,68 @@ async function main() {
     });
     assert.match(JSON.parse(local).object_key, /^local\//);
     assert.equal(JSON.parse(local).request_id, 'local-request');
+    await testEsaFallback(cloud);
+    testVariantSync();
     console.log('Image moderation tests passed (local OSS and ESA substitutes).');
+}
+
+// 站点没有忽略参数刷新的额度（QuotaExceeded）时，改按 URL 刷新原图和缩略图地址；其他错误不改道
+async function testEsaFallback(cloud) {
+    const esa = require('../../infrastructure/aliyunEsa');
+    const { cdnVariantUrls } = require('../../modules/media/services/imageCdnVariants');
+    // main() 前面关掉过 ESA 配置，这里显式给出
+    const config = esa.readConfig({ ...process.env, ESA_SITE_ID: '123465', ESA_ENDPOINT: cloud.endpoint, ESA_ACCESS_KEY_ID: 'fake-id', ESA_ACCESS_KEY_SECRET: 'fake-secret' });
+    assert.equal(config.configured, true);
+    const url = `${imageBase}/food/fallback.jpg`;
+    const variants = cdnVariantUrls(url);
+    for (const code of ['QuotaExceeded', 'InvalidType']) {
+        const before = cloud.purges.length;
+        cloud.refuseIgnoreParams(code);
+        const result = await esa.purgeImage(url, { variants, config });
+        assert.deepEqual(result, { taskId: 'esi-1', type: 'file' });
+        const [first, second] = cloud.purges.slice(before);
+        assert.equal(cloud.purges.length, before + 2);
+        assert.equal(first.Type, 'ignoreparams');
+        assert.equal(second.Type, 'file');
+        assert.equal(second.Force, undefined);
+        const files = JSON.parse(second.Content).Files;
+        assert.deepEqual(files, [url, ...variants]);
+        assert.ok(files.includes(`${url}?x-oss-process=image/auto-orient,1/resize,w_160/quality,q_80/format,webp`));
+        assert.ok(files.some((file) => file.includes('resize,m_fill,w_300,h_300')));
+    }
+    cloud.refuseIgnoreParams(null);
+    const before = cloud.purges.length;
+    assert.deepEqual(await esa.purgeImage(url, { variants, config }), { taskId: 'esi-1', type: 'ignoreparams' });
+    assert.equal(cloud.purges.length, before + 1);
+    cloud.failPurge(true);
+    await assert.rejects(esa.purgeImage(url, { variants, config }), (error) => error.code === 'Unavailable');
+    assert.equal(cloud.purges.length, before + 2);
+    cloud.failPurge(false);
+}
+
+// 刷新清单里的缩略图要和前端实际请求的地址一致：处理参数的写法和用到的宽度
+function testVariantSync() {
+    const { THUMBNAIL_WIDTHS, thumbnailProcess } = require('../../modules/media/services/imageCdnVariants');
+    const src = path.join(__dirname, '..', '..', '..', 'frontend', 'src');
+    const runtime = fs.readFileSync(path.join(src, 'platform', 'runtimeConfig.js'), 'utf8');
+    assert.ok(runtime.includes('?x-oss-process=image/auto-orient,1/resize,w_${w}/quality,q_80/format,webp'), 'buildImageThumbnailUrl 的处理参数变了');
+    assert.equal(thumbnailProcess(160), 'x-oss-process=image/auto-orient,1/resize,w_160/quality,q_80/format,webp');
+    const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory()) return entry.name === 'i18n' ? [] : walk(file);
+        return /\.(jsx?|mjs)$/.test(entry.name) ? [file] : [];
+    });
+    const widths = new Set();
+    for (const file of walk(src)) {
+        const text = fs.readFileSync(file, 'utf8');
+        const constants = Object.fromEntries([...text.matchAll(/const\s+([A-Z_]+)\s*=\s*(\d+)\s*;/g)].map((m) => [m[1], Number(m[2])]));
+        for (const [, arg] of text.matchAll(/imageThumbnailUrl\([^,()]+,\s*([A-Za-z_]\w*|\d+)\s*\)/g)) {
+            if (/^\d+$/.test(arg)) widths.add(Number(arg));
+            else if (constants[arg] != null) widths.add(constants[arg]);
+        }
+    }
+    assert.ok(widths.size >= 4, `只找到 ${widths.size} 个缩略图宽度，检查正则`);
+    for (const width of widths) assert.ok(THUMBNAIL_WIDTHS.includes(width), `前端用了 ${width}px 缩略图，imageCdnVariants.THUMBNAIL_WIDTHS 里没有`);
 }
 
 async function testLocalUpload(userId) {

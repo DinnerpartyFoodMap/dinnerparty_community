@@ -194,6 +194,7 @@ function buildPlaceCard(place, siteBaseUrl, ossImageDir = ossImageDirectory()) {
 }
 
 module.exports = {
+    OSS_CARD_IMAGE_PROCESS,
     SITE_NAME,
     SITE_TAGLINE,
     FAVICON_PATH,

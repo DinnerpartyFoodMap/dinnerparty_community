@@ -9,6 +9,7 @@ const storage = require('./imageStorage');
 const { callbackConfig } = require('./ossModeration');
 const { IMAGE_FIELDS, currentReferences, readJson, withoutObject } = require('./imageReferences');
 const { inferFromHistory, strengthFor } = require('./imageUploaderInference');
+const { cdnVariantUrls } = require('./imageCdnVariants');
 
 const sql = db._raw;
 const STATUSES = ['open', 'removed', 'dismissed'];
@@ -208,8 +209,12 @@ async function finishRemoval(id) {
     let state;
     let taskId = null;
     try {
-        taskId = await esa.purgeImage(storage.publicUrlForKey(key));
+        const url = storage.publicUrlForKey(key);
+        // 站点没有忽略参数刷新的额度时，按 URL 刷新原图和本站用到的缩略图地址
+        const purge = await esa.purgeImage(url, { variants: cdnVariantUrls(url) });
+        taskId = purge?.taskId ?? null;
         state = taskId ? 'purged' : 'not_configured';
+        if (purge?.type === 'file') logger.info('ESA image cache purged by URL', { event: 'media.moderation.cdn_file_purge', objectKey: key });
     } catch (error) {
         state = 'failed';
         logger.error('ESA image cache purge failed', { event: 'media.moderation.cdn_failed', objectKey: key, error });
