@@ -89,7 +89,7 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
         let active = true;
         document.fonts?.ready.then(() => { if (active) measure(); });
         return () => { active = false; observer.disconnect(); };
-    }, [profile?.user?.id, profile?.user?.username, profile?.relation?.can_block]);
+    }, [profile?.user?.id, profile?.user?.username, profile?.relation?.can_block, profile?.relation?.self, token, currentUser?.id, onOpenCommunity]);
 
     if (loading && !profile) return <ProfileShell onBack={onBack}><div className="fm-profile__message" role="status">{t('common:status.loading')}</div></ProfileShell>;
     if (error && !profile) {
@@ -194,7 +194,6 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
                         </div>
                     </div>
                 </div>
-                {self && token && onOpenCommunity && <Button className="fm-profile__header-action" variant="secondary" onClick={onOpenCommunity}>{t('journey:common.feature.community')}</Button>}
                 {/* 对方的小伙伴对你可见时（后端 profile.room）：去看 Ta 的小伙伴 */}
                 {!self && profile.room === true && !relation.blocked && onOpenRoom && <Button className="fm-profile__header-action fm-profile__visit-room" variant="secondary"
                     onClick={() => onOpenRoom(user.id)}>{t('companion:room.visit')}</Button>}
@@ -205,7 +204,7 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
                         <span className="material-symbols-outlined" aria-hidden="true">{materialIcon('thumbUp')}</span>
                         <span className="fm-profile__like-count" aria-label={t('profile:likes.count', { count: profile.likes?.count || 0 })}>{profile.likes?.count || 0}</span>
                     </button>
-                    {relation.can_block && <>
+                    {(relation.can_block || (self && token && onOpenCommunity)) && <>
                         <button ref={moreAnchor} type="button" className="fm-profile__more fm-pressable" aria-label={moreBelow ? t('profile:moreFeatures') : t('common:action.more')}
                             aria-haspopup="menu" aria-expanded={moreOpen} disabled={busy} onClick={() => setMoreOpen(value => !value)}>
                             <span className="material-symbols-outlined" aria-hidden="true">{materialIcon('profileMore')}</span>
@@ -213,9 +212,12 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
                         </button>
                         <AnchoredPopover open={moreOpen} onClose={() => setMoreOpen(false)} anchorRef={moreAnchor}
                             placement="bottom-end" label={t('common:action.more')} title={t('common:action.more')}>
-                            <Button variant="menu" full role="menuitem" disabled={busy} onClick={() => {
+                            {self && token && onOpenCommunity && <Button variant="menu" full role="menuitem" disabled={busy} onClick={() => {
+                                setMoreOpen(false); onOpenCommunity();
+                            }}>{t('journey:common.feature.community')}</Button>}
+                            {relation.can_block && <Button variant="menu" full role="menuitem" disabled={busy} onClick={() => {
                                 setMoreOpen(false); void setBlocked(!relation.blocked);
-                            }}>{relation.blocked ? t('profile:unblock') : t('profile:blockAndReport')}</Button>
+                            }}>{relation.blocked ? t('profile:unblock') : t('profile:blockAndReport')}</Button>}
                         </AnchoredPopover>
                     </>}
                 </div>

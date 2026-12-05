@@ -14,6 +14,7 @@ function Harness() {
     const [viewer, setViewer] = useState({ userId: config.target.id, token: config.token });
     useEffect(() => { window.__PROFILE_VIEW = setViewer; }, []);
     return viewer.userId ? <UserProfilePage backendUrl="" token={viewer.token} userId={viewer.userId} currentUser={viewer.token ? config.actor : null}
-        onBack={() => {}} onRequireAuth={() => { window.__PROFILE_LOGIN_REQUESTED = true; }} /> : <div data-testid="profile-closed" />;
+        onBack={() => {}} onOpenCommunity={() => { window.__PROFILE_COMMUNITY_OPENED = true; }}
+        onRequireAuth={() => { window.__PROFILE_LOGIN_REQUESTED = true; }} /> : <div data-testid="profile-closed" />;
 }
 createRoot(document.getElementById('root')).render(<MotionProvider><OverlayHost><TipsProvider><ConfirmProvider><Harness /></ConfirmProvider></TipsProvider></OverlayHost></MotionProvider>);

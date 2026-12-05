@@ -82,6 +82,11 @@ async function main() {
     await page.evaluate(({ actor, token }) => window.__PROFILE_VIEW({ userId: actor.id, token }), config);
     await page.getByRole('heading', { name: actor.username, exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: '不能给自己点赞' }).isDisabled(), true);
+    assert.equal(await page.locator('.fm-profile__header').getByRole('button', { name: '同好', exact: true }).count(), 0);
+    await page.getByRole('button', { name: /^更多(?:功能)?$/ }).click();
+    await page.getByRole('menuitem', { name: '同好', exact: true }).click();
+    assert.equal(await page.evaluate(() => window.__PROFILE_COMMUNITY_OPENED), true);
+    await page.getByRole('menuitem', { name: '同好', exact: true }).waitFor({ state: 'hidden' });
     await snapshot('mobile-self');
     await page.evaluate(target => window.__PROFILE_VIEW({ userId: target.id, token: null }), target);
     await page.getByRole('button', { name: '点赞', exact: true }).waitFor();
