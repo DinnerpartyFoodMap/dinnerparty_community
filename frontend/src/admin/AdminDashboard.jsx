@@ -11,6 +11,8 @@ import AdminNotices from "./AdminNotices";
 import AdminExhibitions from "./AdminExhibitions";
 import AdminSkinCodes from "./AdminSkinCodes";
 import AdminFeedback from "./AdminFeedback";
+import AdminImageModeration from "./AdminImageModeration";
+import { imageModerationOpenCount } from "./imageModerationModel";
 import AdminVenues from "./AdminVenues";
 import AdminTasteAxes from "./AdminTasteAxes";
 import AdminTags from "./AdminTags";
@@ -117,6 +119,15 @@ export default function AdminDashboard({ user, token, backendUrl, onBackHome, on
                 {canManagePlaces && (
                     <AdminSection title={t('admin:dashboard.sections.places')} style={panelStyle}>
                         <AdminPlaces backendUrl={backendUrl} token={token} user={user} onRequireAuth={onRequireAuth} onOpenPlace={onOpenPlace} />
+                    </AdminSection>
+                )}
+
+                {/* 图片违规检测：阿里云 OSS 违规检测回调的结果，manage_places */}
+                {canManagePlaces && (
+                    <AdminSection title={imageModerationOpenCount(user)
+                        ? t('admin:dashboard.sectionWithCount', { title: t('admin:dashboard.sections.imageModeration'), count: imageModerationOpenCount(user) })
+                        : t('admin:dashboard.sections.imageModeration')} style={panelStyle}>
+                        <AdminImageModeration backendUrl={backendUrl} user={user} onOpenPlace={onOpenPlace} />
                     </AdminSection>
                 )}
 

@@ -45,6 +45,7 @@ function readConfig(env = process.env) {
         accessKeyId: String(env.OSS_ACCESS_KEY_ID || '').trim(),
         accessKeySecret: String(env.OSS_ACCESS_KEY_SECRET || '').trim(),
         prefix: trimSlashes(env.OSS_PREFIX || 'food'),
+        quarantinePrefix: trimSlashes(env.OSS_QUARANTINE_PREFIX || 'food-removed'),
         publicBaseUrl: String(env.OSS_PUBLIC_BASE_URL || '').trim().replace(/\/+$/g, '')
     };
 }
@@ -93,6 +94,57 @@ function objectKey(filename) {
 
 function publicUrlFor(filename) {
     return `${config.publicBaseUrl}/${objectKey(filename)}`;
+}
+
+function safeObjectPath(value) {
+    return typeof value === 'string' && !/[\\\x00-\x1f\x7f]/.test(value)
+        && value.split('/').every((part) => part && part !== '.' && part !== '..');
+}
+
+function inPrefix(key, prefix) {
+    return Boolean(prefix && safeObjectPath(key) && key.startsWith(`${prefix}/`));
+}
+
+function validateQuarantinePrefix() {
+    const { prefix, quarantinePrefix } = config;
+    if (!safeObjectPath(prefix) || !safeObjectPath(quarantinePrefix) || quarantinePrefix === prefix
+        || inPrefix(quarantinePrefix, prefix) || inPrefix(prefix, quarantinePrefix)) {
+        throw new Error('OSS_QUARANTINE_PREFIX 必须是与 OSS_PREFIX 不重叠的独立目录');
+    }
+}
+
+function isManagedObjectKey(key) {
+    return inPrefix(key, config.prefix);
+}
+
+function quarantineObjectKey(key) {
+    validateQuarantinePrefix();
+    if (!isManagedObjectKey(key)) throw new Error('OSS 对象不在本站目录内');
+    return `${config.quarantinePrefix}/${key.slice(config.prefix.length + 1)}`;
+}
+
+function publicUrlForKey(key) {
+    if (!config.publicBaseUrl || !isManagedObjectKey(key)) return null;
+    return `${config.publicBaseUrl}/${key.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+function objectKeyForUrl(url) {
+    if (typeof url !== 'string') return null;
+    const clean = url.trim().split(/[?#]/, 1)[0];
+    const legacyName = localUploadName(clean);
+    if (isSafeName(legacyName)) return objectKey(legacyName);
+    const base = `${config.publicBaseUrl}/`;
+    if (!config.publicBaseUrl || !clean.startsWith(base)) return null;
+    try {
+        const key = decodeURIComponent(clean.slice(base.length));
+        return isManagedObjectKey(key) ? key : null;
+    } catch {
+        return null;
+    }
+}
+
+function kindForObjectKey(key) {
+    return key.startsWith(`${config.prefix}/avatars/`) ? 'avatar' : 'place';
 }
 
 /** uploads 下的相对路径（`文件名` 或 `目录/文件名`），每段只含安全字符 */
@@ -212,13 +264,61 @@ async function readObject(filename, { imageProcess = '', timeout, maxBytes = 0 }
 
 /** 对象存在时返回字节数，不存在返回 null。 */
 async function headObject(filename) {
+    const headers = await headObjectByKey(objectKey(filename));
+    return headers ? Number(headers['content-length']) : null;
+}
+
+function isMissingObject(error) {
+    return error?.status === 404 || error?.code === 'NoSuchKey';
+}
+
+async function headObjectByKey(key, options) {
     try {
-        const result = await getClient().head(objectKey(filename));
-        return Number(result.res.headers['content-length']);
+        return (await getClient().head(key, options)).res.headers;
     } catch (error) {
-        if (error && (error.status === 404 || error.code === 'NoSuchKey')) return null;
+        if (isMissingObject(error)) return null;
         throw error;
     }
+}
+
+async function moveToQuarantine(key) {
+    const target = quarantineObjectKey(key);
+    // Copy preserves the object bytes while committing private ACL in the same OSS request.
+    const options = { timeout: 10000 };
+    try {
+        await getClient().copy(target, key, { ...options, headers: { 'x-oss-object-acl': 'private' } });
+    } catch (error) {
+        if (!isMissingObject(error)) throw error;
+        return await headObjectByKey(target, options) ? 'quarantined' : 'missing';
+    }
+    await getClient().delete(key, options);
+    return 'quarantined';
+}
+
+async function readModerationImage(key, quarantined) {
+    if (!isManagedObjectKey(key)) return null;
+    const target = quarantined ? quarantineObjectKey(key) : key;
+    if (!isManagedObjectKey(target) && !inPrefix(target, config.quarantinePrefix)) return null;
+    try {
+        const { content } = await getClient().get(target, { process: 'image/resize,w_480', timeout: 10000 });
+        const buffer = Buffer.isBuffer(content) ? content : Buffer.from(content);
+        const metadata = await sharp(buffer).metadata().catch(() => null);
+        const type = FORMATS[metadata?.format]?.contentType;
+        return type ? { buffer, type } : null;
+    } catch (error) {
+        if (isMissingObject(error)) return null;
+        throw error;
+    }
+}
+
+async function* listManagedObjects() {
+    if (!config.enabled || configErrors().length) throw new Error('请先配置 OSS 图片存储');
+    let token;
+    do {
+        const page = await getClient().listV2({ prefix: `${config.prefix}/`, ...(token ? { 'continuation-token': token } : {}) });
+        for (const object of page.objects || []) if (isManagedObjectKey(object.name)) yield object;
+        token = page.nextContinuationToken;
+    } while (token);
 }
 
 /**
@@ -284,6 +384,14 @@ module.exports = {
     putObject,
     readObject,
     headObject,
+    validateQuarantinePrefix,
+    isManagedObjectKey,
+    publicUrlForKey,
+    objectKeyForUrl,
+    kindForObjectKey,
+    moveToQuarantine,
+    readModerationImage,
+    listManagedObjects,
     publicUrlFor,
     objectKey,
     legacyRedirectUrl

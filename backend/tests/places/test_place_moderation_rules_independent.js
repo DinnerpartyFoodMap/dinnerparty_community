@@ -37,6 +37,7 @@ delete process.env.PLACE_MODERATION_MAX_CHECKS;
 
 // Redis 不是本测试的对象；requireAuth 在 Redis 不可用时降级为只校验 JWT。
 require.cache[require.resolve('../../infrastructure/redis')] = { exports: { isReady: () => false } };
+require('../helpers/localRatingSummaries').useLocalRatingSummaries();
 
 const { db, init } = require('../../infrastructure/database');
 const sql = db._raw;

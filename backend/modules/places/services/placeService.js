@@ -1,5 +1,6 @@
 const { db } = require('../../../infrastructure/database');
 const { normalizeImageUrls } = require('../../media/services/imageUrls');
+const { filterRemovedImageUrls } = require('../../media/services/imageReferences');
 const { enqueuePlaceCreatedNotifications, wakeNotificationWorker } = require('./placeNotifications');
 const { RATING_COLUMNS_SQL, isValidScore, defaultCreationScore, insertCreationRating } = require('../../ratings/services/placeRatings');
 const { registerNewPlaceSync, scheduleModeration } = require('./placeModeration');
@@ -211,8 +212,8 @@ function insertPlaceSync(place, creatorId, { source, onTags }) {
         place.latitude,
         place.longitude,
         '',
-        place.exterior_images || null,
-        place.menu_images || null,
+        filterRemovedImageUrls(place.exterior_images || null),
+        filterRemovedImageUrls(place.menu_images || null),
         place.per_person_cost,
         place.address || null,
         creatorId,

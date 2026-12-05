@@ -30,6 +30,12 @@ flowchart TD
 
 `manage_feedback` 控制 `/admin/feedback`（反馈列表、截图、标记处理、删除），三个等级都有，见 [反馈模块](../../feedback/doc/README.md)。`view_audit` 独立控制日志读取，三个等级都有；`manage_bans` 控制 `/admin/users/ban`、`/unban`，YUYUKO、YOUMU 有。YOUMU 的目标只能是普通用户，检查与写入同处事务；YUYUKO 保留原有目标规则。`manage_places` 同时控制地点申请审核和他人地点编辑/删除。角色通过每次鉴权读取数据库，调整后下一次请求立即生效，无需迁移数据库。
 
+## OSS 图片违规审核
+
+`/admin/image-moderation` 需要登录和 `manage_places`，三个管理员等级均可处理。`GET /` 支持状态、图片类型、风险和分页筛选，各状态计数覆盖全部标记。`/users/me` 为上述管理员返回 `user.image_moderation_open_count`。
+
+`GET /:id/image` 返回私有缩略图。`POST /:id/dismiss` 和 `POST /:id/reopen` 在待处理和已驳回之间切换。已驳回图片再次检出更高风险时自动回到待处理。`POST /:id/remove` 清理地点、待审提案和当前头像引用，写 `moderation_remove` 地点修订和 `remove-flagged-image` 审计。OSS 移动或 ESA 刷新未完成时，可用同一接口重试。菜单搜索词表没有逐词的来源图片，移除事务保留这些记录。配置与测试见 [图片模块](../../media/doc/README.md#违规检测与上传者)。
+
 ## 标签与搜索词管理
 
 幽幽子和妖梦拥有 `manage_tags`，小町访问返回 403。`GET /admin/tags` 支持状态、关键词和分页，返回各状态总数、标签店数与样本，待审词另含提交者。待审分栏按提交数降序，同数按名称排序。`POST /admin/tags` 新建公开标签，`PUT /admin/tags/:id` 修改口味轴、常用标志或顺序。

@@ -437,6 +437,12 @@ router.put("/:id", requireAuth, (req, res) => {
                     updates.category = tags.value;
                     values[Object.keys(updates).indexOf('category')] = tags.value;
                 }
+                const { IMAGE_FIELDS, filterRemovedImageUrls } = require('../../media/services/imageReferences');
+                for (const field of IMAGE_FIELDS) {
+                    if (updates[field] === undefined) continue;
+                    updates[field] = filterRemovedImageUrls(updates[field]);
+                    values[Object.keys(updates).indexOf(field)] = updates[field];
+                }
                 const intent=require('../services/placeEditRating').prepareEditRating(req.user.id,Number(id),{rating:req.body.rating,noExperience:req.body.no_experience});
                 if(Object.entries(updates).some(([key,value])=>current[key]!==value))require('../services/placeEditRating').commitEditRating(req.user.id,Number(id),intent);
                 db._raw.prepare(sql).run(...values);

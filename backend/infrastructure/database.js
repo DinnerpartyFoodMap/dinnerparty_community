@@ -747,6 +747,7 @@ function init() {
         require('../modules/accounts/services/phoneVerification').initPhoneVerificationSchema(rawDb);
         require('../modules/skins/services/skinSchema').initSkinSchema(rawDb);
         require('../modules/feedback/services/feedbackSchema').initFeedbackSchema(rawDb);
+        require('../modules/media/services/imageModerationSchema').initImageModerationSchema(rawDb);
         require('../modules/places/services/placeRegionSchema').initPlaceRegionSchema(rawDb);
         require('../modules/places/services/placeChainTagSchema').initPlaceChainTagSchema(rawDb);
         require('../modules/places/services/placeTagSchema').initPlaceTagSchema(rawDb);

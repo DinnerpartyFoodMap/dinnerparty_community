@@ -12,10 +12,13 @@ import { resolveAvatarUrl } from '../../auth/avatarUrl.js';
 import SkinAvatarFrame, { useSkinDefaultAvatar } from '../../skins/SkinAvatar';
 import { preserveJourneyBeforeLeave } from '../../journey/navigation';
 import { attentionPlaceCount } from '../../places/placeModeration';
+import { imageModerationOpenCount } from '../../admin/imageModerationModel';
 
 const AuthPanel = forwardRef(function AuthPanel({ user, isAuth, isAdmin, onOpenAuth, onOpenAdmin, onOpenDinners, onOpenPosterExport, onOpenRandomFood, onOpenAlongRoute, onOpenGuide, onOpenFeedback, onOpenPlaceList, onOpenProfile, onGoHome, onMenuOpenChange, pathname, backendUrl, interactionDisabled = false }, forwardedRef) {
     // 自己有需要处理的地点（被 AI 拦下或被驳回）：头像上的小红点
     const rejectedCount = attentionPlaceCount(user);
+    // 管理员有待处理的违规图片：“更多”按钮和管理后台入口带小红点
+    const adminAttention = isAuth && isAdmin ? imageModerationOpenCount(user) : 0;
     const [moreOpen, setMoreOpen] = useState(false);
     const [showUsername, setShowUsername] = useState(true);
     const [showTitle, setShowTitle] = useState(true);
@@ -227,9 +230,10 @@ const AuthPanel = forwardRef(function AuthPanel({ user, isAuth, isAdmin, onOpenA
                     onClick={() => { if (!interactionDisabled) setMoreOpen((value) => !value); }}
                     aria-haspopup="menu"
                     aria-expanded={moreOpen}
-                    style={{ width: 44, height: 44, fontSize: 15, padding: 0, borderRadius: '50%', border: '1px solid var(--color-border)', background: 'var(--color-bg-overlay)', color: 'var(--color-text-primary)' }}
+                    style={{ position: 'relative', width: 44, height: 44, fontSize: 15, padding: 0, borderRadius: '50%', border: '1px solid var(--color-border)', background: 'var(--color-bg-overlay)', color: 'var(--color-text-primary)' }}
                 >
                     <span className="material-symbols-outlined">more_horiz</span>
+                    {adminAttention > 0 && <span aria-hidden="true" className="fm-red-dot" style={{ position: 'absolute', top: 6, right: 6, pointerEvents: 'none' }} />}
                 </Button>
                 <AnchoredPopover open={moreOpen} onClose={() => setMoreOpen(false)} anchorRef={moreAnchorRef} placement="bottom-end" label={t('auth:panel.moreMenu')} style={menuStyle}>
                         {onOpenAlongRoute && <Button variant="menu" full {...itemProps} onClick={() => { setMoreOpen(false); onOpenAlongRoute(); }}>{t('map:ui.alongRoute')}</Button>}
@@ -257,7 +261,7 @@ const AuthPanel = forwardRef(function AuthPanel({ user, isAuth, isAdmin, onOpenA
                         )}
                         {isAuth && (isAdmin || isOnAdmin) && (
                             <>
-                                <Button variant="menu" full {...itemProps} onClick={() => { setMoreOpen(false); isOnAdmin ? onGoHome?.() : onOpenAdmin?.(); }}>{isOnAdmin ? t('common:action.backToMap') : t('auth:panel.admin')}</Button>
+                                <Button variant="menu" full {...itemProps} onClick={() => { setMoreOpen(false); isOnAdmin ? onGoHome?.() : onOpenAdmin?.(); }}>{isOnAdmin ? t('common:action.backToMap') : t('auth:panel.admin')}{!isOnAdmin && adminAttention > 0 && <span aria-hidden="true" className="fm-red-dot" style={{ marginLeft: 8 }} />}</Button>
                                 {divider}
                             </>
                         )}

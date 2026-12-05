@@ -72,6 +72,7 @@ import {
 } from './userPlaces';
 import './badges.css';
 import { attentionPlaceCount, isHeldPlace, isManualReviewPlace, moderationReasonTexts } from '../places/placeModeration';
+import { imageModerationOpenCount } from '../admin/imageModerationModel';
 import { exhibitionIconSource } from '../components/primitives/ExhibitionIcon';
 import SkinIcon from '../skins/SkinIcon';
 import SkinAvatarFrame, { useSkinDefaultAvatar } from '../skins/SkinAvatar';
@@ -723,6 +724,8 @@ export default function MapUI(props) {
     const mapControlIconColor = whiteMapControlIcons ? 'white' : 'var(--theme-on-primary)';
     // 自己有需要处理的地点（被 AI 拦下或被驳回）：头像上的小红点（GET /users/me 的 attention_place_count）
     const rejectedCount = isAuthenticated ? attentionPlaceCount(currentUser) : 0;
+    // 管理员：有待处理的违规图片时，“更多”和其中的管理后台入口带小红点（/users/me 的 image_moderation_open_count）
+    const adminAttention = isAuthenticated && isAdmin ? imageModerationOpenCount(currentUser) : 0;
     const { user: sessionUser } = useAuth();
     const accountUser = sessionUser || currentUser;
     const accountAvatarSrc = resolveAvatarUrl(isAuthenticated ? accountUser : null, backendUrl, {
@@ -1280,7 +1283,7 @@ export default function MapUI(props) {
     const moreMenuEntries = [
         iosApp && { id: 'alongRoute', title: t('map:ui.alongRoute'), symbol: sfSymbol('alongRoute'), ...nativeIcon('expanded.panel.icons.alongRoute'), disabled: !mapReady, run: openAlongRoute },
         onOpenDinners && { id: 'dinners', title: t('map:ui.dinners'), symbol: sfSymbol('dinners'), ...nativeIcon('expanded.panel.icons.dinners'), run: onOpenDinners },
-        isAdmin && { id: 'admin', title: t('map:ui.admin'), symbol: sfSymbol('admin'), ...nativeIcon('expanded.panel.icons.admin'), run: onOpenAdmin },
+        isAdmin && { id: 'admin', title: t('map:ui.admin'), symbol: sfSymbol('admin'), ...nativeIcon('expanded.panel.icons.admin'), badge: adminAttention ? 'dot' : undefined, run: onOpenAdmin },
         { id: 'guide', title: t('map:onboarding.menuEntry'), symbol: sfSymbol('guide'), ...nativeIcon('expanded.panel.icons.guide'), run: openOnboarding },
         onOpenFeedback && { id: 'feedback', title: t('feedback:menuEntry'), symbol: sfSymbol('feedback'), ...nativeIcon('expanded.panel.icons.feedback'), run: onOpenFeedback }
     ].filter(Boolean);
@@ -3178,6 +3181,7 @@ export default function MapUI(props) {
                                 <Button variant="menu" full role="menuitem" style={{ minHeight: 48 }} onClick={() => runMobileMoreAction(onOpenAdmin)}>
                                     <SkinIcon slot="expanded.panel.icons.admin" size={22} style={panelIconStyle} />
                                     {t('map:ui.admin')}
+                                    {adminAttention > 0 && <span aria-hidden="true" className="fm-red-dot" style={{ marginLeft: 'auto' }} />}
                                 </Button>
                             )}
                             <Button variant="menu" full role="menuitem" style={{ minHeight: 48 }} onClick={openOnboarding}>
@@ -3250,9 +3254,12 @@ export default function MapUI(props) {
                     >
                         <SkinOrnaments prefix="toolbar" />
                         <Button data-tour="more" onClick={toggleMobileMore} aria-pressed={mobileMoreOpen} style={{ ...mobileNavButtonStyle, color: mobileMoreOpen ? toolbarSelectedColor : mobileNavButtonStyle.color }}>
-                            <SkinIcon slot="toolbar.icons.more" size={24}>
-                                <span className="material-symbols-outlined" style={{ fontSize: 24 }}>more_horiz</span>
-                            </SkinIcon>
+                            <span style={{ position: 'relative', display: 'inline-flex' }}>
+                                <SkinIcon slot="toolbar.icons.more" size={24}>
+                                    <span className="material-symbols-outlined" style={{ fontSize: 24 }}>more_horiz</span>
+                                </SkinIcon>
+                                {adminAttention > 0 && <span aria-hidden="true" className="fm-red-dot fm-red-dot--corner" />}
+                            </span>
                             <span>{t('common:action.more')}</span>
                         </Button>
                         <Button data-tour="journey" onClick={() => runMobileMoreAction(props.onOpenJourney)} disabled={authPending} aria-label={t('map:ui.openDiary')} style={mobileNavButtonStyle}>

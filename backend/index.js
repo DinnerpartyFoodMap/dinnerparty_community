@@ -234,6 +234,7 @@ app.use('/_AMapService', require('./modules/maps/services/amapSearchBudget').cre
 app.use(require('./http/middleware/jsonCompression').jsonCompression());
 
 app.use('/api/rooms', roomsRouter);
+app.use('/internal/oss-moderation', require('./modules/media/routes/ossModerationCallback'));
 app.use('/api/journeys', express.json({ limit: '256kb' }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -288,11 +289,20 @@ app.post('/diagnostics/client-auth', (req, res) => {
 // so they can be cached forever. With IMAGE_STORAGE=oss, files that are no longer
 // on local disk redirect to the same name on OSS (old App builds, shared links).
 const imageStorage = require('./modules/media/services/imageStorage');
+imageStorage.validateQuarantinePrefix();
 const imageStorageErrors = imageStorage.configErrors();
 if (imageStorageErrors.length) {
     logger.error('Image storage misconfigured; uploads will fail', { errors: imageStorageErrors });
 }
-app.use('/uploads', express.static(imageStorage.LOCAL_UPLOAD_DIR, { maxAge: '365d', immutable: true }));
+app.use('/uploads', (req, res, next) => {
+    if (imageStorage.isOssEnabled()) {
+        const key = imageStorage.objectKeyForUrl(`/uploads${req.path}`);
+        if (require('./modules/media/services/imageReferences').isRemovedObject(key)) {
+            return res.set('Cache-Control', 'no-store').status(404).end();
+        }
+    }
+    return next();
+}, express.static(imageStorage.LOCAL_UPLOAD_DIR, { maxAge: '365d', immutable: true }));
 app.get('/uploads/*', (req, res, next) => {
     const target = imageStorage.legacyRedirectUrl(req.params[0]);
     if (!target) return next();
@@ -314,6 +324,7 @@ app.use("/api/admin/notices", requireAuth, adminNoticesRouter);
 app.use(["/admin/exhibitions", "/api/admin/exhibitions"], requireAuth, require('./modules/admin/routes/adminExhibitions'));
 app.use("/admin/skin-codes", requireAuth, require('./modules/admin/routes/adminSkinCodes'));
 app.use("/admin/feedback", requireAuth, require('./modules/admin/routes/adminFeedback'));
+app.use('/admin/image-moderation', require('./modules/admin/routes/adminImageModeration'));
 app.use("/admin/taste-axes", requireAuth, require('./modules/admin/routes/adminTasteAxes'));
 app.use('/admin', require('./modules/admin/routes/adminTags'));
 

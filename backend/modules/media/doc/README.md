@@ -31,3 +31,17 @@ flowchart TD
 | 历史迁移 | 预演、备份、显式 apply、幂等 | 启动时自动重写历史数据不便审核与回滚 |
 
 维护命令见 [运维目录](../../../scripts/doc/README.md)，案例见 [TEST_CASES.md](TEST_CASES.md)。历史 `2eadd01`、`d285076`；待办 MED-01 见 [清单](../../../doc/HISTORY_AND_TODO.md)。
+
+## 违规检测与上传者
+
+地点图片和头像上传成功后写 `ImageUpload`，包括对象键、住民 UUID、请求编号和写入字节数。注销后可用 UUID 追溯，记录里没有 IP。本地上传使用 `local/` 键。历史 OSS 引用里的旧域名和 `/uploads/` 路径按相同 OSS 对象键处理。打卡照片、反馈截图和日记图片沿用各自的 SQLite 存储。
+
+1. 配好 OSS 图片存储，按 `.env.example` 给 RAM 授权。隔离目录 `OSS_QUARANTINE_PREFIX` 默认 `food-removed/`，与业务前缀 `food/` 分开。
+2. 进入阿里云「内容安全 → OSS 违规检测 2.0 → 消息通知」，添加 `https://www.dinnerparty.cc/backend/internal/oss-moderation/<token>`。生成 URL 安全的 `OSS_MODERATION_CALLBACK_TOKEN` 并填入路径，复制控制台 Seed 到 `OSS_MODERATION_SEED`，填入 `OSS_MODERATION_ACCOUNT_UID`（主账号 UID）。消息选择仅推送有风险的结果。
+3. 在增量任务和存量任务中选择图片检测，将对象范围限定为 `food/` 并排除隔离目录。关闭自动冻结，管理员在后台人工处理。使用自定义 `OSS_PREFIX` 的部署填写对应目录。
+4. 先用控制台测试推送验 checksum。`OSS_MODERATION_CHECKSUM=sha256` 直接对 `UID + Seed + content` 求摘要。若控制台样本使用 HMAC，将配置切换为 `hmac-sha256`，使用 Seed 作密钥，仍对同一字符串计算。使用预期 Bucket 和前缀的样本核对管理端已接收，再启动存量扫描。[增量检测与回调](https://help.aliyun.com/en/document_detail/2804490.html)
+5. 上线验收时在已配置 ESA 的环境先预览 `npm run esa:purge -- --url <公开图片地址>`，再加 `--send` 发送并核对任务和带查询参数的缩略图。`purged` 表示 ESA 已接收刷新任务，以 `cdn_task_id` 查询处理结果。代码发送 `Type=ignoreParams` 和单个 JSON 字符串形式的 `Content` 查询参数。[接口参考](https://www.alibabacloud.com/help/zh/edge-security-acceleration/esa/api-esa-2024-09-10-purgecaches)
+
+回调保存原始 `content`，按阿里云请求编号或内容摘要去重。每个对象归并成一项标记。管理员移除时在事务中清理业务引用，复制原图到私有隔离目录后删除原对象，再请求 ESA 刷新。移动或刷新失败时可重试移除。管理员缩略图使用带签名的 OSS 读取。已有的浏览器本地 immutable 缓存由浏览器管理。[ESA 缓存排查](https://www.alibabacloud.com/help/en/edge-security-acceleration/esa/user-guide/the-resources-accessed-after-using-the-esa-refresh-warm-up-function-are-not-updated)
+
+历史归属可通过 `npm run images:uploaders` 预览。实时上传、当前头像和唯一命中的请求日志查到的住民显示为已确认，修订、申请和创建者记录显示为线索。

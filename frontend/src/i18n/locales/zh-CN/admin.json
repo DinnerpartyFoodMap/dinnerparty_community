@@ -307,8 +307,10 @@
       "exhibitions": "展会",
       "skinCodes": "角色与皮肤兑换码",
       "feedback": "住民反馈",
-      "tags": "标签管理"
-    }
+      "tags": "标签管理",
+      "imageModeration": "图片违规检测"
+    },
+    "sectionWithCount": "{{title}}（{{count}} 待处理）"
   },
   "noticeColors": {
     "blue": "隙间蓝",
@@ -574,5 +576,109 @@
       "revoked": "已解绑",
       "expired": "已过期"
     }
+  },
+  "imageModeration": {
+    "title": "图片违规检测",
+    "intro": "阿里云内容安全扫描 OSS 上的地点图片和头像，检出有风险的图会出现在这里。移除后，图片会从地点和头像里删掉，原图移到只有管理员能看到的隔离目录，同时刷新 CDN 缓存。",
+    "notConfigured": "还没完成阿里云图片检测的回调配置，暂时收不到检测结果。",
+    "status": {
+      "open": "待处理",
+      "removed": "已移除",
+      "dismissed": "误报",
+      "all": "全部"
+    },
+    "statusFilter": "处理状态",
+    "tabWithCount": "{{label}}（{{count}}）",
+    "riskFilter": "风险等级",
+    "riskAll": "全部风险",
+    "risk": {
+      "high": "高风险",
+      "medium": "中风险",
+      "low": "低风险"
+    },
+    "kindFilter": "图片类型",
+    "kind": {
+      "all": "全部类型",
+      "place": "地点图片",
+      "avatar": "头像"
+    },
+    "refresh": "刷新",
+    "loading": "正在读取检测结果……",
+    "loadFailed": "读取失败：{{message}}",
+    "retry": "重试",
+    "empty": "暂时没有需要处理的图片",
+    "emptyOther": "没有记录",
+    "requestFailed": "操作失败，请稍后重试",
+    "labelGroups": {
+      "sexual": "色情低俗",
+      "political": "涉政",
+      "violent": "暴恐血腥",
+      "contraband": "违禁品",
+      "inappropriate": "不良内容",
+      "religion": "宗教",
+      "promotion": "广告引流"
+    },
+    "noLabels": "没有标签详情",
+    "seen": "首次检出 {{time}}",
+    "seenTimes": "首次检出 {{time}} · 共 {{count}} 次",
+    "uploader": "上传者",
+    "relatedUser": "相关住民（不确定是上传者）",
+    "uploaderUnknown": "上传者未知",
+    "deletedUser": "已注销",
+    "source": {
+      "upload": "上传记录",
+      "avatar_current": "当前头像",
+      "log_match": "按请求日志匹配",
+      "revision": "按地点修改记录推断",
+      "request": "按修改申请推断",
+      "creator_guess": "按地点创建者推断（可能不准）"
+    },
+    "requestId": "请求编号 {{id}}",
+    "copy": "复制",
+    "copied": "已复制",
+    "copyFailed": "复制失败",
+    "copyUrl": "复制图片地址",
+    "usedBy": "用到这张图：",
+    "avatarOf": "{{username}} 的当前头像",
+    "unused": "没有地点或头像在用这张图",
+    "placeField": {
+      "exterior_images": "外观图",
+      "menu_images": "菜单图"
+    },
+    "highRiskHidden": "高风险图片，点击查看",
+    "showImage": "点击查看",
+    "hideImage": "重新隐藏",
+    "imageAlt": "被检出的图片",
+    "imageLoading": "图片读取中",
+    "imageFailed": "图片读取失败",
+    "actions": {
+      "remove": "移除图片",
+      "dismiss": "标为误报",
+      "reopen": "重新打开",
+      "retry": "重试",
+      "ban": "封禁上传者"
+    },
+    "confirmRemove": {
+      "places": "移除这张图片？会从 {{count}} 个地点里删掉它，原图移到隔离目录，只有管理员能看到。",
+      "avatar": "移除这张图片？会清空这位住民的头像，原图移到隔离目录，只有管理员能看到。",
+      "both": "移除这张图片？会从 {{count}} 个地点和这位住民的头像里删掉它，原图移到隔离目录，只有管理员能看到。",
+      "unused": "现在没有地点或头像在用这张图。移除后原图移到隔离目录，只有管理员能看到。"
+    },
+    "confirmRemoveLabel": "移除",
+    "removedTip": "已移除",
+    "retriedTip": "已重试，请看最新状态",
+    "dismissedTip": "已标为误报",
+    "reopenedTip": "已重新打开",
+    "bannedTip": "已封禁",
+    "handledBy": "{{status}} · {{name}} · {{time}}",
+    "removalDone": "原图已不在公开目录，CDN 缓存已刷新。",
+    "issues": {
+      "moveFailed": "原图还没移到隔离目录，外网仍能打开。请点「重试」。",
+      "cdnFailed": "CDN 缓存还没刷新成功，旧链接可能还能打开。请点「重试」，或复制地址到 ESA 控制台手动刷新。",
+      "cdnNotConfigured": "没有配置 ESA 自动刷新，CDN 上可能还留着这张图。请复制地址，到 ESA 控制台的「刷新缓存」里按 URL 刷新，并选「忽略参数」，连带清掉缩略图。"
+    },
+    "prevPage": "上一页",
+    "nextPage": "下一页",
+    "pageInfo": "第 {{page}} / {{total}} 页"
   }
 }

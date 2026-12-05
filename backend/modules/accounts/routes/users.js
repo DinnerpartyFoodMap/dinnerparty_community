@@ -22,7 +22,10 @@ const { reverseGeocodeCity } = require('../../maps/services/amapRegeo');
 const { getUserProfile, saveProfileWidgets, rejectedPlaceCount, attentionPlaceCount } = require('../services/userProfile');
 const { avatarColumns, withAvatarFields, cleanupAvatarImage } = require('../services/userAvatar');
 const { requireWritableUser } = require('../services/userAccess');
-const { saveAvatarImage } = require('../../media/services/imageStorage');
+const { saveAvatarImage, objectKeyForUrl } = require('../../media/services/imageStorage');
+const { recordImageUpload } = require('../../media/services/imageUploads');
+const { isRemovedObject } = require('../../media/services/imageReferences');
+const { hasPermission } = require('../../admin/services/adminPermissions');
 const { getFavoriteCollection } = require('../../preferences/services/favoriteCollection');
 const { setSelfLevel, userTasteAxes } = require('../../preferences/services/tasteAxes');
 const { viewerRelation, setBlocked } = require('../services/userRelations');
@@ -699,7 +702,11 @@ router.get('/me', requireAuth, (req, res) => {
     } catch (error) { res.locals.unhandledError = error; }
     try { phoneMasked = phoneVerification.maskPhone(phoneVerification.userPhone(req.user.id)); } catch (error) { res.locals.unhandledError = error; }
     const { bound } = qqBindings.boundStatus(req.user.id);
-    res.json({ user: { ...req.user, rejected_place_count: rejected, attention_place_count: attention, phone_masked: phoneMasked, qq_bot_bound: bound } });
+    const user = { ...req.user, rejected_place_count: rejected, attention_place_count: attention, phone_masked: phoneMasked, qq_bot_bound: bound };
+    if (hasPermission(req.user, 'manage_places')) {
+        user.image_moderation_open_count = require('../../media/services/imageModerationAdmin').openCount();
+    }
+    res.json({ user });
 });
 
 // 换绑 / 绑定手机号：只验证新号码（不验证旧号码），一个手机号只能绑定一位住民。
@@ -938,6 +945,9 @@ router.put('/me/location', requireAuth, (req, res) => {
 
 const replaceAvatar = db._raw.transaction((userId, avatarUrl) => {
     const current = requireWritableUser(userId);
+    if (isRemovedObject(objectKeyForUrl(avatarUrl))) {
+        throw Object.assign(new Error('头像图片已被移除'), { status: 409, publicMessage: '头像图片已被移除' });
+    }
     db._raw.prepare('UPDATE User SET avatar_url = ?, avatar_blob = NULL WHERE id = ?').run(avatarUrl, userId);
     return current.avatar_url;
 });
@@ -960,6 +970,7 @@ router.put('/me/avatar', requireAuth, upload.single('avatar'), async (req, res) 
     let avatarUrl;
     try {
         avatarUrl = await saveAvatarImage(buffer);
+        recordImageUpload({ url: avatarUrl, userId: req.user.id, kind: 'avatar', requestId: req.requestId, bytes: buffer.length });
     } catch (error) {
         res.locals.unhandledError = error;
         if (error.code === 'AVATAR_STORAGE_UNAVAILABLE') {

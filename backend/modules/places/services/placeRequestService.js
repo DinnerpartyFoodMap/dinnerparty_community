@@ -1,6 +1,7 @@
 const { db } = require('../../../infrastructure/database');
 const { insertAdminAction } = require('../../admin/services/adminAudit');
 const { normalizeImageUrls } = require('../../media/services/imageUrls');
+const { filterRemovedImageUrls } = require('../../media/services/imageReferences');
 const { normalizePlaceCoordinates, normalizePlaceDescription, checkPlaceDescriptionMinLength, placeDescriptionChanged } = require('./placeService');
 const { normalizeCategoryList, PLACE_CATEGORY_MAX_LENGTH } = require('./categoryMerges');
 const { isPublicPlace } = require('./placeVisibility');
@@ -52,10 +53,10 @@ const createTransaction = db._raw.transaction(({ placeId, requesterId, proposed,
         ...coordinates.value,
         ...description,
         ...(proposed.exterior_images !== undefined
-            ? { exterior_images: normalizeImageUrls(proposed.exterior_images) }
+            ? { exterior_images: filterRemovedImageUrls(normalizeImageUrls(proposed.exterior_images)) }
             : {}),
         ...(proposed.menu_images !== undefined
-            ? { menu_images: normalizeImageUrls(proposed.menu_images) }
+            ? { menu_images: filterRemovedImageUrls(normalizeImageUrls(proposed.menu_images)) }
             : {})
     };
     const intent=require('./placeEditRating').prepareEditRating(requesterId,Number(placeId),{rating,noExperience});

@@ -6,6 +6,7 @@ const requireAdmin = require("../../admin/middleware/adminAuth");
 const { insertAdminAction } = require("../../admin/services/adminAudit");
 const { queuePlaceVectorSync } = require('../../preferences/services/placeVectorService');
 const { normalizeImageUrls } = require('../../media/services/imageUrls');
+const { filterRemovedImageUrls } = require('../../media/services/imageReferences');
 const { createPlaceRequest, PLACE_REQUEST_FIELDS } = require('../services/placeRequestService');
 const { resolveTagInput, wakeTagConsumers } = require('../services/placeTags');
 const { normalizePlaceCoordinates, normalizePlaceDescription } = require('../services/placeService');
@@ -109,7 +110,7 @@ const reviewPlaceRequestTransaction = db._raw.transaction(({ id, action, adminId
     if (tags) proposed.category = tags.value;
     const values = keys.map((key) => {
         if (['exterior_images', 'menu_images'].includes(key)) {
-            return proposed[key] ? JSON.stringify(normalizeImageUrls(proposed[key])) : null;
+            return proposed[key] ? JSON.stringify(filterRemovedImageUrls(normalizeImageUrls(proposed[key]))) : null;
         }
         return proposed[key];
     });

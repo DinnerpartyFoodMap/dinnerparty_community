@@ -14,6 +14,7 @@ Object.assign(process.env, {
 });
 delete process.env.PLACE_MODERATION_MAX_CHECKS;
 require.cache[require.resolve('../../infrastructure/redis')] = { exports: { isReady: () => false } };
+require('../helpers/localRatingSummaries').useLocalRatingSummaries();
 
 const express = require('express');
 const jwt = require('jsonwebtoken');

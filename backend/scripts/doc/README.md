@@ -7,6 +7,8 @@
 | accounts | add_user / set_hashed_password | 旧开发工具含固定账号配置，会写 User；不纳入测试，不用于生产，见 ACC-02 |
 | images | repair_place_images | `npm run images:repair` 预演；`-- --apply` 才写入；drop-missing 有比例保护 |
 | images | migrate_uploads_to_oss | `npm run images:migrate-oss` 预演；`-- --apply` 上传、备份并按参数改库；不要当测试运行 |
+| images | backfill_image_uploaders | `npm run images:uploaders` 预览各归属来源、歧义和未知数，`-- --apply` 写入更高可信度的归属。`--logs <目录>` 指定应用日志目录，`--list-oss` 额外列出扫描前缀内的对象，需要 `oss:ListObjects` |
+| images | purge_esa_image | `npm run esa:purge -- --url <公开地址>` 打印请求参数，`--send` 才实际请求 ESA 并打印任务编号 |
 | places | check_place_coordinates | `npm run places:check-coordinates` 只读：列出地图无法显示的地点坐标（纬度超出 ±85.0511° 等）和提议坐标无效的待审核申请，有问题时退出码 2；不改库 |
 | places | fill_place_regions | `npm run places:regions` 一次补齐没查过或坐标变了的地点的省 / 市 / 区（高德逆地理编码，需 `AMAP_WEB_SERVICE_KEY`，写 `PlaceRegion`，不改 `Place`）；`-- --dry-run` 只统计；结束时列出坐标被高德拒绝的地点。后端运行时后台也会慢慢补，见 [地点文档](../../modules/places/doc/README.md) |
 | places | tag_migration | `tags:export` 导出草稿，`tags:apply` 预览和执行草稿，`tags:rollback` 按批次回滚，参数及运行顺序见 [地点标签迁移](../../modules/places/doc/README.md#标签迁移) |

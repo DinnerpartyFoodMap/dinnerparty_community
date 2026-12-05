@@ -18,6 +18,7 @@ function withAvatarFields(row) {
 async function cleanupAvatarImage(url, userId) {
     if (!url) return;
     try {
+        if (await require('../../media/services/imageModerationAdmin').preserveFlaggedAvatar(url)) return;
         await removeAvatarImage(url);
     } catch (error) {
         logger.warn('Failed to delete avatar from OSS', { event: 'account.avatar.cleanup_failed', userId, url, error });

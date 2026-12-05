@@ -66,7 +66,8 @@ function sanitizeUrl(rawUrl) {
         for (const key of parsed.searchParams.keys()) {
             if (SENSITIVE_QUERY_KEY.test(key)) parsed.searchParams.set(key, '[REDACTED]');
         }
-        const pathname = parsed.pathname.replace(/^(\/api\/skins\/packs\/access\/)[^/]+(?=\/)/, '$1[REDACTED]');
+        const pathname = parsed.pathname.replace(/^(\/api\/skins\/packs\/access\/)[^/]+(?=\/)/, '$1[REDACTED]')
+            .replace(/^(\/(?:backend\/)?internal\/oss-moderation\/)[^/]+/i, '$1[REDACTED]');
         return `${pathname}${parsed.search}`;
     } catch (error) {
         return String(rawUrl || '/').slice(0, 2000);
@@ -143,6 +144,7 @@ function requestLogger(req, res, next) {
                 responseError: res.locals.responseError,
                 error: res.locals.unhandledError
             };
+            if (res.locals.suppressRequestWarning && [403, 404, 429].includes(res.statusCode)) return;
             if (res.statusCode >= 500) logger.error('HTTP request completed with server error', fields);
             else if (res.statusCode >= 400) logger.warn('HTTP request completed with client error', fields);
             else if (durationMs >= slowRequestMs) logger.warn('Slow HTTP request completed', fields);

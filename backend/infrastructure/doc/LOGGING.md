@@ -45,6 +45,14 @@ npm run logs -- --level error --limit 200 --json
 
 正常请求默认只写一条完成日志；错误只进入 `error-*`，不会再在 `app-*` 中重复。每条请求日志都带 IP 和（已知时的）源端口，认出用户后还会自动带用户 UUID：必须登录的接口（`requireAuth`）、可选登录的接口（`attachViewer`：地点详情、列表、搜索、住民地点等）和带票据的地图明细瓦片都算，2026-11-18 之前可选登录的请求只有 IP。地图明细瓦片的票据参数 `t` 与坐标、搜索词一样在路径里打码。
 
+## OSS 图片审核事件
+
+- `media.upload.saved` 记录 `objectKey`、`kind`、`bytes`，并通过请求上下文记录住民 UUID 和请求编号。`media.upload.record_failed` 记录归属行写入失败。
+- `media.moderation.callback_rejected` 记录回调验签或路径密钥拒绝，按来源 IP 限频。`media.moderation.callback_ignored` 记录超出本站 Bucket 或前缀的结果，`media.moderation.scan_failed` 记录扫描失败。访问日志遮盖回调路径密钥。
+- `media.moderation.move_failed`、`media.moderation.cdn_failed` 记录隔离和刷新失败。`media.removed_image_dropped` 记录写入地点图片字段时被筛掉的对象键。
+
+回填读取 `app-YYYY-MM-DD.log` 及滚动分片里的 `http.request.completed`。`timestamp` 由 `Date.toISOString()` 生成，保留毫秒，`durationMs` 精确至十分之一毫秒。站点反代剥离 `/backend` 后，应用记录的上传路径是 `/upload`，默认的静态资源过滤前缀 `/uploads` 与它不匹配。
+
 ## 客户端源端口
 
 运营商 NAT 后很多人共用一个 IP，追溯到人需要 IP + 源端口 + 时间。`http/middleware/requestLogger.js` 的 `port` 取值：

@@ -3,6 +3,7 @@ const router = express.Router();
 const multer = require('multer');
 const logger = require('../../../infrastructure/logger');
 const imageStorage = require('../services/imageStorage');
+const { recordImageUpload } = require('../services/imageUploads');
 
 // 先收进内存，校验真实格式后再写本地或 OSS
 const upload = multer({
@@ -38,6 +39,7 @@ router.post('/', (req, res) => {
         try {
             // 本地模式返回 /uploads/... 相对地址，OSS 模式返回完整地址（前端两种都兼容）
             const url = await imageStorage.saveImage(prepared.buffer, prepared.format);
+            if (req.user) recordImageUpload({ url, userId: req.user.id, kind: 'place', requestId: req.requestId, bytes: prepared.buffer.length });
             res.json({ url });
         } catch (error) {
             logger.error('Image upload failed', {
