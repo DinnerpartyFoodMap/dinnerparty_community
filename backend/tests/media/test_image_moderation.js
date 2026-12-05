@@ -263,7 +263,7 @@ async function main() {
     const target = key.replace('food/', 'food-removed/');
     assert.deepEqual(cloud.copied[0], { source: key, target, acl: 'private' });
     assert.equal(cloud.objects.has(key), false);
-    assert.equal(cloud.purges.at(-1).Type, 'ignoreParams');
+    assert.equal(cloud.purges.at(-1).Type, 'ignoreparams');
     assert.deepEqual(JSON.parse(cloud.purges.at(-1).Content), { IgnoreParams: [imageUrl] });
     const { Signature, ...signed } = cloud.purges.at(-1);
     assert.equal(Signature, require('../../infrastructure/aliyunSms').signRpcRequest('POST', signed, 'fake-secret'));

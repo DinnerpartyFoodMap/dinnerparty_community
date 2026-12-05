@@ -918,7 +918,7 @@ async function main() {
         assert.equal(cloud.log.purges.length, purgesBefore + 1);
         const purge = cloud.log.purges.at(-1);
         assert.equal(purge.Action, 'PurgeCaches');
-        assert.equal(purge.Type, 'ignoreParams');
+        assert.equal(purge.Type, 'ignoreparams');
         assert.deepEqual(JSON.parse(purge.Content), { IgnoreParams: [victim.url] });
         const { Signature, ...signed } = purge;
         assert.equal(Signature, signRpcRequest('POST', signed, 'fake-access-key-secret'));

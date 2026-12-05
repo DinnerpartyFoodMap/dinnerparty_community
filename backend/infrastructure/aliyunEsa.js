@@ -19,7 +19,8 @@ function purgeParams(siteId, url) {
     target.search = '';
     target.hash = '';
     return {
-        Action: 'PurgeCaches', Version: '2024-09-10', SiteId: siteId, Type: 'ignoreParams',
+        // 接口的取值表写作全小写 ignoreparams；驼峰写法会被拒绝（InvalidType）
+        Action: 'PurgeCaches', Version: '2024-09-10', SiteId: siteId, Type: 'ignoreparams',
         Content: JSON.stringify({ IgnoreParams: [target.href] }), Force: 'true'
     };
 }
