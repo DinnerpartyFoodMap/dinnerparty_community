@@ -167,7 +167,8 @@ async function main() {
         const target = addTag('新店标签');
         applyTagDecision(sql, merged, { status: 'merged', target_id: target, keep_as_term: true });
         await call('/categories', { method: 'POST', user: 'owner', body: { name: '屏蔽词' }, status: 400 });
-        await call('/admin/tags', { user: 'komachi', status: 403 });
+        await call('/admin/tags', { user: 'owner', status: 403 });
+        await call('/admin/tags', { user: 'komachi' });
         await call('/admin/tags', { user: 'youmu' });
         const mixedTags = '快餐, 招牌锅法, 隐藏菜名, 屏蔽词, 旧别名';
         const create = await call('/places', { method: 'POST', user: 'admin', body: {

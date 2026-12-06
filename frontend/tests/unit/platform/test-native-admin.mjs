@@ -231,8 +231,8 @@ console.log('Native admin session tests passed.');
         for (const admin_level of ['YOUMU', 'KOMACHI']) {
             const rows = createNativeAdminController({ backendUrl: 'https://api.example.com', token: 't', user: { id: 1, admin_level } }).dashboard().sections[0].rows;
             assert.ok(rows.some((row) => row.id === 'venues'), `${admin_level} sees venues`);
-            // 标签管理（manage_tags）只有幽幽子、妖梦
-            assert.equal(rows.some((row) => row.id === 'tags'), admin_level === 'YOUMU', `${admin_level} tags section`);
+            // 标签管理（manage_tags）三个等级都有
+            assert.ok(rows.some((row) => row.id === 'tags'), `${admin_level} tags section`);
         }
         const picked = [];
         const venueAdmin = createNativeAdminController({

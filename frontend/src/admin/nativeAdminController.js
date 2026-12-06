@@ -46,10 +46,10 @@ const SECTION_SYMBOLS = {
 // 皮肤兑换码不在 iOS 后台里管理（App 内不出现兑换码，见 App Store 3.1.1），在网页后台生成。
 // 展会场馆走 manage_places，三个等级都有。
 function sectionPermissions(level) {
-  // tags：后端 manage_tags，只有 YUYUKO、YOUMU
+  // tags：后端 manage_tags，三个等级都有
   if (level === 'YUYUKO') return ['users', 'places', 'venues', 'tags', 'tasteAxes', 'qqWhitelist', 'notices', 'exhibitions', 'feedback', 'audit'];
   if (level === 'YOUMU') return ['generalUsers', 'places', 'venues', 'tags', 'tasteAxes', 'qqWhitelist', 'notices', 'exhibitions', 'feedback', 'audit'];
-  return ['generalUsers', 'places', 'venues', 'tasteAxes', 'feedback', 'audit'];
+  return ['generalUsers', 'places', 'venues', 'tags', 'tasteAxes', 'feedback', 'audit'];
 }
 
 function formatTime(value) {

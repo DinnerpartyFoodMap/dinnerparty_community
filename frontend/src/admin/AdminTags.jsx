@@ -9,7 +9,7 @@ import { TASTE_AXES, axisLabel } from '../profile/tasteAxes';
 import { t } from '../i18n/index.js';
 import { TAG_STATUS_TABS, decisionsFor, previewText, tagSubtitle, tagTabTitle } from './adminTagsModel.js';
 
-// 标签管理（后端 /admin/tags*，权限 manage_tags，只有幽幽子、妖梦；说明见 backend modules/admin/doc/README.md）：
+// 标签管理（后端 /admin/tags*，权限 manage_tags，三个等级都有；说明见 backend modules/admin/doc/README.md）：
 // 待审的新词、公开标签、只作搜索词、已并入、屏蔽五个分栏；每个决定先预览影响（改几家店的标签、几家的口味轴、几家要重抽搜索档案）再确认。
 // 「按词查店」分栏管理每家店的搜索词（删掉的词后台不会再加回来）。
 const TERMS_TAB = 'terms';

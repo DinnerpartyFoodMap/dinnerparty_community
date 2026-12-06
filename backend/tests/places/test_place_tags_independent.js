@@ -726,9 +726,9 @@ async function verifyAdminListAndPermissions() {
     assert.deepEqual(firstPending.data.items[0].submitters.map((user) => user.username),
         ['independent-owner', 'independent-other']);
     await expectStatus('/admin/tags', { user: USER.youmu }, 200);
-    const forbidden = await expectStatus('/admin/tags', { user: USER.komachi }, 403);
+    await expectStatus('/admin/tags', { user: USER.komachi }, 200);
+    const forbidden = await expectStatus('/admin/tags', { user: USER.owner }, 403);
     assert.equal(forbidden.data.code, 'ADMIN_FORBIDDEN');
-    await expectStatus('/admin/tags', { user: USER.owner }, 403);
     await expectStatus('/admin/tags', {}, 401);
     await expectStatus('/admin/tags?status=nope', { user: USER.admin }, 400);
 
@@ -778,7 +778,7 @@ async function verifyAdminListAndPermissions() {
         method: 'POST', user: USER.admin, body: { name: '缺口味轴标签' }
     }, 400);
     await expectStatus('/admin/tags', {
-        method: 'POST', user: USER.komachi, body: { name: '小町不能建', axes: [] }
+        method: 'POST', user: USER.owner, body: { name: '住民不能建', axes: [] }
     }, 403);
 
     const updated = await expectStatus(`/admin/tags/${created.data.id}`, {
@@ -790,7 +790,7 @@ async function verifyAdminListAndPermissions() {
     assert.equal(sql.prepare('SELECT action FROM AdminAudit ORDER BY rowid DESC LIMIT 1').get().action, 'tag-update');
     await expectStatus(`/admin/tags/${created.data.id}`, { method: 'PUT', user: USER.admin, body: {} }, 400);
     await expectStatus(`/admin/tags/${created.data.id}`, { method: 'PUT', user: USER.admin, body: { sort_order: 1.5 } }, 400);
-    await expectStatus(`/admin/tags/${created.data.id}`, { method: 'PUT', user: USER.komachi, body: { sort_order: 1 } }, 403);
+    await expectStatus(`/admin/tags/${created.data.id}`, { method: 'PUT', user: USER.owner, body: { sort_order: 1 } }, 403);
 }
 
 async function verifyPreviewDecisionAndAliases() {
@@ -983,7 +983,8 @@ async function verifyAdminSearchTerms() {
     assert.ok(search.data.items.every((item) => item.count === 1 && item.places[0].place_id === place));
     assert.ok(!search.data.items.some((item) => item.term === '已删反查'));
     assert.ok(!(await expectStatus('/admin/search-terms?q=公开分类', { user: USER.admin }, 200)).data.items.some((item) => item.term === '公开分类词'));
-    await expectStatus('/admin/search-terms', { user: USER.komachi }, 403);
+    await expectStatus('/admin/search-terms', { user: USER.komachi }, 200);
+    await expectStatus('/admin/search-terms', { user: USER.owner }, 403);
 
     const all = await expectStatus(`/admin/places/${place}/search-terms`, { user: USER.admin }, 200);
     assert.deepEqual(all.data.items.map((item) => item.term).sort(), ['公开分类词', '反查乙', '反查菜单', '反查甲', '已删反查'].sort());
