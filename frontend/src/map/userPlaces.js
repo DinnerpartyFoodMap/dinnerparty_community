@@ -1,4 +1,5 @@
-// 按住民筛选（地点卡片点“最近修改”的名字）：卡片上的住民、列表文案与操作、iOS 原生列表面板快照（纯函数，纳入 test:map）。
+// 地点卡片“最近修改”的住民（点名字打开住民主页），以及按住民筛选（住民主页“我创建的地点 · 查看全部”）：
+// 列表文案与操作、iOS 原生列表面板快照（纯函数，纳入 test:map）。
 // 筛选状态由 MapView 持有：{ user: { id, name }, status: 'loading'|'ready'|'error', places, total, relation, error }，
 // relation 来自 GET /users/:id/places（self：就是自己；blocked：已屏蔽 TA，此时不列出地点；can_block：已登录且不是自己）。
 import { t } from '../i18n/index.js';

@@ -8,6 +8,8 @@ import {
     normalizeComment,
     commentLength,
     commentProblem,
+    commentProblemText,
+    commentSubmitPlan,
     readPlaceComments,
     myComment,
     commentStatusNote,
@@ -50,6 +52,122 @@ check('commentProblem enforces 2 non-space characters and 200 code points', () =
     assert.equal(commentProblem('😀'.repeat(200)), null);
     assert.equal(commentProblem('😀'.repeat(201)), 'long');
     assert.equal(commentProblem('a' + ' '.repeat(300) + 'b'), null, 'a whitespace run folds to one space');
+});
+
+check('commentProblemText returns the fixed copy for each submit problem', () => {
+    assert.equal(commentProblemText('rating'), localeText('map:placeComments.form.ratingRequired'));
+    assert.equal(commentProblemText('rating'), '请选择你的评价');
+    assert.equal(commentProblemText('short'), localeText('map:placeComments.form.tooShort', { min: COMMENT_MIN_LENGTH }));
+    assert.equal(commentProblemText('long'), localeText('map:placeComments.form.tooLong', { max: COMMENT_MAX_LENGTH }));
+    assert.equal(commentProblemText(null), '');
+    assert.equal(commentProblemText(undefined), '');
+    assert.equal(commentProblemText('unknown'), '');
+});
+
+check('commentSubmitPlan refuses an empty new comment without a rating', () => {
+    const rating = { action: 'invalid', rateFirst: false, problem: 'rating' };
+    assert.deepEqual(commentSubmitPlan({ content: '', score: null }), rating);
+    assert.deepEqual(commentSubmitPlan({ content: '   \n\t ', score: null }), rating);
+    assert.deepEqual(commentSubmitPlan({ content: null, score: null }), rating);
+    assert.deepEqual(commentSubmitPlan({ content: undefined, score: undefined }), rating);
+    assert.deepEqual(commentSubmitPlan({ content: '   ', score: null, myScore: 4 }), rating,
+        'no saved comment: a rating-only form still needs a rating');
+    assert.deepEqual(commentSubmitPlan({ content: '', score: null, myScore: null, original: null }), rating);
+});
+
+check('commentSubmitPlan saves a rating-only change when the comment is empty', () => {
+    for (const score of [1, 2, 3, 4]) {
+        assert.deepEqual(commentSubmitPlan({ content: '', score, myScore: null }),
+            { action: 'rating', rateFirst: true, problem: null }, `new rating ${score}`);
+        assert.deepEqual(commentSubmitPlan({ content: '', score, myScore: score }),
+            { action: 'none', rateFirst: false, problem: null }, `unchanged rating ${score}`);
+        const other = 5 - score;
+        assert.deepEqual(commentSubmitPlan({ content: ' \n ', score, myScore: other }),
+            { action: 'rating', rateFirst: true, problem: null }, `changed rating ${other} -> ${score}`);
+    }
+});
+
+check('commentSubmitPlan clears an existing comment even without picking a rating', () => {
+    assert.deepEqual(commentSubmitPlan({ content: '', score: null, myScore: 4, original: '旧评论' }),
+        { action: 'clear', rateFirst: false, problem: null });
+    assert.deepEqual(commentSubmitPlan({ content: '   \n  ', score: null, myScore: 4, original: '旧评论' }),
+        { action: 'clear', rateFirst: false, problem: null });
+    assert.deepEqual(commentSubmitPlan({ content: '', score: 3, myScore: 4, original: '旧评论' }),
+        { action: 'clear', rateFirst: true, problem: null }, 'a changed rating is saved first');
+    assert.deepEqual(commentSubmitPlan({ content: '', score: 4, myScore: 4, original: '旧评论' }),
+        { action: 'clear', rateFirst: false, problem: null });
+    assert.deepEqual(commentSubmitPlan({ content: '', score: null, myScore: null, original: '旧评论' }),
+        { action: 'clear', rateFirst: false, problem: null }, 'clearing needs no rating');
+});
+
+check('commentSubmitPlan rejects short and long comments before checking the rating', () => {
+    const short = { action: 'invalid', rateFirst: false, problem: 'short' };
+    const long = { action: 'invalid', rateFirst: false, problem: 'long' };
+    assert.deepEqual(commentSubmitPlan({ content: '好', score: null }), short);
+    assert.deepEqual(commentSubmitPlan({ content: ' 好 ', score: 4, myScore: 4 }), short);
+    assert.deepEqual(commentSubmitPlan({ content: '😀', score: 4, myScore: 3 }), short, 'emoji counts as one code point');
+    assert.deepEqual(commentSubmitPlan({ content: '好', score: 4, myScore: 4, original: '旧评论' }), short);
+    assert.deepEqual(commentSubmitPlan({ content: 'a'.repeat(201), score: null }), long);
+    assert.deepEqual(commentSubmitPlan({ content: 'a'.repeat(201), score: 4, myScore: 4 }), long);
+    assert.deepEqual(commentSubmitPlan({ content: '😀'.repeat(201), score: 2, myScore: 4, original: null }), long);
+    assert.deepEqual(commentSubmitPlan({ content: 'a'.repeat(200), score: 4, myScore: 4 }),
+        { action: 'comment', rateFirst: false, problem: null },
+        'exactly 200 code points is allowed');
+});
+
+check('commentSubmitPlan needs a rating for a new non-empty comment', () => {
+    const rating = { action: 'invalid', rateFirst: false, problem: 'rating' };
+    assert.deepEqual(commentSubmitPlan({ content: '好吃', score: null }), rating);
+    assert.deepEqual(commentSubmitPlan({ content: '好吃', score: undefined }), rating);
+    assert.deepEqual(commentSubmitPlan({ content: '好吃', score: null, myScore: 4 }), rating,
+        'a saved rating does not count as the form selection');
+    assert.deepEqual(commentSubmitPlan({ content: '好吃', score: null, original: '旧评论' }), rating);
+    assert.deepEqual(commentSubmitPlan({ content: '好吃', score: null, original: '好吃' }), rating,
+        'the rating check comes before the unchanged-comment check');
+});
+
+check('commentSubmitPlan treats invalid score values as no selection', () => {
+    for (const score of [0, 5, -1, 2.5, '4', true, NaN]) {
+        const label = String(score);
+        assert.deepEqual(commentSubmitPlan({ content: '', score }),
+            { action: 'invalid', rateFirst: false, problem: 'rating' }, `empty content, score ${label}`);
+        assert.deepEqual(commentSubmitPlan({ content: '好吃', score }),
+            { action: 'invalid', rateFirst: false, problem: 'rating' }, `new comment, score ${label}`);
+        assert.deepEqual(commentSubmitPlan({ content: '', score, myScore: 4, original: '旧评论' }),
+            { action: 'clear', rateFirst: false, problem: null }, `clear, score ${label}`);
+        assert.deepEqual(commentSubmitPlan({ content: '好吃', score, myScore: 4, original: '好吃' }),
+            { action: 'invalid', rateFirst: false, problem: 'rating' }, `unchanged comment, score ${label}`);
+    }
+});
+
+check('commentSubmitPlan only submits a changed comment, including normalized comparison', () => {
+    assert.deepEqual(commentSubmitPlan({ content: '新评论', score: 4, myScore: null }),
+        { action: 'comment', rateFirst: true, problem: null });
+    assert.deepEqual(commentSubmitPlan({ content: '  新评论\n', score: 2, myScore: 4, original: '旧评论' }),
+        { action: 'comment', rateFirst: true, problem: null });
+    assert.deepEqual(commentSubmitPlan({ content: '新评论', score: 3, myScore: 3, original: '旧评论' }),
+        { action: 'comment', rateFirst: false, problem: null });
+    assert.deepEqual(commentSubmitPlan({ content: ' 新  评论 ', score: 3, myScore: 4, original: '新 评论' }),
+        { action: 'rating', rateFirst: true, problem: null },
+        'only whitespace differences still equal after normalization');
+    assert.deepEqual(commentSubmitPlan({ content: ' 好 吃 ', score: 3, myScore: 4, original: '好 吃' }),
+        { action: 'rating', rateFirst: true, problem: null },
+        'an unchanged normalized comment is not resubmitted');
+    assert.deepEqual(commentSubmitPlan({ content: ' 好 吃 ', score: 4, myScore: 4, original: ' 好\t吃 ' }),
+        { action: 'none', rateFirst: false, problem: null });
+});
+
+check('commentSubmitPlan is idempotent for the same form snapshot', () => {
+    const form = { content: '新评论', score: 2, myScore: 4, original: null };
+    assert.deepEqual(commentSubmitPlan(form), commentSubmitPlan({ ...form }));
+    assert.deepEqual(commentSubmitPlan(form),
+        { action: 'comment', rateFirst: true, problem: null });
+    // after the comment is saved, the next open prefills the saved values and submitting again does nothing
+    assert.deepEqual(commentSubmitPlan({ content: '新评论', score: 2, myScore: 2, original: '新评论' }),
+        { action: 'none', rateFirst: false, problem: null });
+    // after only the rating is saved and the comment is still empty, a second submit does nothing
+    assert.deepEqual(commentSubmitPlan({ content: '', score: 4, myScore: 4 }),
+        { action: 'none', rateFirst: false, problem: null });
 });
 
 check('readPlaceComments validates the array, filters empty content and normalizes fields', () => {

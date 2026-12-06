@@ -8,11 +8,13 @@ import CategorySelector from './CategorySelector';
 import ResponsivePanel from "../../components/overlay/ResponsivePanel";
 import { t } from "../../i18n/index.js";
 import { RATING_TIERS } from '../rating';
+import RatingTierPicker from './RatingTierPicker';
 import { editCommentPreview } from '../editEvidence';
 import { COMMENT_MAX_LENGTH, commentLength } from '../placeComments';
 
 // 管理地点：宽屏居中表单，窄屏底部面板。保存（或提交修改申请）在标题栏右侧，左侧关闭钮即取消；删除在内容最下方（设计参考 11.4）
-// mode="comment" 是同一个面板的评论模式：只有评论与评价两项（usePlaceCommentForm），提交在标题栏右侧，删除自己的评论在最下方。
+// mode="comment" 是同一个面板的评论模式：只有评论与评价两项（usePlaceCommentForm；评论可不写，只留评价；
+// 评价四档与评价面板同一个 RatingTierPicker），提交在标题栏右侧，删除自己的评论在最下方。
 export default function ManagePanel({ open = true, onClose, selectedPlace, mode = 'edit', ...rest }) {
     const comment = mode === 'comment';
     const direct = !comment && !!selectedPlace && typeof rest.canDirectManage === 'function' && rest.canDirectManage();
@@ -48,6 +50,7 @@ export default function ManagePanel({ open = true, onClose, selectedPlace, mode 
 function CommentForm({ commentForm }) {
     const form = commentForm?.form;
     if (!form) return null;
+    const ratingState = commentForm.ratingState;
     const length = commentLength(form.content);
     return (
         <div style={{ color: 'var(--color-text-primary)' }}>
@@ -73,15 +76,28 @@ function CommentForm({ commentForm }) {
             {form.status === 'rejected' && (
                 <div style={{ marginTop: 6, fontSize: 12, color: 'var(--color-warning-text)' }}>{t('map:placeComments.form.rejectedNotice')}</div>
             )}
-            <fieldset style={{ marginTop: 12 }} disabled={form.submitting}>
-                <legend>{t('map:placeComments.form.rating')}</legend>
-                {RATING_TIERS.map((tier) => (
-                    <label key={tier.score} style={{ display: 'block', padding: 4 }}>
-                        <input type="radio" name="comment-rating" value={tier.score} checked={form.rating === tier.score} onChange={() => commentForm.setRating(tier.score)} />
-                        {tier.label}
-                    </label>
-                ))}
-            </fieldset>
+            {/* 评价四档与评价面板同一个组件；选中的是表单里的评价，提交时才保存 */}
+            <div id="comment-rating-label" style={{ marginTop: 12, marginBottom: 6, fontSize: 12, color: form.ratingMissing ? 'var(--color-danger-text)' : 'var(--color-text-secondary)' }}>
+                {t('map:placeComments.form.rating')}
+            </div>
+            <RatingTierPicker
+                value={form.rating}
+                onChange={commentForm.setRating}
+                isDisabled={commentForm.tierDisabled}
+                invalid={form.ratingMissing}
+                ariaLabelledBy="comment-rating-label"
+            />
+            {form.ratingMissing && <div role="alert" style={{ marginTop: 6, fontSize: 12, color: 'var(--color-danger-text)' }}>{t('map:placeComments.form.ratingRequired')}</div>}
+            {ratingState.note && (
+                <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 12, fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.5 }}>
+                    <span>{ratingState.note}</span>
+                    {ratingState.failed && (
+                        <button type="button" onClick={ratingState.retry} style={{ flexShrink: 0, padding: 0, border: 0, background: 'transparent', color: 'var(--theme-primary)', fontSize: 12, cursor: 'pointer' }}>
+                            {t('map:rating.panel.retry')}
+                        </button>
+                    )}
+                </div>
+            )}
             {form.message && <div role="alert" style={{ marginTop: 8, color: 'var(--color-danger-text)' }}>{form.message}</div>}
             {form.commentId != null && (
                 <Button variant="destructive" full onClick={() => commentForm.remove({ confirmFirst: true })} disabled={form.submitting} style={{ marginTop: 16 }}>

@@ -23,7 +23,7 @@ import { appendCommentsToDetail, canCommentOn, commentEntryLabel } from "../plac
 import { useConfirm } from "../components/feedback/Confirm";
 import useVisitEvidence from '../places/useVisitEvidence';
 import useDetailInterest from '../places/useDetailInterest';
-import { isAvoidedPlace, hasExploreTag, tierForAverage, ratingTierFor, tierLabel, formatAverage, summaryText, summaryFromPlace, ratingDisplay, ratingPlaceForViewer } from "../places/rating";
+import { RATING_TIERS, isAvoidedPlace, hasExploreTag, tierForAverage, ratingTierFor, tierLabel, formatAverage, summaryText, summaryFromPlace, ratingDisplay, ratingPlaceForViewer } from "../places/rating";
 import useDarkMode from "../theme/useDarkMode";
 import { useSearchPanel } from "../discovery/hooks/useSearchPanel";
 import { useExternalSearch } from '../discovery/hooks/useExternalSearch';
@@ -88,7 +88,7 @@ import { LEGAL_PAGE_IDS, legalPageSymbol, legalPageTitle, legalPageUrl } from '.
 import { t, tx } from '../i18n/index.js';
 import PlaceFilterPanel from '../places/components/PlaceFilterPanel';
 import MapListMode from './MapListMode';
-import useNativePlaceForm from '../places/hooks/useNativePlaceForm';
+import useNativePlaceForm, { supportsNativePlaceForm } from '../places/hooks/useNativePlaceForm';
 import { emptyPlaceContent, placeDraftSource, openPlaceDraft, persistPlaceDraft, discardPlaceDraft } from '../places/addPlaceDraft';
 import { DEFAULT_PLACE_FILTER, isPlaceFilterActive } from '../places/placeFilter';
 import { loadPlaceRegions, peekPlaceRegions } from '../places/placeRegions';
@@ -473,9 +473,17 @@ export default function MapUI(props) {
                 : moderationOwn && isManualReviewPlace(selectedPlace) ? t('map:ui.moderation.manualOwn')
                     : (moderationOwn ? t('map:ui.moderation.pendingOwn') : t('map:ui.moderation.pending'));
     const reportPlace = () => { if (canReportPlace) onOpenFeedback(placeReportPrefill(selectedPlace)); };
-    // “最近修改”的住民：点名字后地图只显示这位住民创建的地点（筛选状态在 MapView，见 userPlaces.js）。
-    // 列表是临时面板，关闭后筛选仍在，由地图上的筛选条重新打开或退出
+    // “最近修改”的住民：点名字打开 TA 的住民主页。窄屏卡片是浮层，会盖在主页上，先收起
+    // （与地点列表的“查看主页”相同）；宽屏卡片在地图里，返回地图时仍在
     const lastModifier = !pickerMode ? lastModifierOf(selectedPlace) : null;
+    const canOpenModifier = !!(lastModifier?.clickable && props.onOpenProfile);
+    const openModifierProfile = () => {
+        if (!canOpenModifier) return;
+        if (layout.sheet || mapRef?.current?.isNativeMap) closePopup?.();
+        props.onOpenProfile(lastModifier.id);
+    };
+    // 按住民筛选（从住民主页“我创建的地点 · 查看全部”进入）：地图只显示这位住民创建的地点（筛选状态在 MapView，见 userPlaces.js）。
+    // 列表是临时面板，关闭后筛选仍在，由地图上的筛选条重新打开或退出
     const [userPlacesOpen, setUserPlacesOpen] = useState(false);
     const openUserPlacesFor = (user) => {
         if (!user?.clickable || !onOpenUserPlaces) return;
@@ -1112,15 +1120,17 @@ export default function MapUI(props) {
             canDelete: direct,
             canPickPosition: true
         };
-    } else if (commentForm.open && selectedPlace && !pickerMode) {
-        // 评论：同一个原生表单的 comment 模式，只有评论与评价
+    } else if (commentForm.ready && selectedPlace && !pickerMode) {
+        // 评论：同一个原生表单的 comment 模式，只有评论与评价；等评价加载完再打开（快照里才有自己的评价与次数）
         nativeFormSpec = {
             mode: 'comment',
             ratingRequired: true,
             key: `comment:${selectedPlace.id}`,
             values: { comment: commentForm.form.content, rating: commentForm.form.rating },
             commentStatus: commentForm.form.status || '',
-            canDelete: commentForm.form.commentId != null
+            canDelete: commentForm.form.commentId != null,
+            ratingDisabled: RATING_TIERS.map((tier) => tier.score).filter((score) => commentForm.tierDisabled(score)),
+            ratingNote: commentForm.ratingState.note
         };
     }
     const nativePlaceFormActive = useNativePlaceForm({
@@ -1129,7 +1139,8 @@ export default function MapUI(props) {
         backendUrl,
         token,
         onSubmit: (values) => {
-            if (nativeFormSpec?.mode === 'comment') return commentForm.submit({ content: values.comment, rating: values.rating });
+            // 清空已有评论时原生已经确认过，网页不再确认
+            if (nativeFormSpec?.mode === 'comment') return commentForm.submit({ content: values.comment, rating: values.rating }, { confirmed: true });
             if (nativeFormSpec?.mode === 'create') {
                 // 评价必须自己选（上一版原生表单没选时会带上按分类预选的一档，标为 default，这里一并拒绝）
                 // “待探索”的地点还没去过，不评价
@@ -1418,8 +1429,8 @@ export default function MapUI(props) {
                 ratingRow && { id: 'rating', title: t('map:rating.panel.title'), rows: [ratingRow] },
                 {
                     id: 'meta',
-                    // 能打开住民的地点时“最近修改”是一行（点按后卡片收起、显示住民的地点列表），否则仍是脚注
-                    footer: lastModifier && !lastModifier.clickable ? t('map:ui.lastModified', { modifier: lastModifierText(lastModifier) }) : undefined,
+                    // 能打开住民主页时“最近修改”是一行（点按后卡片收起、打开原生住民主页），否则仍是脚注
+                    footer: lastModifier && !canOpenModifier ? t('map:ui.lastModified', { modifier: lastModifierText(lastModifier) }) : undefined,
                     rows: [
                         checkInCount > 0 && { id: 'checkInCount', title: t('map:checkIn.count', { count: checkInCount }), symbol: sfSymbol('centerLocation'), disabled: true },
                         moderationStatus && {
@@ -1429,10 +1440,10 @@ export default function MapUI(props) {
                         },
                         diaryCount > 0 && { id: 'diaries', title: t('map:ui.diaryCount', { diaryCount }), symbol: sfSymbol('diaries'), keepsOpen: true },
                         !unmarked && isAdmin && { id: 'comments', title: t('map:editEvidence.history'), symbol: sfSymbol('comments'), keepsOpen: true },
-                        lastModifier?.clickable && {
+                        canOpenModifier && {
                             id: 'modifier',
                             title: t('map:ui.lastModified', { modifier: lastModifier.name }),
-                            subtitle: t('map:userPlaces.cardRow', { date: lastModifier.date || '-' }),
+                            subtitle: t('map:ui.lastModifiedRow', { date: lastModifier.date || '-' }),
                             symbol: sfSymbol('account')
                         }
                     ].filter(Boolean)
@@ -1598,7 +1609,7 @@ export default function MapUI(props) {
                 case 'rate':
                 case 'rating': openRating(); break;
                 case 'report': reportPlace(); break;
-                case 'modifier': openUserPlacesFor(lastModifier); break;
+                case 'modifier': openModifierProfile(); break;
                 default:
             }
         } else if (sheetId === 'userPlaces') {
@@ -2428,14 +2439,14 @@ export default function MapUI(props) {
             )}
             {lastModifier && !pickerMode && (
                 <div style={{ marginTop: 10, color: 'var(--color-text-muted)', fontSize: 12 }}>
-                    {lastModifier.clickable ? tx('map:ui.lastModified', {
+                    {canOpenModifier ? tx('map:ui.lastModified', {
                         modifier: (
                             <>
                                 <button
                                     type="button"
-                                    onClick={() => openUserPlacesFor(lastModifier)}
-                                    title={t('map:userPlaces.open', { name: lastModifier.name })}
-                                    aria-label={t('map:userPlaces.open', { name: lastModifier.name })}
+                                    onClick={openModifierProfile}
+                                    title={t('map:ui.lastModifiedProfile', { name: lastModifier.name })}
+                                    aria-label={t('map:ui.lastModifiedProfile', { name: lastModifier.name })}
                                     style={{ padding: 0, border: 0, background: 'transparent', color: 'var(--theme-primary)', font: 'inherit', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 3 }}
                                 >
                                     {lastModifier.name}
@@ -3469,10 +3480,11 @@ export default function MapUI(props) {
                     onPickPosition={onManagePickPosition}
                 />
             )}
+            {/* iOS 原生评论表单在等评价加载时（commentForm.ready 之前），网页面板也不先弹出来 */}
             {!hideNonSearchButtons && !pickerMode && (
                 <ManagePanel
                     mode="comment"
-                    open={commentForm.open && !!selectedPlace && !nativePlaceFormActive}
+                    open={commentForm.open && !!selectedPlace && !nativePlaceFormActive && (commentForm.ready || !supportsNativePlaceForm())}
                     selectedPlace={selectedPlace}
                     commentForm={commentForm}
                     onClose={() => { if (!commentForm.form?.submitting) commentForm.close(); }}

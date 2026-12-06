@@ -12,6 +12,7 @@ import UIKit
 /// 分类目录、评价档位、上限与全部文案都由网页下发（文案走网页 i18n）。
 /// mode 为 "comment" 时是同一个表单的评论模式：只有评论与评价两项（住民评论，接在地点描述末尾显示），
 /// 提交的 values 是 { comment, rating }，canDelete 表示可以删除自己已有的评论。
+/// 评论可以不写（只留评价）；清空已有评论时先在原生确认，再交给网页删除。评论模式的评价画成与原生评价面板相同的两列格子。
 @objc(NativePlaceFormPlugin)
 public class NativePlaceFormPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "NativePlaceFormPlugin"
@@ -205,6 +206,11 @@ final class NativePlaceFormModel: ObservableObject {
         let hint: String
         /// 网页按当前主题取好的颜色（与网页评价选项一致）；没有时按档位用系统色
         let color: UIColor?
+        /// 评论模式的两列格子用：SF Symbol、皮肤图标（MapChromeSkinImage 的来源）、次数用完时不能点
+        var symbol: String? = nil
+        var image: String? = nil
+        var imageTemplate = false
+        var disabled = false
     }
 
     @Published var name: String
@@ -226,6 +232,8 @@ final class NativePlaceFormModel: ObservableObject {
     @Published var alertMessage: String?
     @Published var confirmDiscard = false
     @Published var confirmDelete = false
+    /// 评论模式：清空了已有评论再提交，先确认会删除评论
+    @Published var confirmClear = false
     /// 新建时先停在半屏；上滑到全屏后才允许滚动，和地点卡片的展开方式一致。
     @Published var expanded = false
 
@@ -250,6 +258,8 @@ final class NativePlaceFormModel: ObservableObject {
     let maxImages: Int
     let maxComment: Int
     let minComment: Int
+    /// 评论模式评价下方的一行说明（评价加载失败、今天的评价次数用完）
+    let ratingNote: String
     var onFinish: ((String) -> Void)?
     var onLockChange: ((Bool) -> Void)?
     private let labels: [String: String]
@@ -289,9 +299,14 @@ final class NativePlaceFormModel: ObservableObject {
         }
         tiers = (call.getArray("tiers", JSObject.self) ?? []).compactMap { item -> Tier? in
             guard let score = (item["score"] as? NSNumber)?.intValue, (1...4).contains(score) else { return nil }
+            let symbol = (item["symbol"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
+            let image = (item["image"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             return Tier(id: score, title: item["title"] as? String ?? String(score), hint: item["hint"] as? String ?? "",
-                        color: (item["color"] as? String).flatMap { UIColor(cssHex: $0) })
+                        color: (item["color"] as? String).flatMap { UIColor(cssHex: $0) },
+                        symbol: symbol, image: image, imageTemplate: (item["imageTemplate"] as? Bool) ?? false,
+                        disabled: (item["disabled"] as? Bool) ?? false)
         }
+        ratingNote = String((call.getString("ratingNote") ?? "").prefix(200))
         var labels: [String: String] = [:]
         for (key, value) in call.getObject("labels") ?? [:] {
             if let text = value as? String { labels[key] = text }
@@ -337,7 +352,8 @@ final class NativePlaceFormModel: ObservableObject {
     var trimmedComment: String { comment.trimmingCharacters(in: .whitespacesAndNewlines) }
     var uploading: Bool { (exterior + menu).contains { $0.state == .queued || $0.state == .uploading } }
     var canSubmit: Bool {
-        if isComment { return !trimmedComment.isEmpty && !submitting }
+        // 评论可以不写：空着提交就只留评价（清空已有评论时先确认）
+        if isComment { return !submitting }
         return !trimmedName.isEmpty && !submitting && !uploading && !loadingImages
     }
     var hasChanges: Bool { contentKey != initialKey || (exterior + menu).contains { $0.state != .done } }
@@ -351,6 +367,25 @@ final class NativePlaceFormModel: ObservableObject {
         case 2: return FM.warning
         case 1: return FM.danger
         default: return tint
+        }
+    }
+
+    /// 评论模式两列格子的颜色，与原生评价面板（MapChromeSheets 的 toneColor / toneTextColor）相同
+    func panelColor(for tier: Tier) -> Color {
+        switch tier.id {
+        case 4: return FM.success
+        case 2: return FM.warning
+        case 1: return FM.danger
+        default: return tint
+        }
+    }
+
+    func panelTextColor(for tier: Tier) -> Color {
+        switch tier.id {
+        case 4: return FM.successText
+        case 2: return FM.warningText
+        case 1: return FM.dangerText
+        default: return tint.fmReadableText
         }
     }
 
@@ -600,11 +635,17 @@ final class NativePlaceFormModel: ObservableObject {
     func submit() {
         if isComment {
             guard !submitting else { return }
-            // 去掉空白后至少 minComment 个字；评价必选（已有评价时网页预填）
-            if trimmedComment.filter({ !$0.isWhitespace }).count < minComment {
+            // 评论可以不写（只留评价）；写了就去掉空白至少 minComment 个字
+            if !trimmedComment.isEmpty && trimmedComment.filter({ !$0.isWhitespace }).count < minComment {
                 alertMessage = text("commentTooShort", "评论至少 \(minComment) 个字")
                 return
             }
+            // 清空了已有评论：先确认，确认后交给网页（评价有变化先保存评价，再删评论；没有评价也可以删）
+            if trimmedComment.isEmpty && canDelete {
+                confirmClear = true
+                return
+            }
+            // 评价必选（已有评价时网页预填）
             if rating == nil {
                 ratingMissing = true
                 alertMessage = text("ratingRequired", "请选择你的评价")
@@ -633,6 +674,12 @@ final class NativePlaceFormModel: ObservableObject {
     func delete() {
         guard !submitting else { return }
         startRequest(kind: "delete", payload: [:])
+    }
+
+    /// 清空已有评论的确认之后：照常走提交，网页按空评论删除（不再二次确认）
+    func submitClear() {
+        guard isComment, !submitting else { return }
+        startRequest(kind: "submit", payload: ["values": values])
     }
 
     func finishRequest(requestId: String, ok: Bool, message: String, url: String?) {
@@ -706,7 +753,7 @@ private struct NativePlaceFormView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     if model.isComment {
                         commentSection
-                        if !model.tiers.isEmpty { ratingSection }
+                        if !model.tiers.isEmpty { commentRatingSection }
                     } else {
                     locationSection
                     formSection(model.text("name", "店名")) {
@@ -801,6 +848,10 @@ private struct NativePlaceFormView: View {
         }
         .confirmationDialog(model.text("deleteTitle", "删除这个地点？"), isPresented: $model.confirmDelete, titleVisibility: .visible) {
             Button(model.text("delete", "删除地点"), role: .destructive) { model.delete() }
+            Button(model.text("cancel", "取消"), role: .cancel) {}
+        }
+        .confirmationDialog(model.text("clearTitle", "清空评论会删除你之前的评论，只保留评价"), isPresented: $model.confirmClear, titleVisibility: .visible) {
+            Button(model.text("clearConfirm", "删除评论"), role: .destructive) { model.submitClear() }
             Button(model.text("cancel", "取消"), role: .cancel) {}
         }
         .photosPicker(
@@ -1027,6 +1078,77 @@ private struct NativePlaceFormView: View {
     }
 
     // MARK: 评价
+
+    /// 评论模式的评价：与原生评价面板（MapChromeSheets 的 gridView / optionTile）相同的两列格子，
+    /// 每格图标、档位名与一句说明；说明已在格子里，下方只写没选评价的提示或网页给的说明（加载失败、次数用完）
+    private var commentRatingSection: some View {
+        let footer: String? = model.ratingMissing ? model.text("ratingRequired", "请选择你的评价")
+            : (model.ratingNote.isEmpty ? nil : model.ratingNote)
+        return formSection(model.text("rating", "我的评价"),
+                           footer: footer,
+                           footerColor: model.ratingMissing ? FM.dangerText : .secondary) {
+            VStack(spacing: 8) {
+                ForEach(Array(stride(from: 0, to: model.tiers.count, by: 2)), id: \.self) { start in
+                    HStack(spacing: 8) {
+                        ratingTile(model.tiers[start])
+                        if start + 1 < model.tiers.count {
+                            ratingTile(model.tiers[start + 1])
+                        } else {
+                            Color.clear.frame(maxWidth: .infinity)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(10)
+        }
+    }
+
+    private func ratingTile(_ tier: NativePlaceFormModel.Tier) -> some View {
+        let selected = model.rating == tier.id
+        let color = model.panelColor(for: tier)
+        let shape = RoundedRectangle(cornerRadius: FM.Radius.md, style: .continuous)
+        let border: Color = selected ? color : (model.ratingMissing ? FM.danger.opacity(0.6) : color.opacity(0.3))
+        return Button {
+            model.rating = tier.id
+            model.ratingMissing = false
+        } label: {
+            HStack(spacing: 10) {
+                MapChromeSkinImage(source: tier.image, template: tier.imageTemplate, width: 26, height: 26) {
+                    Image(systemName: tier.symbol ?? "hand.thumbsup")
+                        .font(.system(size: 20, weight: .semibold))
+                }
+                .foregroundStyle(color)
+                .frame(width: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tier.title)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(selected ? model.panelTextColor(for: tier) : Color.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    if !tier.hint.isEmpty {
+                        Text(tier.hint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .frame(minHeight: 60)
+            .background(shape.fill(color.opacity(selected ? 0.16 : 0.06)))
+            .overlay(shape.strokeBorder(border, lineWidth: selected ? 2 : 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(tier.disabled)
+        .opacity(tier.disabled && !selected ? 0.5 : 1)
+        .accessibilityLabel(Text(tier.hint.isEmpty ? tier.title : "\(tier.title)，\(tier.hint)"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
 
     private var ratingSection: some View {
         let selectedTier = model.tiers.first(where: { $0.id == model.rating })

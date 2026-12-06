@@ -9,6 +9,7 @@ import { COMMENT_MAX_LENGTH, COMMENT_MIN_LENGTH } from '../placeComments';
 import { PLACE_IMAGE_PICK_LIMIT, uploadPlaceImage } from '../components/PlaceImageInputs';
 import { imageThumbnailUrl } from '../../platform/runtimeConfig';
 import { nativeThemeColors } from '../../theme/theme';
+import { nativeSkinIcon } from '../../skins/nativeSkin';
 import useDarkMode from '../../theme/useDarkMode';
 import { t } from '../../i18n/index.js';
 
@@ -56,6 +57,8 @@ function commentLabels(status) {
         submit: t('map:placeComments.form.submit'),
         delete: t('map:placeComments.form.delete'),
         deleteTitle: t('map:placeComments.form.deleteTitle'),
+        clearTitle: t('map:placeComments.form.clearTitle'),
+        clearConfirm: t('map:placeComments.form.clearConfirm'),
         discardTitle: t('map:placeComments.form.discardTitle')
     };
 }
@@ -120,8 +123,11 @@ function formLabels(mode, canDirect, commentStatus) {
 
 /**
  * open 期间在 iOS 上呈现原生地点表单（NativePlaceFormPlugin.swift）。form 描述这次打开：
- *   { mode: 'create' | 'edit' | 'comment', key, values, address, position, canDirect, canDelete, canPickPosition, commentStatus }
- * comment 模式只有评论与评价（values.comment、values.rating），canDelete 表示可以删除自己已有的评论。
+ *   { mode: 'create' | 'edit' | 'comment', key, values, address, position, canDirect, canDelete, canPickPosition, commentStatus,
+ *     ratingDisabled, ratingNote }
+ * comment 模式只有评论与评价（values.comment、values.rating），canDelete 表示可以删除自己已有的评论；
+ * 评论可以不写，评价画成与原生评价面板相同的两列格子（档位带 SF Symbol 与皮肤图标），
+ * ratingDisabled 是不能点的分数（次数用完），ratingNote 是评价下方的一行说明。
  * key 变化时重新打开（例如选完位置回来）。onSubmit / onDelete 返回 { ok, message }；onFinish(action, values)。
  * 打不开或异常结束时返回 false，调用方改用网页表单；关闭后下次重新尝试原生。
  */
@@ -160,7 +166,12 @@ export default function useNativePlaceForm({ open, form, backendUrl, token, onSu
                 dark: latest.current.dark,
                 ...nativeThemeColors(),
                 categories: categories.map((item) => ({ name: item.name, common: !!item.is_common })),
-                tiers: RATING_TIERS.map((tier) => ({ score: tier.score, title: tier.label, hint: tier.hint, color: tierColor(tier.tone) })),
+                tiers: RATING_TIERS.map((tier) => ({
+                    score: tier.score, title: tier.label, hint: tier.hint, color: tierColor(tier.tone),
+                    symbol: tier.symbol, ...nativeSkinIcon(`rating.${tier.key}`),
+                    disabled: Array.isArray(current.ratingDisabled) && current.ratingDisabled.includes(tier.score)
+                })),
+                ratingNote: current.ratingNote || '',
                 limits: { descriptionLength: 1000, descriptionMinLength: PLACE_DESCRIPTION_MIN_LENGTH, images: PLACE_IMAGE_PICK_LIMIT, commentLength: COMMENT_MAX_LENGTH, commentMinLength: COMMENT_MIN_LENGTH },
                 canDirect: current.canDirect !== false,
                 canDelete: !!current.canDelete,

@@ -28,7 +28,41 @@ export function commentProblem(value) {
 export function commentProblemText(problem) {
     if (problem === 'short') return t('map:placeComments.form.tooShort', { min: COMMENT_MIN_LENGTH });
     if (problem === 'long') return t('map:placeComments.form.tooLong', { max: COMMENT_MAX_LENGTH });
+    if (problem === 'rating') return t('map:placeComments.form.ratingRequired');
     return '';
+}
+
+const validScore = (score) => Number.isInteger(score) && score >= 1 && score <= 4;
+
+/**
+ * 评论表单提交时做什么（网页与 iOS 原生表单共用，原生的提交也回到网页处理）。评论可以不写，只留评价。
+ *   content：表单里的评论；score：表单里的评价；myScore：已保存的评价（没有为 null）；
+ *   original：自己已有评论的内容（没有为 null）
+ * 返回 { action, rateFirst, problem }：
+ *   invalid：不能提交，problem 为 'short' | 'long' | 'rating'
+ *   none：评论与评价都没有改动，不发请求
+ *   rating：只保存评价
+ *   comment：保存评论（rateFirst 时先保存评价）
+ *   clear：清空了已有评论 → 删除它（需要确认；rateFirst 时先保存评价；没有评价也可以删）
+ */
+export function commentSubmitPlan({ content, score, myScore = null, original = null }) {
+    const text = normalizeComment(content);
+    const scored = validScore(score);
+    const rateFirst = scored && score !== myScore;
+    const invalid = (problem) => ({ action: 'invalid', rateFirst: false, problem });
+    if (!text) {
+        if (original != null) return { action: 'clear', rateFirst, problem: null };
+        if (!scored) return invalid('rating');
+        return { action: rateFirst ? 'rating' : 'none', rateFirst, problem: null };
+    }
+    const problem = commentProblem(text);
+    if (problem) return invalid(problem);
+    if (!scored) return invalid('rating');
+    // 评论没改：不重新提交（重新提交会再走一遍初筛），只看评价
+    if (original != null && text === normalizeComment(original)) {
+        return { action: rateFirst ? 'rating' : 'none', rateFirst, problem: null };
+    }
+    return { action: 'comment', rateFirst, problem: null };
 }
 
 /** GET /places/:id 的 comments → 显示用的列表；不是数组时返回 null（这份地点数据不带评论） */

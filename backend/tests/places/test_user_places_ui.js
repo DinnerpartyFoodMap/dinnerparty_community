@@ -1,4 +1,5 @@
-// 按住民筛选（地点卡片点“最近修改”的名字）：真实 React 与接口、独立数据库，只有高德 SDK 是替身。
+// 地点卡片“最近修改”的名字打开住民主页；按住民筛选（住民主页“我创建的地点 · 查看全部”，这里由夹具的
+// __TEST_OPEN_USER_PLACES 代替）：真实 React 与接口、独立数据库，只有高德 SDK 是替身。
 // 宽屏：列表与卡片同时可用、地图只剩这位住民的地点、筛选条退出；窄屏：列表是底部面板，选中地点后让位给卡片，
 // 关掉卡片后筛选条仍在、可重新打开列表。USER_PLACES_ARTIFACT_DIR 设了时保存截图。
 const assert = require('assert/strict');
@@ -46,7 +47,7 @@ async function main() {
     vite = await createServer({ root: frontend, server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'warn' });
     const themeCss = (fs.readFileSync(path.join(frontend, 'index.html'), 'utf8').match(/:root(?:\[data-theme='dark'\])?\s*\{[^}]*\}/g) || []).join('\n');
     app.get('/__user_places_ui', async (req, res) => {
-        res.type('html').send(await vite.transformIndexHtml(req.url, `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fonts/material-symbols.css"><style>${themeCss}body{margin:0;font-family:system-ui,sans-serif}</style></head><body><div id="root"></div><script>window.__TEST_TOKEN=${JSON.stringify(token(ids.visitor))};window.__TEST_FEEDBACK=[]</script><script type="module" src="/tests/integration/place-location-harness.jsx"></script></body></html>`));
+        res.type('html').send(await vite.transformIndexHtml(req.url, `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fonts/material-symbols.css"><style>${themeCss}body{margin:0;font-family:system-ui,sans-serif}</style></head><body><div id="root"></div><script>window.__TEST_TOKEN=${JSON.stringify(token(ids.visitor))};window.__TEST_FEEDBACK=[];window.__TEST_PROFILES=[]</script><script type="module" src="/tests/integration/place-location-harness.jsx"></script></body></html>`));
     });
     app.use(vite.middlewares);
     server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
@@ -77,25 +78,34 @@ async function main() {
             }
             assert.deepEqual(await markerNames(), sorted);
         };
+        const openUserPlaces = (name) => page.evaluate(([id, n]) => window.__TEST_OPEN_USER_PLACES(id, n), [ids[name], name]);
+        const profiles = () => page.evaluate(() => window.__TEST_PROFILES);
         const list = page.getByRole('dialog', { name: 'maker 创建的地点' });
         const chip = page.locator('[data-map-occluder].fm-glass', { hasText: 'maker 的 3 个地点' });
 
         await page.goto(`${base}/__user_places_ui`);
         await waitMarkers(['测试面馆', '牛肉面', '别人的店']);
 
-        // 最近修改是修改人；没修改过的地点是创建者
+        // 最近修改是修改人；没修改过的地点是创建者。点名字打开住民主页，不进入筛选；
+        // 窄屏卡片是浮层，先收起，宽屏卡片留在地图上
         await clickMarker('测试面馆');
-        await page.getByRole('button', { name: '查看 editor 创建的地点' }).waitFor();
+        await page.getByRole('button', { name: '查看 editor 的住民主页' }).waitFor();
         await page.getByText(/最近修改：editor · 2026-08-08/).waitFor();
         await clickMarker('牛肉面');
         await page.waitForTimeout(400);
-        await page.getByRole('button', { name: '查看 maker 创建的地点' }).click();
+        await page.getByRole('button', { name: '查看 maker 的住民主页' }).click();
+        assert.deepEqual(await profiles(), [ids.maker]);
+        await page.getByText('牛肉面的描述').waitFor({ state: label === 'desktop' ? 'visible' : 'hidden' });
+        assert.equal(await list.isVisible(), false);
+        await waitMarkers(['测试面馆', '牛肉面', '别人的店']);
+        await page.evaluate(() => { window.__TEST_PROFILES.length = 0; });
+        await openUserPlaces('maker');
 
         // 列表：最近创建在前，别人看不到审核中的地点；地图只剩这位住民的地点（含原来视野外的）。
         // 替身地图没有 setBounds，视野调整退回到以第一个地点为中心，回到原处检查其余标记
         await list.waitFor();
-        await list.getByText('共 3 个，最近创建的在前').waitFor();
-        assert.deepEqual(await list.getByRole('listitem').locator('span:first-child').allTextContents(), ['远方小馆', '牛肉面', '测试面馆']);
+        await list.getByText('共 3 个').waitFor();
+        assert.deepEqual(await list.getByRole('listitem').locator('> span:first-child > span:first-child').allTextContents(), ['远方小馆', '牛肉面', '测试面馆']);
         await waitMarkers(['远方小馆']);
         await page.evaluate(() => window.__TEST_MAPS.filter((m) => !m.destroyed).at(-1).setCenter([120, 30]));
         await waitMarkers(['测试面馆', '牛肉面']);
@@ -132,10 +142,10 @@ async function main() {
         await page.evaluate(() => window.__TEST_MAPS.filter((m) => !m.destroyed).at(-1).setCenter([120, 30]));
         await waitMarkers(['测试面馆', '牛肉面', '别人的店']);
 
-        // 没有公开地点的住民：空列表提示
+        // 没有公开地点的住民：空列表提示；进入筛选时收起卡片
         await clickMarker('测试面馆');
-        await page.waitForTimeout(400);
-        await page.getByRole('button', { name: '查看 editor 创建的地点' }).click();
+        await page.getByText('测试面馆的描述').waitFor();
+        await openUserPlaces('editor');
         await page.getByText('测试面馆的描述').waitFor({ state: 'hidden' });
         const empty = page.getByRole('dialog', { name: 'editor 创建的地点' });
         await empty.getByText('还没有公开的地点').waitFor();
@@ -143,38 +153,30 @@ async function main() {
         await empty.getByRole('button', { name: '显示全部地点' }).click();
         await empty.waitFor({ state: 'hidden' });
 
-        // 屏蔽并举报：确认后列表只剩说明和解除屏蔽，举报表单带着这位住民预填；解除后地点回来。
-        // 再屏蔽一次后退出筛选：附近地点重新读取，TA 创建的地点（含别人改过的）不再出现
+        // 列表里的“查看主页”打开住民主页（屏蔽与举报在主页里），筛选保留。在主页屏蔽后（这里直接写库）再打开：
+        // 列表只剩说明和解除屏蔽，地图上没有 TA 的地点；解除后地点回来
         const blockedNote = 'TA 创建的地点、地点下 TA 的公开日记和同好名片不会显示给你';
-        const blockMaker = async () => {
-            await list.getByRole('button', { name: '屏蔽并举报' }).click();
-            await page.getByRole('alertdialog').getByRole('button', { name: '确认', exact: true }).click();
-            await list.getByText(blockedNote, { exact: false }).waitFor();
-        };
         await page.evaluate(() => window.__TEST_MAPS.filter((m) => !m.destroyed).at(-1).setCenter([120, 30]));
         await waitMarkers(['测试面馆', '牛肉面', '别人的店']);
-        await clickMarker('牛肉面');
-        await page.waitForTimeout(400);
-        await page.getByRole('button', { name: '查看 maker 创建的地点' }).click();
-        await list.getByText('共 3 个，最近创建的在前').waitFor();
-        await blockMaker();
+        await openUserPlaces('maker');
+        await list.getByText('共 3 个').waitFor();
+        await list.getByRole('button', { name: '查看主页' }).click();
+        await list.waitFor({ state: 'hidden' });
+        await chip.waitFor();
+        assert.deepEqual(await profiles(), [ids.maker]);
+        await page.evaluate(() => { window.__TEST_PROFILES.length = 0; });
+        sql.prepare('INSERT INTO UserBlock(user_id, blocked_id) VALUES(?, ?)').run(ids.visitor, ids.maker);
+        await openUserPlaces('maker');
+        await list.getByText(blockedNote, { exact: false }).waitFor();
         assert.equal(await list.getByRole('listitem').count(), 0);
         await waitMarkers([]);
-        const prefills = await page.evaluate(() => window.__TEST_FEEDBACK);
-        assert.equal(prefills.length, 1);
-        assert.equal(prefills[0].type, 'report');
-        assert.match(prefills[0].content, new RegExp(`maker[\\s\\S]*${ids.maker}`));
-        assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM UserBlock WHERE user_id = ? AND blocked_id = ?').get(ids.visitor, ids.maker).n, 1);
         await snap('blocked');
         await list.getByRole('button', { name: '解除屏蔽' }).click();
-        await list.getByText('共 3 个，最近创建的在前').waitFor();
+        await list.getByText('共 3 个').waitFor();
         assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM UserBlock').get().n, 0);
-        await blockMaker();
         await list.getByRole('button', { name: '显示全部地点' }).click();
         await list.waitFor({ state: 'hidden' });
-        await page.evaluate(() => window.__TEST_MAPS.filter((m) => !m.destroyed).at(-1).setCenter([120, 30]));
-        await waitMarkers(['别人的店']);
-        sql.prepare('DELETE FROM UserBlock').run();
+        assert.deepEqual(await profiles(), [], `${label}: only the card name opened a profile`);
 
         assert.deepEqual(errors, [], `${label}: no page errors`);
         await page.close();
@@ -182,7 +184,7 @@ async function main() {
 
     await run({ width: 1280, height: 860, label: 'desktop' });
     await run({ width: 390, height: 844, label: 'mobile' });
-    console.log('user places UI tests passed: modifier link, filtered markers and list, card from list, chip reopen/exit, empty user, block and report / unblock, desktop and mobile.');
+    console.log('user places UI tests passed: modifier opens profile, filtered markers and list, card from list, chip reopen/exit, empty user, list profile button, blocked list / unblock, desktop and mobile.');
 }
 
 main().catch((error) => {

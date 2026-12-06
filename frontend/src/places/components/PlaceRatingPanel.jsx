@@ -1,10 +1,10 @@
 import React from 'react';
 import ResponsivePanel from "../../components/overlay/ResponsivePanel";
-import SkinIcon from "../../skins/SkinIcon";
 import RatingPredictionValue from './RatingPredictionValue';
+import RatingTierPicker from './RatingTierPicker';
 import { t, tx } from "../../i18n/index.js";
 import {
-    RATING_TIERS, FEW_RATINGS, tierForAverage, tierLabel, tierHint, formatAverage, ratingDisplay
+    RATING_TIERS, FEW_RATINGS, tierForAverage, tierLabel, formatAverage, ratingDisplay
 } from "../rating";
 import { chooseRating, withdrawRating } from '../ratingActions';
 
@@ -111,40 +111,12 @@ function RatingBody({ place, rating, isAuthenticated, banned, onRequireAuth, sho
 
             {/* 我的评价 */}
             <div style={{ marginTop: 20, ...sectionTitleStyle }}>{t('map:rating.panel.yourRating')}</div>
-            <div role="radiogroup" aria-label={t('map:rating.panel.yourRating')} style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
-                {RATING_TIERS.map((item) => {
-                    const selected = !!(mine && mine.score === item.score);
-                    const disabled = banned || rating.saving || (exhausted && !selected);
-                    return (
-                        <button
-                            key={item.score}
-                            type="button"
-                            role="radio"
-                            aria-checked={selected}
-                            aria-label={t('map:rating.panel.optionLabel', { tier: tierLabel(item), hint: tierHint(item) })}
-                            disabled={disabled}
-                            onClick={() => choose(item.score)}
-                            className="fm-pressable"
-                            style={{
-                                display: 'flex', alignItems: 'center', gap: 8, minHeight: 56, padding: '8px 10px', textAlign: 'left',
-                                borderRadius: 'var(--radius-sm)', cursor: disabled ? 'default' : 'pointer',
-                                border: `${selected ? 2 : 1}px solid ${selected ? item.tone : 'var(--color-border)'}`,
-                                background: selected ? `color-mix(in srgb, ${item.tone} 14%, transparent)` : 'transparent',
-                                color: 'var(--color-text-primary)', opacity: disabled && !selected ? 0.5 : 1,
-                                touchAction: 'manipulation'
-                            }}
-                        >
-                            <SkinIcon slot={`rating.${item.key}`} size={24}>
-                                <span className="material-symbols-outlined" style={{ fontSize: 24, color: item.tone, flexShrink: 0, fontVariationSettings: item.fill ? "'FILL' 1" : undefined }}>{item.icon}</span>
-                            </SkinIcon>
-                            <span style={{ minWidth: 0 }}>
-                                <span style={{ display: 'block', fontSize: 15, fontWeight: 700, color: selected ? item.tone : undefined }}>{tierLabel(item)}</span>
-                                <span style={{ display: 'block', fontSize: 11, color: 'var(--color-text-secondary)', marginTop: 1 }}>{tierHint(item)}</span>
-                            </span>
-                        </button>
-                    );
-                })}
-            </div>
+            <RatingTierPicker
+                value={mine ? mine.score : null}
+                onChange={choose}
+                isDisabled={(score) => banned || rating.saving || (exhausted && !(mine && mine.score === score))}
+                ariaLabel={t('map:rating.panel.yourRating')}
+            />
 
             <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 32, fontSize: 12, color: 'var(--color-text-muted)' }}>
                 <span style={{ lineHeight: 1.5 }}>

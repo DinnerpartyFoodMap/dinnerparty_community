@@ -64,11 +64,17 @@ function Harness() {
     const contentRef = useOverlayContentRef();
     const [viewer, setViewer] = useState({ token: window.__TEST_TOKEN, isAdmin: !!window.__TEST_ADMIN, isAuthenticated: window.__TEST_AUTHENTICATED });
     window.__TEST_SET_VIEWER = setViewer;
+    // Stands in for the profile page's "查看全部" of created places (App's openProfileList → profileListRequest)
+    const [profileListRequest, setProfileListRequest] = useState(null);
+    window.__TEST_OPEN_USER_PLACES = (id, name) => setProfileListRequest({ kind: 'my-locations', user: { id, name } });
     return <main ref={contentRef} style={{ position: 'fixed', inset: 0 }}>
         <MapView backendUrl={location.origin} token={viewer.token} isAuthenticated={viewer.isAuthenticated ?? !!viewer.token} isAdmin={viewer.isAdmin} mapPageActive
             initialCenter={{ lng: 120, lat: 30 }} onRequireAuth={() => { throw new Error('Unexpected auth request'); }}
+            profileListRequest={profileListRequest}
             // Opt-in: a test that sets window.__TEST_FEEDBACK = [] records the feedback prefills instead of opening the form
-            onOpenFeedback={window.__TEST_FEEDBACK ? (prefill) => window.__TEST_FEEDBACK.push(prefill) : undefined} />
+            onOpenFeedback={window.__TEST_FEEDBACK ? (prefill) => window.__TEST_FEEDBACK.push(prefill) : undefined}
+            // Opt-in: window.__TEST_PROFILES = [] records the user ids whose profile page would open
+            onOpenProfile={window.__TEST_PROFILES ? (id) => window.__TEST_PROFILES.push(id) : undefined} />
     </main>;
 }
 createRoot(document.getElementById('root')).render(
