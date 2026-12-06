@@ -1,0 +1,155 @@
+{
+  "privacy": {
+    "title": "東方飯聯マップへようこそ",
+    "intro": "ご利用の前にプライバシーポリシーをお読みください。アカウント、位置情報、投稿内容、味の好みなどの情報をどう扱うかを説明しています。",
+    "amap": "地図サービスは北京高徳図強科技有限公司が提供しています（Web 版は高徳 JS API、Android アプリの位置情報は高徳の位置情報 SDK を使用）。IP アドレス、ブラウザや端末の環境、測位時の Wi-Fi・基地局の情報、検索語、地図の表示範囲と緯度経度が処理されます。",
+    "permissions": "位置情報と写真の利用には端末の許可が必要です。位置情報を許可しなくても、地図は手動で見られます。同好さがし、操作ログの記録、研究利用の初期設定とオフにする方法は、プライバシーポリシーをご覧ください。",
+    "amapPolicy": "高徳地図オープンプラットフォーム プライバシーポリシー",
+    "choiceHint": "「同意して続ける」を押すと、本ポリシーに同意し、地図サービスに必要な情報を高徳が同社のポリシーに沿って処理することにも同意したものとみなされます。拒否した場合、地図は起動しません。",
+    "accept": "同意して続ける",
+    "reject": "拒否する",
+    "rejectedTitle": "プライバシーへの同意を拒否しました",
+    "rejectedBody": "地図はまだ起動していません。プライバシーポリシーを読み直すか、改めて選び直すことができます。",
+    "reconsider": "選び直す",
+    "starting": "地図を開いています…",
+    "startFailed": "地図を開けませんでした。通信環境を確認して、もう一度お試しください。",
+    "retry": "再試行",
+    "consentRequired": "地図サービスを使う前に、プライバシーポリシーを読んで同意してください。"
+  },
+  "status": {
+    "loading": "読み込み中…",
+    "deleted": "削除済み"
+  },
+  "action": {
+    "cancel": "キャンセル",
+    "refresh": "更新",
+    "delete": "削除",
+    "edit": "編集",
+    "close": "閉じる",
+    "expand": "開く",
+    "collapse": "たたむ",
+    "more": "その他",
+    "backToMap": "地図に戻る",
+    "back": "戻る",
+    "pickOnMap": "地図上で場所を選ぶ",
+    "save": "保存",
+    "search": "検索",
+    "addImage": "画像を追加",
+    "chooseFromAlbum": "アルバムから選ぶ",
+    "takePhoto": "写真を撮る",
+    "remove": "外す",
+    "chooseImage": "画像を選ぶ",
+    "ok": "OK",
+    "discard": "破棄",
+    "block": "ブロック",
+    "leave": "離れる",
+    "replace": "置き換える",
+    "retry": "再試行"
+  },
+  "error": {
+    "deleteFailedStatus": "削除に失敗しました {{status}}",
+    "deleteFailedWithMessage": "削除に失敗しました：{{message}}",
+    "uploadFailed": "アップロードに失敗しました",
+    "timeout": "タイムアウトしました。しばらくしてからもう一度お試しください",
+    "geolocationInsecure": "位置情報は HTTPS または localhost でのみ使えます。"
+  },
+  "label": {
+    "avatar": "アイコン",
+    "qq": "QQ番号",
+    "uncategorized": "未分類",
+    "menu": "メニュー",
+    "amapPlace": "高徳地図の地点",
+    "unnamedPlace": "名前のない地点",
+    "perPersonCost": " · 1人 {{per_person_cost}}元"
+  },
+  "punctuation": {
+    "listSeparator": "、",
+    "semicolon": "。",
+    "period": "。"
+  },
+  "app": {
+    "verifyingSession": "通行証を確認しています...",
+    "name": "東方飯聯マップ",
+    "configError": {
+      "title": "アプリの設定が不完全です",
+      "body": "インストールパッケージにサーバーのアドレスがないため、接続できません。正式版をインストールするか、管理者に連絡してください。"
+    }
+  },
+  "language": {
+    "menuEntry": "言語 / 语言",
+    "title": "言語を選ぶ",
+    "current": "{{name}}（使用中）"
+  },
+  "confirm": {
+    "title": "操作の確認",
+    "confirm": "確定"
+  },
+  "actionSheet": {
+    "defaultTitle": "操作を選ぶ"
+  },
+  "nav": {
+    "accountSettings": "住人設定",
+    "editAvatar": "アイコンを変更",
+    "editUsername": "住人名を変更",
+    "editPassword": "パスワードを変更",
+    "editPhone": "電話番号を登録",
+    "qqBot": "QQ ボット",
+    "customThemes": "テーマのカスタマイズ",
+    "personalizeMap": "地図のカスタマイズ",
+    "skins": "スキン"
+  },
+  "pageTemplate": {
+    "backToSettings": "設定に戻る"
+  },
+  "responsiveTable": {
+    "scrollHint": "← 左右にスクロールして全体を表示 →"
+  },
+  "routePageShell": {
+    "admin": "管理画面",
+    "posterExport": "地点ポスターを書き出す",
+    "dinners": "食事会",
+    "dinnerCreate": "食事会を企画",
+    "dinnerDetail": "食事会の詳細"
+  },
+  "markdown": {
+    "hint": "Markdown が使えます：**太字**、*斜体*、- リスト、[文字](リンク)",
+    "preview": "プレビュー",
+    "edit": "編集",
+    "previewLabel": "Markdown プレビュー",
+    "emptyPreview": "まだ何も書かれていません"
+  },
+  "ai": {
+    "generated": "AI 生成",
+    "assisted": "AI 整理補助",
+    "exportLabel": "（この文章は AI の補助で作成されました）"
+  },
+  "phoneRegion": {
+    "label": "国・地域番号",
+    "codeLabel": "国番号",
+    "other": "その他の国・地域",
+    "CN": "中国本土",
+    "HK": "中国香港",
+    "MO": "中国マカオ",
+    "TW": "中国台湾",
+    "JP": "日本",
+    "KR": "韓国",
+    "SG": "シンガポール",
+    "MY": "マレーシア",
+    "TH": "タイ",
+    "VN": "ベトナム",
+    "PH": "フィリピン",
+    "ID": "インドネシア",
+    "US": "アメリカ / カナダ",
+    "GB": "イギリス",
+    "AU": "オーストラリア",
+    "NZ": "ニュージーランド",
+    "DE": "ドイツ",
+    "FR": "フランス",
+    "IT": "イタリア",
+    "ES": "スペイン",
+    "NL": "オランダ",
+    "RU": "ロシア",
+    "AE": "アラブ首長国連邦",
+    "IN": "インド"
+  }
+}

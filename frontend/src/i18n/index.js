@@ -16,14 +16,35 @@ import places from './locales/zh-CN/places.json';
 import profile from './locales/zh-CN/profile.json';
 import home from './locales/zh-CN/home.json';
 import companion from './locales/zh-CN/companion.json';
+import jaCommon from './locales/ja/common.json';
+import jaAuth from './locales/ja/auth.json';
+import jaMap from './locales/ja/map.json';
+import jaJourney from './locales/ja/journey.json';
+import jaDinner from './locales/ja/dinner.json';
+import jaPoster from './locales/ja/poster.json';
+import jaSettings from './locales/ja/settings.json';
+import jaAdmin from './locales/ja/admin.json';
+import jaPlatform from './locales/ja/platform.json';
+import jaFeedback from './locales/ja/feedback.json';
+import jaPlaces from './locales/ja/places.json';
+import jaProfile from './locales/ja/profile.json';
+import jaHome from './locales/ja/home.json';
+import jaCompanion from './locales/ja/companion.json';
 
 export const DEFAULT_LANGUAGE = 'zh-CN';
 
 const RESOURCES = {
-    'zh-CN': { common, auth, map, journey, dinner, poster, settings, admin, platform, feedback, places, profile, home, companion }
+    'zh-CN': { common, auth, map, journey, dinner, poster, settings, admin, platform, feedback, places, profile, home, companion },
+    ja: {
+        common: jaCommon, auth: jaAuth, map: jaMap, journey: jaJourney, dinner: jaDinner, poster: jaPoster, settings: jaSettings, admin: jaAdmin,
+        platform: jaPlatform, feedback: jaFeedback, places: jaPlaces, profile: jaProfile, home: jaHome, companion: jaCompanion
+    }
 };
 
 export const SUPPORTED_LANGUAGES = Object.keys(RESOURCES);
+
+// 语言列表里各语言用自己的文字显示，看不懂当前界面的人也能找到
+export const LANGUAGE_NAMES = { 'zh-CN': '简体中文', ja: '日本語' };
 
 const LANGUAGE_STORAGE_KEY = 'foodmap.language';
 

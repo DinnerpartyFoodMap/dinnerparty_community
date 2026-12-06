@@ -563,7 +563,8 @@ function sanitizeSheetRows(list, budget) {
         seen.add(id);
         budget.rows -= 1;
         const badge = clipText(row.badge, 8);
-        const subtitle = clipText(row.subtitle, 80);
+        // 警告行的说明是完整句子（地点审核原因），日文比中文长，80 字会断在半句
+        const subtitle = clipText(row.subtitle, row.tone === 'warning' ? 400 : 80);
         const subtitleEmphasis = clipText(row.subtitleEmphasis, 12);
         const value = Number(row.value);
         rows.push({

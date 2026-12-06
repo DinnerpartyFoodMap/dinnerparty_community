@@ -1,0 +1,218 @@
+{
+  "customThemes": {
+    "mapStyle": {
+      "dark": "ダーク（デフォルト）",
+      "darkblue": "ディープブルー",
+      "grey": "グレー",
+      "default": "デフォルト",
+      "light": "ライト",
+      "normal": "標準"
+    },
+    "saveFailed": "保存できませんでした",
+    "saved": "設定を保存しました",
+    "savedLocally": "この端末に保存しました（ゲストモード）",
+    "darkMode": "ダークモード",
+    "darkModeHint": "「冥界・夜桜」のダークテーマを使う",
+    "enabled": "オン",
+    "disabled": "オフ",
+    "themeColor": "テーマカラー",
+    "themeColorHint": "メインカラー：主なボタン、選択中の表示、アイコンの外枠に使います",
+    "secondaryColor": "サブカラー",
+    "secondaryColorHint": "サブカラー：タグ、補助的な操作、強調アイコンに使います",
+    "mapStyleTitle": "地図のスタイル",
+    "mapStyleHint": "今のライト／ダークに合わせて地図のスタイルを選びます。",
+    "darkStyleCurrent": "ダーク用スタイル（使用中）",
+    "lightStyleCurrent": "ライト用スタイル（使用中）"
+  },
+  "common": {
+    "error": {
+      "serverHttp": "サーバーがエラーを返しました（HTTP {{status}}）"
+    },
+    "nav": {
+      "settings": "設定"
+    },
+    "status": {
+      "saving": "保存中...",
+      "saveFailed": "保存できませんでした"
+    }
+  },
+  "editAvatar": {
+    "unreadable": "画像を読み込めません",
+    "cropRequired": "画像を選んで、切り抜く範囲を調整してください",
+    "uploadFailedStatus": "アップロードに失敗しました。{{status}}",
+    "updated": "アイコンを変更しました",
+    "badData": "データの形式が正しくありません",
+    "zoom": "拡大:",
+    "chooseImage": "画像を選ぶ",
+    "uploading": "アップロード中...",
+    "saveChanges": "変更を保存"
+  },
+  "editPassword": {
+    "missingSession": "サーバーのアドレスがないか、通行証が無効です",
+    "currentRequired": "現在のパスワードを入力してください",
+    "tooShort": "新しいパスワードは 6 文字以上にしてください",
+    "mismatch": "2 回入力した新しいパスワードが一致しません",
+    "failed": "パスワードを変更できませんでした",
+    "successOtherDevices": "パスワードを変更しました。ほかの端末では再ログインが必要です",
+    "success": "パスワードを変更しました",
+    "requestFailed": "リクエストに失敗しました",
+    "current": "現在のパスワード",
+    "new": "新しいパスワード",
+    "confirm": "新しいパスワードの確認"
+  },
+  "editPhone": {
+    "current": "登録中の番号",
+    "unbound": "未登録",
+    "newPhone": "新しい電話番号",
+    "newPhonePlaceholder": "電話番号を入力",
+    "code": "SMS 認証コード",
+    "codePlaceholder": "6 桁のコード",
+    "send": "コードを送信",
+    "sending": "送信中...",
+    "resend": "再送する",
+    "resendIn": "{{seconds}} 秒後に再送できます",
+    "sent": "{{phone}} に SMS 認証コードを送りました。{{minutes}} 分間有効です",
+    "hint": "認証が必要なのは新しい番号だけで、前の番号は不要です。電話番号は実名登録とアカウントの安全のためだけに使い、公開はしません。パスワードの再設定は引き続き QQ で行います。",
+    "invalidPhone": "正しい電話番号を入力してください（中国本土は 11 桁。それ以外の番号は、対応する国・地域番号を選んでください）",
+    "invalidCode": "SMS 認証コードは 6 桁の数字です",
+    "missingSession": "サーバーのアドレスがないか、通行証が無効です",
+    "sendFailed": "SMS 認証コードを送れませんでした",
+    "failed": "電話番号を変更できませんでした",
+    "updated": "電話番号を登録しました",
+    "loadFailed": "登録中の電話番号を読み込めませんでした"
+  },
+  "editUsername": {
+    "empty": "住人名を入力してください",
+    "missingSession": "サーバーのアドレスがないか、通行証が無効です",
+    "failed": "変更できませんでした",
+    "updated": "住人名を変更しました",
+    "savedAs": "住人名は「{{name}}」で保存されました",
+    "hint": "漢字、かな、ハングル、英字、数字、スペースと _ - . · ( ) ~ ' が使えます。{{max}} 文字以内。送信時に内容が自動でチェックされます",
+    "requestFailed": "リクエストに失敗しました",
+    "label": "住人名"
+  },
+  "motion": {
+    "cluster": {
+      "label": "マーカーがまとまるときのアニメーション",
+      "hint": "拡大・縮小でマーカーがまとまったり分かれたりするときの動きと弾み"
+    },
+    "web": {
+      "label": "ダイアログとページのアニメーション",
+      "hint": "ダイアログ、メニュー、パネル、ページが出入りするときの動き"
+    },
+    "nativeGlass": {
+      "label": "ネイティブのガラスボタン",
+      "hint": "iOS 26 のアプリで、地図のフローティングボタンと下のツールバーにシステムの Liquid Glass を使います。オフにすると、以前の iOS と同じ不透明な素材になります"
+    },
+    "clusterGlass": {
+      "label": "まとめマーカーのリキッドガラス",
+      "hint": "iOS 26 のアプリで、まとめマーカーをリキッドガラス風に表示します。初期設定はオフです"
+    },
+    "native": {
+      "notIncluded": "インストール中のアプリにはネイティブのコントロールが入っていないため、Web のツールバーを使います",
+      "enabled": "状態：オン",
+      "connecting": "状態：接続中…",
+      "unavailable": "状態：利用できません（{{reason}}）",
+      "fallback": "状態：Web のツールバーに切り替えました（{{reason}}）{{retrying}}",
+      "retrying": "。自動で再試行しています",
+      "notConnected": "状態：未接続。地図に戻ると自動で接続します"
+    },
+    "title": "アニメーション",
+    "localOnly": "この端末にだけ保存されます。{{reducedMotion}}",
+    "reducedMotion": "「視差効果を減らす」がオンになっています"
+  },
+  "personalizeMap": {
+    "latLngPair": "緯度と経度は両方入力するか、両方空欄にしてください",
+    "invalidLatLng": "有効な緯度・経度を入力してください",
+    "invalidZoom": "有効な拡大レベルを入力してください",
+    "saveFailed": "保存できませんでした",
+    "saved": "地図のカスタマイズを保存しました",
+    "savedLocally": "この端末に保存しました（ゲストモード）",
+    "mapStyleLabel": "地図のスタイル",
+    "mapStyle": {
+      "standard": "標準",
+      "satellite": "衛星写真",
+      "terrain": "ストリート"
+    },
+    "centerLat": "初期表示の中心の緯度 (lat)",
+    "centerLng": "初期表示の中心の経度 (lng)",
+    "zoom": "初期表示の拡大レベル"
+  },
+  "main": {
+    "confirmLogoutAll": "すべての端末からログアウトしますか？この端末も含めて、ログインし直す必要があります。",
+    "logoutAllFailed": "操作に失敗しました（ステータス {{status}}）",
+    "loggedOutAll": "すべての端末からログアウトしました",
+    "requestFailed": "リクエストに失敗しました：{{message}}",
+    "confirmDeleteAccount": "幻想郷の名簿から名前を消して、退会しますか？アカウントと個人データは削除され、元に戻せません。",
+    "accountDeleted": "住人の記録を削除しました。幻想郷を離れます",
+    "deleteFailed": "削除に失敗しました（ステータス {{status}}）",
+    "deleteRequestFailed": "削除のリクエストに失敗しました：{{message}}",
+    "processing": "処理中…",
+    "opening": "設定を開いています…",
+    "avatar": "アイコン：",
+    "currentUsername": "今の住人名：",
+    "logoutAll": {
+      "title": "全端末からログアウト",
+      "hint": "ログイン中のすべての端末（この端末も含む）で、ログインし直しが必要になります。",
+      "confirmTitle": "すべての端末からログアウトしますか？",
+      "confirmMessage": "この端末も含めて、ログインし直す必要があります。",
+      "processing": "処理中...",
+      "button": "すべてログアウト"
+    },
+    "deleteAccount": {
+      "title": "幻想郷の名簿から名前を消す",
+      "hint": "退会して、アカウントと個人データを削除します。元に戻せません。",
+      "confirmTitle": "幻想郷の名簿から名前を消して、退会しますか？",
+      "confirmMessage": "アカウントと個人データは削除され、元に戻せません。",
+      "tooltip": "退会（元に戻せません）",
+      "deleting": "退会処理中...",
+      "button": "退会する"
+    }
+  },
+  "skins": {
+    "intro": "引き換えコードを入力して新しいスキンを手に入れる",
+    "introSwitchOnly": "スキンで、地点カード、評価の表情、下のツールバー、アイコンの枠、地図のマーカーの見た目を変えられます。",
+    "mine": "持っているスキン",
+    "defaultName": "デフォルト",
+    "defaultDescription": "地図の元の見た目",
+    "inUse": "使用中",
+    "use": "使う",
+    "unlockedAt": "{{date}} に入手",
+    "needsUpdate": "最新バージョンにアップデートすると使えます",
+    "loading": "スキンを読み込んでいます…",
+    "loadFailed": "読み込めませんでした：{{message}}",
+    "retry": "再試行",
+    "redeemTitle": "スキンを引き換える",
+    "redeemHint": "大文字・小文字は区別しません。ハイフンは省略できます",
+    "codeLabel": "スキンの引き換えコード",
+    "codePlaceholder": "例：ABCD-EFGH-JKMN",
+    "redeem": "引き換える",
+    "redeeming": "引き換え中…",
+    "codeRequired": "引き換えコードを入力してください",
+    "unlocked": "「{{name}}」を手に入れて、着替えました",
+    "unlockedNeedsUpdate": "「{{name}}」を手に入れました。最新バージョンにアップデートすると使えます",
+    "alreadyOwned": "「{{name}}」はもう持っています。着替えました",
+    "switched": "「{{name}}」に着替えました",
+    "switchedDefault": "デフォルトの見た目に戻しました",
+    "switchFailed": "切り替えられませんでした：{{message}}",
+    "requestFailed": "リクエストに失敗しました（HTTP {{status}}）"
+  },
+  "qqBot": {
+    "status": "連携状態",
+    "bound": "連携済み",
+    "unbound": "未連携",
+    "intro": "連携すると、飯聯グループでボットを使って店を調べたり、ランダムにおすすめしてもらったり、地点を登録したりできます。やり方：「連携コードを受け取る」→ コピー → グループで @超级饭桶 にメンションして貼り付け、送信。すぐに反映されます。",
+    "issue": "連携コードを受け取る",
+    "reissue": "取り直す",
+    "issuing": "受け取り中...",
+    "sendIn": "「{{group}}」で @超级饭桶 にメンションして、下の文をそのまま送ってください（受け取ったボットがメッセージを取り消しますが、正常な動作です）：",
+    "copy": "コピー",
+    "copied": "コピーしました。次はグループで @超级饭桶 にメンションして貼り付け、送信してください",
+    "copyFailed": "コピーできませんでした。手で入力してください",
+    "waiting": "グループでの送信を待っています…残り {{minutes}}:{{seconds}}。期限が切れたら「取り直す」を押してください",
+    "reviewHint": "連携コードが使いにくいときは、グループで @超级饭桶 に「/绑定 あなたのQQ番号」と送り、グループの管理者に確認してもらう方法もあります。",
+    "boundHint": "連携済みです。グループのボットのコマンドがすべて使えます。連携先を変えたいときは、先にサイトの管理者に解除してもらってください。",
+    "loadFailed": "連携状態を読み込めませんでした",
+    "codeFailed": "連携コードを受け取れませんでした"
+  }
+}

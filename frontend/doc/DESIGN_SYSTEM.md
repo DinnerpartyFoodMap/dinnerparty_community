@@ -91,6 +91,7 @@
 ```
 
 - 苹果设备是 SF + 苹方（与原生页相同），Windows 是 Segoe UI + 微软雅黑，安卓是系统字体 + Noto。
+- 日文界面（`:root:lang(ja)`）换成 tokens.json 的 `font.sans-ja`：日文字体排在中文字体前面，否则 Windows 上「直」「海」等字会显示成中文字形。
 - 设在 `body` 上；`button, input, select, textarea` 继承字体族（字号仍由组件决定）。下载页 `home.css`、协议 / 隐私 / 备案页不加载主应用令牌，写同一串字面值；备案页左上角徽记的衬线体是有意的。
 - 数字（人均、距离、计数、评分人数）用 `font-variant-numeric: tabular-nums`，原生 `.monospacedDigit()`。
 - 等宽（兑换码、代码）：`ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`。

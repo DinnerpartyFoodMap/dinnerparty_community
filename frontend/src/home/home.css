@@ -30,6 +30,11 @@ body {
     -webkit-font-smoothing: antialiased;
 }
 
+/* 日文界面优先用日文字体，否则 Windows 上汉字会显示成中文字形 */
+html:lang(ja) body {
+    font-family: 'Helvetica Neue', Helvetica, Arial, 'Hiragino Sans', Meiryo, 'Yu Gothic UI', 'Noto Sans CJK JP', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
 a {
     color: inherit;
     text-decoration: none;
@@ -523,6 +528,15 @@ a.home__button:hover {
     display: flex;
     flex-wrap: wrap;
     gap: 12px 24px;
+}
+
+.home__language {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
 }
 
 .home__filing {

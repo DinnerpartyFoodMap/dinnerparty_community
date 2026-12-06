@@ -1,0 +1,68 @@
+{
+  "amapLoader": {
+    "notBrowser": "ブラウザ環境ではありません",
+    "configIncomplete": "実行時の設定が不完全です：{{errors}}",
+    "errorSeparator": "／",
+    "amapMissing": "地図スクリプトは読み込めましたが、AMap オブジェクトが見つかりません",
+    "timeout": "地図サービスの読み込みがタイムアウトしました",
+    "connectFailed": "地図サービスに接続できません",
+    "keyUnavailable": "地図の設定を取得できません",
+    "describe": {
+      "timeout": "地図サービスの読み込みがタイムアウトしました。通信環境を確認して、もう一度お試しください。",
+      "offline": "現在オフラインです。ネットにつながったら地図を読み込み直せます。",
+      "unavailable": "地図サービスを読み込めません。通信環境を確認して、もう一度お試しください。"
+    }
+  },
+  "geolocation": {
+    "permissionDenied": "位置情報の許可がありません。端末の設定でオンにできます。",
+    "servicesDisabled": "端末の位置情報サービスがオフになっています。設定でオンにしてから、もう一度お試しください。",
+    "positionUnavailable": "現在地を取得できません。端末の位置情報サービスがオンになっているか確認してください。",
+    "timeout": "位置情報の取得がタイムアウトしました。通信環境を確認するか、しばらくしてからお試しください。",
+    "timeoutIos": "位置情報の取得がタイムアウトしました。しばらくしてからお試しください。",
+    "notReady": "地図の準備ができていません。少し待ってからお試しください。",
+    "unknown": "現在地を取得できませんでした。しばらくしてからお試しください。",
+    "failed": "現在地を取得できませんでした",
+    "permissionNoticeTitle": "位置情報の利用について",
+    "permissionNoticeBody": "地図に現在地を表示したり、近くや通り道の店を探したり、日記に今いる場所を入れたりするのに使います。許可しなくても、地図を見たり手動で場所を選んだりできます。"
+  },
+  "mediaPicker": {
+    "permissionDenied": "アルバムまたはカメラへのアクセス許可がありません。端末の設定で許可してから、もう一度お試しください。",
+    "pickFailed": "画像を選べませんでした。もう一度お試しください。",
+    "noFile": "画像が選ばれていません",
+    "notImage": "アップロードできるのは画像ファイルだけです",
+    "gifTooLarge": "GIF が大きすぎます。{{formatMB}} までにしてください",
+    "heicUnsupported": "HEIC 形式の写真を読み込めません。カメラの設定で「互換性優先」に切り替えるか、JPG/PNG の画像を使ってください。",
+    "decodeFailed": "画像を読み込めません",
+    "imageTooLarge": "画像が大きすぎます。{{formatMB}} までにしてください"
+  },
+  "nativeMapChrome": {
+    "noCapabilities": "ネイティブ側から機能情報が返ってきませんでした",
+    "protocolMismatch": "プロトコルのバージョンが一致しません（App {{protocolVersion}}、Web {{NATIVE_CHROME_PROTOCOL}}）",
+    "layoutTimeout": "ネイティブのレイアウト待ちがタイムアウトしました"
+  },
+  "share": {
+    "readFailed": "ファイルを読み込めませんでした",
+    "dialogTitle": "共有",
+    "saveFileDialog": "ファイルを保存・共有",
+    "saveImageDialog": "画像を保存・共有",
+    "shareImageDialog": "画像を共有",
+    "copied": "クリップボードにコピーしました",
+    "imageSaved": "画像を保存しました",
+    "failed": "操作に失敗しました。もう一度お試しください",
+    "unsupported": "この環境ではシステムの共有機能が使えません"
+  },
+  "runtimeConfig": {
+    "notConfigured": "{{name}} が設定されていません",
+    "invalidUrl": "{{name}} は有効な URL ではありません：{{value}}",
+    "httpsRequired": "{{name}} は HTTPS にしてください：{{value}}",
+    "localAddress": "{{name}} にローカルのアドレスは指定できません：{{value}}",
+    "amapProxyName": "高徳プロキシのアドレス"
+  },
+  "appUpdate": {
+    "title": "新しいバージョンがあります",
+    "version": "新バージョン {{version}}",
+    "versionUnknown": "新しいバージョンが公開されました",
+    "later": "あとで",
+    "update": "アップデート"
+  }
+}

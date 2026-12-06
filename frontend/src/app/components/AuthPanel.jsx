@@ -7,6 +7,7 @@ import useMediaQuery from "../../hooks/useMediaQuery";
 import { APP_VERSION, getPlatform } from "../../platform/env";
 import AnchoredPopover from "../../components/overlay/AnchoredPopover";
 import { t } from "../../i18n/index.js";
+import { chooseLanguage } from "../../components/overlay/chooseLanguage.js";
 import LegalLinks from '../../auth/components/LegalLinks.jsx';
 import { resolveAvatarUrl } from '../../auth/avatarUrl.js';
 import SkinAvatarFrame, { useSkinDefaultAvatar } from '../../skins/SkinAvatar';
@@ -281,6 +282,10 @@ const AuthPanel = forwardRef(function AuthPanel({ user, isAuth, isAdmin, onOpenA
                                 {divider}
                             </>
                         )}
+                        <Button variant="menu" full {...itemProps} onClick={() => { setMoreOpen(false); chooseLanguage(); }}>
+                            {t('common:language.menuEntry')}
+                        </Button>
+                        {divider}
                         <div style={{ padding: '9px 12px', fontSize: 13 }}>
                             <div style={{ fontWeight: 700 }}>{t('auth:panel.about')}</div>
                             <div style={{ marginTop: 4, color: 'var(--color-text-secondary)' }}>v{APP_VERSION}</div>

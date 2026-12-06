@@ -193,9 +193,9 @@ export function communityLabels() {
     };
 }
 
-/** 兴趣标签输入框（中英文逗号分隔）→ 后端的标签数组 */
+/** 兴趣标签输入框（中英文逗号或顿号分隔，日文输入法的逗号键打出的是“、”）→ 后端的标签数组 */
 export function parseCommunityTags(text) {
-    return String(text || '').split(/[,，]/).map((tag) => tag.trim()).filter(Boolean).slice(0, TAG_LIMIT);
+    return String(text || '').split(/[,，、]/).map((tag) => tag.trim()).filter(Boolean).slice(0, TAG_LIMIT);
 }
 
 /**

@@ -11,6 +11,6 @@
 ## 提交前
 
 - 不要提交密钥、口令、数据库或用户数据。本地配置写在被 Git 忽略的 `backend/.env` 中；`frontend/.env.local` 等已跟踪的文件里只能放浏览器端本来就公开的 key。
-- 界面文案写在 `frontend/src/i18n/locales/zh-CN/` 中，不要在组件里硬编码中文。
+- 界面文案写在 `frontend/src/i18n/locales/` 中，不要在组件里硬编码中文。新增、修改或删除文案时，在同一次提交里更新所有语言，写法见 [改文案的规则](frontend/src/i18n/doc/README.md#改文案的规则)。
 - 运行相关测试：前端 `cd frontend && npm test`，后端 `cd backend && npm test`。
 - 引入第三方代码或素材时，在 PR 中写明来源和许可证。

@@ -1,0 +1,105 @@
+{
+  "title": "住人ページ",
+  "moreFeatures": "その他の機能",
+  "likes": {
+    "add": "いいね",
+    "self": "自分にはいいねできません",
+    "count": "いいね {{count}}",
+    "hint": "いいねは 1 日 10 回まで。同じ人に何度でも押せますが、取り消せません",
+    "failed": "いいねできませんでした。しばらくしてからもう一度お試しください"
+  },
+  "loadFailed": "住人ページを読み込めませんでした",
+  "notFound": "この住人は存在しません",
+  "retry": "再試行",
+  "anonymous": "住人",
+  "city": "前回の現在地：{{city}}",
+  "cityUnknown": "位置情報なし",
+  "unblock": "ブロックを解除",
+  "blockAndReport": "ブロックして通報",
+  "blockConfirm": "{{name}} をブロックしますか？ブロックすると、この人が作った地点、地点に付いたこの人の公開日記、同好カードが表示されなくなります。ここからいつでも解除できます。",
+  "blocked": "{{name}} をブロックしました",
+  "unblocked": "{{name}} のブロックを解除しました",
+  "blockFailed": "操作に失敗しました：{{message}}",
+  "blockedNote": "この住人をブロック中です。この人の地点とお気に入りは表示されません。",
+  "follow": {
+    "add": "フォロー",
+    "remove": "フォローをやめる",
+    "added": "{{name}} をフォローしました。同好 → フォロー中 から見られます",
+    "removed": "{{name}} のフォローをやめました",
+    "failed": "操作に失敗しました：{{message}}"
+  },
+  "placeRating": "{{tier}} {{average}}",
+  "taste": {
+    "title": "食の好み",
+    "hint": "ジャンル名を押して好みを選べます",
+    "unknown": "まだ不明",
+    "unavailable": "まだ推定できません",
+    "relative": {
+      "less": "あまり選ばない",
+      "reference": "ランダムな基準とほぼ同じ",
+      "more": "わりと選ぶ",
+      "strong": "はっきり好む"
+    },
+    "estimated": "推定",
+    "favoriteOnly": "お気に入り",
+    "axisAria": "{{axis}}：{{value}}",
+    "saveFailed": "保存できませんでした。しばらくしてからもう一度お試しください",
+    "axes": {
+      "homestyle": "中華料理",
+      "noodles": "軽食",
+      "hotpotBbq": "鍋・焼肉",
+      "dessert": "スイーツ",
+      "drinks": "カフェ",
+      "foreign": "各国料理"
+    },
+    "word": {
+      "love": "大好き",
+      "like": "好き",
+      "neutral": "ふつう",
+      "dislike": "あまり好きじゃない"
+    },
+    "self": {
+      "title": "好みを調整",
+      "auto": "自動",
+      "level4": "大好き",
+      "level3": "好き",
+      "level2": "ふつう",
+      "level1": "あまり好きじゃない"
+    },
+    "basis": {
+      "self": "自分で選んだ：{{level}}",
+      "stores": "{{count}} 軒の店から判断",
+      "positive": "うち高評価 {{count}} 回",
+      "negative": "低評価 {{count}} 回",
+      "favorites": "お気に入り {{count}} 軒",
+      "separator": "、",
+      "embedding": "{{count}} 軒の店の全体的な傾向から推定。ランダムな基準の {{percent}}% を上回っています。相対的な傾向を示すもので、好きである確率ではありません",
+      "unknown": "今あるデータでは、この好みはまだ判断できません"
+    }
+  },
+  "community": {
+    "openProfile": "{{name}} の住人ページを見る"
+  },
+  "widgets": {
+    "edit": "ウィジェットを調整",
+    "slot": "{{index}} 番目の枠",
+    "saveFailed": "保存できませんでした。しばらくしてからもう一度お試しください",
+    "collection": {
+      "title": "公開お気に入り",
+      "mine": "自分のお気に入り",
+      "empty": "お気に入りの地点はまだありません",
+      "public": "公開",
+      "viewAll": "すべて見る",
+      "loadFailed": "お気に入りを読み込めませんでした。しばらくしてからもう一度お試しください",
+      "saveVisibilityFailed": "お気に入りの公開設定を保存できませんでした。しばらくしてからもう一度お試しください"
+    },
+    "recent": {
+      "title": "最近作った地点",
+      "empty": "まだ地点を作っていません"
+    },
+    "favorite": {
+      "title": "いちばん好きな地点",
+      "empty": "「平均以上」または「激推し」をつけた地点はまだありません"
+    }
+  }
+}

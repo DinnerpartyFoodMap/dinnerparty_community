@@ -252,7 +252,7 @@ export default function Settings({ user, onBack, onOpenEditAvatar, onOpenEditUse
                             <div style={{ fontWeight: 600, color: 'var(--color-danger)' }}>{t('settings:main.deleteAccount.title')}</div>
                             <div style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>{t('settings:main.deleteAccount.hint')}</div>
                         </div>
-                        <div>
+                        <div style={{ flexShrink: 0, marginLeft: 12 }}>
                             <Tooltip text={t('settings:main.deleteAccount.tooltip')} placement="top">
                                 <Button variant="destructive" onClick={handleDeleteAccount} disabled={deleting}>
                                     {deleting ? t('settings:main.deleteAccount.deleting') : t('settings:main.deleteAccount.button')}

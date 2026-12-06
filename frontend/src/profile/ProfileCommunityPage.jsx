@@ -235,7 +235,7 @@ export default function ProfileCommunityPage({ backendUrl, token, currentUser, o
                 <p className="jw-muted">{t('journey:community.settingsHint')}</p>
                 <p className="jw-muted">{t('journey:community.retentionHint', { days: stats?.retention_days || settings.retention_days || 90 })}</p>
                 <label className="jw-field"><span className="jw-field__label">{t('journey:community.tagsLabel')}</span>
-                    <input value={settings.tags.join(t('journey:community.tagSeparator'))} maxLength={500} onChange={(event) => setSettings({ ...settings, tags: event.target.value.split(/[,，]/) })} />
+                    <input value={settings.tags.join(t('journey:community.tagSeparator'))} maxLength={500} onChange={(event) => setSettings({ ...settings, tags: event.target.value.split(/[,，、]/) })} />
                 </label>
                 <label className="jw-check"><input type="checkbox" checked={settings.discovery} onChange={(event) => setSettings({ ...settings, discovery: event.target.checked })} />{t('journey:community.consent.discovery')}</label>
                 <label className="jw-check"><input type="checkbox" checked={settings.feedback} onChange={(event) => setSettings({ ...settings, feedback: event.target.checked, research: event.target.checked && settings.research })} />{t('journey:community.consent.feedback')}</label>

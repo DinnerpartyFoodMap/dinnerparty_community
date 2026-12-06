@@ -86,6 +86,7 @@ import { useAuth } from '../auth/AuthContext';
 import { resolveAvatarUrl } from '../auth/avatarUrl.js';
 import { LEGAL_PAGE_IDS, legalPageSymbol, legalPageTitle, legalPageUrl } from '../auth/legalPages';
 import { t, tx } from '../i18n/index.js';
+import { chooseLanguage } from '../components/overlay/chooseLanguage.js';
 import PlaceFilterPanel from '../places/components/PlaceFilterPanel';
 import MapListMode from './MapListMode';
 import useNativePlaceForm, { supportsNativePlaceForm } from '../places/hooks/useNativePlaceForm';
@@ -1296,7 +1297,8 @@ export default function MapUI(props) {
         onOpenDinners && { id: 'dinners', title: t('map:ui.dinners'), symbol: sfSymbol('dinners'), ...nativeIcon('expanded.panel.icons.dinners'), run: onOpenDinners },
         isAdmin && { id: 'admin', title: t('map:ui.admin'), symbol: sfSymbol('admin'), ...nativeIcon('expanded.panel.icons.admin'), badge: adminAttention ? 'dot' : undefined, run: onOpenAdmin },
         { id: 'guide', title: t('map:onboarding.menuEntry'), symbol: sfSymbol('guide'), ...nativeIcon('expanded.panel.icons.guide'), run: openOnboarding },
-        onOpenFeedback && { id: 'feedback', title: t('feedback:menuEntry'), symbol: sfSymbol('feedback'), ...nativeIcon('expanded.panel.icons.feedback'), run: onOpenFeedback }
+        onOpenFeedback && { id: 'feedback', title: t('feedback:menuEntry'), symbol: sfSymbol('feedback'), ...nativeIcon('expanded.panel.icons.feedback'), run: onOpenFeedback },
+        { id: 'language', title: t('common:language.menuEntry'), symbol: sfSymbol('language'), run: chooseLanguage }
     ].filter(Boolean);
     // 底部小字：用户协议与隐私权政策放在一起，后面是备案号
     const moreFootnoteEntries = [
@@ -3205,6 +3207,9 @@ export default function MapUI(props) {
                                     {t('feedback:menuEntry')}
                                 </Button>
                             )}
+                            <Button variant="menu" full role="menuitem" style={{ minHeight: 48 }} onClick={() => runMobileMoreAction(chooseLanguage)}>
+                                {t('common:language.menuEntry')}
+                            </Button>
                             <div style={{ marginTop: 4, padding: '10px', borderTop: '1px solid var(--color-border)', color: 'var(--color-text-secondary)', fontSize: 12 }}>
                                 <div>{tx('map:ui.versionFooter', { version: APP_VERSION })}</div>
                                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 5, marginTop: 6 }}>

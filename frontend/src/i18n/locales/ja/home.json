@@ -1,0 +1,50 @@
+{
+  "documentTitle": "東方飯聯マップ · おいしいは、すぐそばに",
+  "eyebrow": "同好みんなでつくるグルメマップ / FOOD & COMMUNITY",
+  "title": "東方飯聯マップ",
+  "lead": "幽々子と一緒に、身近な隠れた名店を探しに行こう。",
+  "skipLink": "本文へ移動",
+  "nav": { "label": "ホームのナビゲーション", "explore": "飯聯について", "download": "アプリを入手", "web": "地図を開く" },
+  "hero": {
+    "lineOne": "おいしいは、", "lineTwo": "すぐそばに。", "cta": "地図を見てみる", "download": "スマホ版をダウンロード"
+  },
+  "artwork": { "heading": "A TASTE OF EVERYDAY", "caption": "ここで、次のひと皿に出会う。", "tag": "EXPLORE YOUR NEXT BITE" },
+  "explore": {
+    "eyebrow": "THE MAP WE BUILD / みんなの地図", "title": "ごはんから、はじまる。",
+    "body": "同好の足あとをたどってもいいし、あなたの見つけた店が、だれかの次の行き先になってもいい。"
+  },
+  "features": {
+    "discover": { "title": "近くのおいしいを見つける", "body": "地図を開いて、近くにある気になる店をのぞいてみよう。見慣れた街にも、まだ知らない発見がある。" },
+    "contribute": { "title": "とっておきの店を地図に", "body": "好きな店を登録して、地図に新しい印をつけよう。あなたの日常が、同好にとっての思わぬ発見になる。" },
+    "connect": { "title": "感じたことを、次の人へ", "body": "評価を残して、食べてみた正直な感想を共有しよう。次にここを通りかかる人が、店を選ぶ手がかりになる。" }
+  },
+  "manifesto": {
+    "eyebrow": "GOOD FOOD, SHARED.", "lineOne": "地図の上のひとつの点は、", "lineTwo": "暮らしの中のおいしいごはん。",
+    "body": "東方飯聯マップは、同好が少しずつ印をつけて育ててきた地図です。ちゃんとごはんを味わいたいという気持ちが、ひとつひとつ足あとになるように。"
+  },
+  "download": {
+    "eyebrow": "TAKE IT WITH YOU / 地図を持って出かけよう", "title": "次のごはん、一緒に行こう。",
+    "recommended": "お使いの端末向け", "available": "使い方を選ぶ"
+  },
+  "actionsLabel": "ダウンロードと利用方法",
+  "inAppNotice": "右上のメニューから「ブラウザで開く」を選んでください",
+  "version": "最新バージョン {{version}}",
+  "android": {
+    "title": "Android 版をダウンロード",
+    "detail": "インストールパッケージを直接ダウンロード",
+    "unavailable": "インストールパッケージはまだアップロードされていません"
+  },
+  "ios": {
+    "title": "iOS 版をダウンロード",
+    "detail": "App Store で入手",
+    "version": "App Store · 最新バージョン {{version}}"
+  },
+  "web": {
+    "title": "Web 版を開く",
+    "detail": "インストール不要ですぐに使えます"
+  },
+  "footer": "© 2026 東方飯聯マップ",
+  "footerTagline": "ちゃんと食べて、ちゃんと伝える。",
+  "backToTop": "ページの先頭へ",
+  "legal": { "privacy": "プライバシーポリシー", "terms": "利用規約", "support": "サポート" }
+}

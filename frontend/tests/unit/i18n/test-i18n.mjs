@@ -1,11 +1,16 @@
 // 文案检查：npm run test:i18n
 // 1. 代码里的 t('命名空间:键') / tx(...) 必须在 zh-CN 文案里存在，文案用到的插值参数都要传；
 // 2. 代码里不应再出现硬编码中文（console 输出和下面登记的数据值除外）；
-// 3. 其他语言缺少的键只提示，不算失败。
+// 3. 其他语言的键和插值参数必须与 zh-CN 一致，缺键、多键都算失败（规则见 src/i18n/doc/README.md「改文案的规则」）；
+// 4. 日文里不应残留简体字（LITERAL_CHINESE 登记的是要照原样输入或点击的中文）；
+// 5. 语言匹配、语言名称，以及兴趣标签的分隔符拼接后能原样拆回。
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
 import { parse } from '@babel/parser';
+import { LANGUAGE_NAMES, SUPPORTED_LANGUAGES, matchLanguage } from '../../../src/i18n/index.js';
+import { parseCommunityTags } from '../../../src/profile/communityViewModel.js';
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const SRC = join(ROOT, 'src');
@@ -37,6 +42,23 @@ const DATA_STRINGS = {
     "src/places/rating.js": ['避雷', '待探索'],
     "src/places/placeFilter.js": ['连锁店']
 };
+
+// 日文文案里照原样保留的中文：QQ 机器人的昵称和指令、QQ 群官网与 ESA 控制台上的按钮名、双语写的语言入口
+const LITERAL_CHINESE = ['超级饭桶', '/绑定', '一键加群', '刷新缓存', '忽略参数', '语言'];
+
+// JIS 汉字表（Shift_JIS 双字节区）：不在表里的汉字不是日文用字，多半是漏译的简体字
+const JIS_KANJI = (() => {
+    const decoder = new TextDecoder('shift_jis');
+    const chars = new Set();
+    for (let lead = 0x81; lead <= 0xfc; lead++) {
+        if (lead > 0x9f && lead < 0xe0) continue;
+        for (let trail = 0x40; trail <= 0xfc; trail++) {
+            const char = decoder.decode(new Uint8Array([lead, trail]));
+            if (char.length === 1) chars.add(char);
+        }
+    }
+    return chars;
+})();
 
 function flatten(object, prefix, out) {
     for (const [key, value] of Object.entries(object)) {
@@ -139,8 +161,30 @@ if (unused.length) console.log(`提示：${unused.length} 条文案没有被代�
 for (const language of readdirSync(LOCALES).filter((name) => name !== BASE_LANGUAGE)) {
     const messages = loadLanguage(language);
     const missing = [...base.keys()].filter((key) => !messages.has(key));
-    if (missing.length) console.log(`提示：${language} 还缺 ${missing.length} 条文案（会显示 ${BASE_LANGUAGE} 原文）`);
+    for (const key of missing) errors.push(`${language} 缺少文案：${key}`);
+    for (const [key, message] of messages) {
+        if (!base.has(key)) { errors.push(`${language} 多出文案：${key}`); continue; }
+        const expected = [...new Set(placeholders(base.get(key)))].sort().join(', ');
+        const actual = [...new Set(placeholders(message))].sort().join(', ');
+        if (expected !== actual) errors.push(`${language} ${key} 的插值参数不一致：应为 [${expected}]，实际 [${actual}]`);
+        if (language === 'ja') {
+            const text = LITERAL_CHINESE.reduce((rest, literal) => rest.replaceAll(literal, ''), String(message));
+            const foreign = [...text].filter((char) => HAN.test(char) && !JIS_KANJI.has(char));
+            if (foreign.length) errors.push(`ja ${key} 里有日文不用的汉字：${foreign.join('')}`);
+        }
+    }
+    // 兴趣标签：输入框里用文案中的分隔符拼接，保存时再拆开
+    assert.deepEqual(parseCommunityTags(['拉面', '咖啡'].join(messages.get('journey:community.tagSeparator'))), ['拉面', '咖啡'], `${language} 的兴趣标签分隔符拆不回来`);
 }
+assert.deepEqual(parseCommunityTags('ラーメン、カフェ，寿司,餃子'), ['ラーメン', 'カフェ', '寿司', '餃子']);
+
+assert.deepEqual([...SUPPORTED_LANGUAGES].sort(), readdirSync(LOCALES).sort(), '每个语言目录都要在 i18n/index.js 注册');
+for (const language of SUPPORTED_LANGUAGES) assert.ok(LANGUAGE_NAMES[language], `LANGUAGE_NAMES 缺少 ${language}`);
+assert.equal(matchLanguage(['ja-JP', 'zh-CN']), 'ja');
+assert.equal(matchLanguage(['zh-CN', 'ja']), 'zh-CN');
+assert.equal(matchLanguage(['zh-TW']), 'zh-CN');
+assert.equal(matchLanguage(['en-US']), 'zh-CN');
+assert.equal(matchLanguage(['zh-CN', 'ja-JP']), 'zh-CN', '保存的选择排在浏览器语言前面');
 
 if (errors.length) {
     console.error(errors.join('\n'));

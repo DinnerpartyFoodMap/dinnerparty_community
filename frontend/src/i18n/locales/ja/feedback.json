@@ -1,0 +1,70 @@
+{
+    "menuEntry": "ご意見・ご要望",
+    "title": "ご意見・ご要望",
+    "intro": "困ったことや、新しいアイデアはありますか？ぜひ教えてください。",
+    "typeLabel": "種類",
+    "typePlaceholder": "種類を選んでください",
+    "contentLabel": "内容",
+    "contentPlaceholder": "具体的な状況を書いてください",
+    "counter": "{{count}} / {{max}}",
+    "imagesLabel": "画像（任意）",
+    "imagesHint": "{{max}} 枚まで。管理者だけが見られます。",
+    "imageCount": "{{count}}/{{max}}",
+    "imageAlt": "添付画像 {{index}}",
+    "addImage": "画像を追加",
+    "removeImage": "{{index}} 枚目の画像を外す",
+    "processingImage": "処理中",
+    "submit": "送信する",
+    "submitting": "送信中...",
+    "submitted": "送信しました。ありがとうございます！",
+    "types": {
+        "bug": {
+            "label": "不具合の報告"
+        },
+        "suggestion": {
+            "label": "機能の提案"
+        },
+        "report": {
+            "label": "不適切な内容の通報"
+        },
+        "account": {
+            "label": "アカウントについて"
+        },
+        "other": {
+            "label": "その他"
+        }
+    },
+    "placeReport": {
+        "template": "通報する地点：{{name}}（番号 {{id}}）\n{{link}}\n\n通報の理由："
+    },
+    "userReport": {
+        "template": "通報する住人：{{username}}（番号 {{id}}）\n\n通報の理由："
+    },
+    "dinnerReport": {
+        "template": "通報する食事会：{{title}}（番号 {{id}}）\n{{link}}\n\n通報の理由："
+    },
+    "diaryReport": {
+        "template": "通報する日記：{{title}}（作者 {{author}}）\n{{link}}\n\n通報の理由：",
+        "untitled": "無題の日記"
+    },
+    "error": {
+        "loginRequired": "ログインが切れています。ログインし直してから送信してください",
+        "network": "ネットワークに接続できませんでした。しばらくしてからもう一度お試しください",
+        "failed": "送信できませんでした（{{status}}）。しばらくしてからもう一度お試しください",
+        "imageFailed": "画像を処理できませんでした。別の画像でお試しください"
+    },
+    "native": {
+        "cancel": "キャンセル",
+        "chooseFromAlbum": "アルバムから選ぶ",
+        "takePhoto": "写真を撮る",
+        "removeImage": "画像を外す",
+        "imageUnreadable": "画像を読み込めません",
+        "discardTitle": "この内容を破棄しますか？",
+        "discardMessage": "入力した内容は保存されません。",
+        "discard": "破棄",
+        "keepEditing": "入力を続ける",
+        "ok": "OK",
+        "timeout": "タイムアウトしました。しばらくしてからもう一度お試しください",
+        "failed": "送信できませんでした。しばらくしてからもう一度お試しください"
+    }
+}

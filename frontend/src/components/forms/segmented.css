@@ -46,3 +46,8 @@
     padding: 4px 10px;
     font-size: var(--text-footnote-size);
 }
+
+/* 日文各项长短差得多：按文字长度分宽度，避免等宽时长的一项折行 */
+:root:lang(ja) .fm-segmented--sm > .fm-segmented__item {
+    flex: 1 1 auto;
+}

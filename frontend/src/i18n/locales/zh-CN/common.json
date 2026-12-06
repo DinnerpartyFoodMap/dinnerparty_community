@@ -75,6 +75,11 @@
       "body": "安装包缺少服务地址，无法连接。请安装正式版本，或联系维护者。"
     }
   },
+  "language": {
+    "menuEntry": "语言 / 言語",
+    "title": "选择语言",
+    "current": "{{name}}（当前）"
+  },
   "confirm": {
     "title": "确认操作",
     "confirm": "确认"

@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getApiBaseUrl, getRuntimeConfig } from '../platform/runtimeConfig';
-import { t } from '../i18n/index.js';
+import { LANGUAGE_NAMES, SUPPORTED_LANGUAGES, getLanguage, setLanguage, t } from '../i18n/index.js';
 
 export const IOS_FALLBACK_URL = 'https://apps.apple.com/app/id6823438886';
 
@@ -192,7 +192,7 @@ export default function HomePage() {
             </main>
             <footer className="home__footer home__container">
                 <div className="home__footer-main"><a className="home__footer-brand" href="/home/">{t('home:title')}</a><p>{t('home:footerTagline')}</p><a className="home__back-top" href="#main">{t('home:backToTop')}</a></div>
-                <div className="home__footer-meta"><span>{t('home:footer')}</span><div className="home__footer-links"><a href="/privacy/">{t('home:legal.privacy')}</a><a href="/terms/">{t('home:legal.terms')}</a><a href="/support/">{t('home:legal.support')}</a></div></div>
+                <div className="home__footer-meta"><span>{t('home:footer')}</span><div className="home__footer-links"><a href="/privacy/">{t('home:legal.privacy')}</a><a href="/terms/">{t('home:legal.terms')}</a><a href="/support/">{t('home:legal.support')}</a>{SUPPORTED_LANGUAGES.filter((language) => language !== getLanguage()).map((language) => <button key={language} type="button" className="home__language" lang={language} onClick={() => setLanguage(language)}>{LANGUAGE_NAMES[language]}</button>)}</div></div>
                 {(icpBeian || gonganBeian) && <div className="home__filing">{[icpBeian, gonganBeian].filter(Boolean).map((filing) => <a key={filing.url} href={filing.url} target="_blank" rel="noopener noreferrer">{filing.text}</a>)}</div>}
             </footer>
         </div>
