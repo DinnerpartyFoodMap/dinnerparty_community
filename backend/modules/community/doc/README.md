@@ -63,12 +63,22 @@ flowchart TD
 
 同好入口位于本人住民主页。`GET /api/community/neighbors` 只返回最相似的 20 位（`NEIGHBOR_LIMIT`），每位带最新的 `avatar_url` / `has_avatar`（与 `userAvatar.js` 规则相同），列表与星图一次显示全部、不分页，星图用头像代替圆点。iOS App 的同好是原生二级页，网页与 Android 是 `ProfileCommunityPage`，点按都进入对方主页。公开收藏从住民主页读取，与 `discovery` 独立。旧 `/api/community/collections` 仅供旧版客户端兼容。关闭收藏公开后，旧公开读取接口也不再返回内容。 [主页接口](../../accounts/doc/README.md)
 
-`npm run test:community` 覆盖收藏可见性、同好、90 天保留与随机抽取决策链。住民评论由 `npm run test:comments`（`tests/community/test_place_comments.js`）覆盖。
+### 住民搜索与已关注
+
+以下两个接口需要登录，使用 `Cache-Control: no-store`。
+
+- `GET /api/community/search?scope=name|region&q=…` 返回 `{ scope, q, results, truncated, limit }`。`q` 是规范化后的查询。每项包含 `id`、`username`、`avatar_url`、`has_avatar`、`city` 和当前查看者的 `following`。最多返回 20 项，有更多匹配时 `truncated` 为 `true`。应用 `search` 限流策略。
+- 搜索仅列出开启同好发现的住民，无 `MapConsent` 行时按默认开启处理。排除本人、封禁住民和查看者屏蔽的目标。查看者关闭自己的同好发现后仍可搜索。
+- 按名字用 `nameKey` 匹配，按完全相同、前缀、包含排序，同档按规范化名字、ID 升序。名字查询为 1–32 个 Unicode 码位。地区查询去掉末尾的「省、市、自治区、特别行政区、地区、盟、自治州、区、县」后须有 2–32 个码位，匹配最近定位的城市、省份，或 `PlaceRegion` 中匹配省份的城市。无城市的住民不参与地区搜索，地区结果按规范化名字、ID 升序。参数无效返回 400 `search_invalid`。
+- `GET /api/community/following` 返回 `{ following, limit: 200 }`。每项包含 `id`、`username`、`avatar_url`、`has_avatar`、`city`（无定位城市时为 `null`）、`followed_at`（ISO 8601 UTC）。按关注时间倒序、ID 升序。列表排除封禁住民和本人屏蔽的目标。对方关闭同好发现或屏蔽我时，我仍可在列表中看到对方。
+- 关注是关注者自己的私密书签。被关注者不会收到通知，接口不提供粉丝列表、关注数或反向关系。 [关注与屏蔽接口](../../accounts/doc/README.md#住民关注与屏蔽)
+
+`npm run test:community` 覆盖收藏可见性、同好、关注与住民搜索、90 天保留与随机抽取决策链。`npm run test:community-follow` 可单独验证关注与搜索。住民评论由 `npm run test:comments`（`tests/community/test_place_comments.js`）覆盖。 [关注与搜索测试案例](TEST_CASES.md)
 
 - COM-01：两人有兼容画像，关闭其中一人 discovery 后重查；预期其不出现在同好中，关闭方返回 disabled。核对数据库开关与响应，不只看 UI。
 - COM-02：两人画像模型或算法版本不同；预期不计算混合语义的相似度；私有来源地点不进入解释字段。
 - COM-03：持旧 consent_version 提交观察；预期不新增有效快照；同 ID 不同参数重试得到冲突，不能覆盖他人记录。
-- COM-04（`test_favorite_collection.js`）存量账号迁移后可匿名读取公开收藏。关闭公开后，主页、完整清单、偏好举例及旧接口均不披露收藏。公开清单遵循屏蔽、封禁和地点审核状态。关闭发现仅影响同好匹配。
+- COM-04（`test_favorite_collection.js`）存量账号迁移后可匿名读取公开收藏。关闭公开后，主页、完整清单、偏好举例及旧接口均不披露收藏。公开清单遵循屏蔽、封禁和地点审核状态。关闭发现后，公开收藏仍遵循原有可见性设置。
 - COM-06（已有自动化，test_random_decision_chain）：同一 `draw_id` 重试、换范围重放、他人接续与分叉、非法范围；点开未被抽中的地点、surface 不符的反馈；地图点击带合法 / 越界 `viewport`、合法 / 非法 `map_mode` 与 `map_filter`。预期：重试结果不变，冲突 409、非法范围 400；不符的反馈不计入；只保存校验通过的上下文，模式与筛选成对出现。
 - COM-05（部分自动化）：为评论、聚餐、公告补独立权限与边界矩阵，见 COM-T01；不把 test:community 的向量测试当作这三个路由的覆盖证明。已覆盖删除饭局（`test:auth-hardening`）：发起人可删且不记审计；别人删需要 `manage_comments`（未知的 admin_level 没有权限），删除记一条 `delete-dinner` 审计（目标为发起人，details 含饭局 id 与标题）。
 

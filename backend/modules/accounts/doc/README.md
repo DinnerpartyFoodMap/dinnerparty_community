@@ -21,7 +21,18 @@
 
 主页的 `content.recent` 与创建地点列表共用审核可见性。本人可看到自己创建的待审核地点，访客只看公开地点。`PATCH /users/me/settings` 的 `map_settings.companion_enabled` 保存观察屋开关，缺省开启。
 
-入口：`routes/users.js`（挂载 `/users`）、`middleware/auth.js`。服务包括 sessions、qqVerification、phoneVerification（两者共用 `verificationCodeStore.js` 的哈希、冷却、配额、错误次数与消费逻辑）、qqWhitelist、userAccess、userLocation、userRelations。`GET /users/:id/places`（可选登录）返回住民名、观看者与这位住民的关系 `relation`（`self`、`blocked`、`can_block`）和这位住民创建的地点（places 模块的 `creatorPlaces.js`），供地图按住民筛选；已屏蔽时不列出地点。`POST` / `DELETE /users/:id/block`（需登录，不能屏蔽自己）屏蔽 / 解除屏蔽并返回新的 `relation`，数据在 `UserBlock`（任一方注销时级联删除）。屏蔽只影响屏蔽者自己看到的内容：`services/userRelations.js` 的 `notBlockedSql` 用在全部地点 / 附近地点（places）、快速搜索（discovery）、地点下的公开日记（journeys）和同好匹配（community）；AI 搜索、随机推荐、顺路和单个地点 / 分享链接不过滤。数据：User（含 `phone`）、QQWhitelist、QQVerificationCode、PhoneVerificationCode、UserLastLocation；Redis 保存设备会话。依赖数据库、日志、Redis、qqbot 的私信边界，以及 `infrastructure/aliyunSms.js` 的短信边界。
+入口：`routes/users.js`（挂载 `/users`）、`middleware/auth.js`。服务包括 sessions、qqVerification、phoneVerification（两者共用 `verificationCodeStore.js` 的哈希、冷却、配额、错误次数与消费逻辑）、qqWhitelist、userAccess、userLocation、userRelations。`GET /users/:id/places`（可选登录）返回住民名、查看者关系 `relation` 和这位住民创建的地点（places 模块的 `creatorPlaces.js`），供地图按住民筛选；已屏蔽时不列出地点。数据：User（含 `phone`）、QQWhitelist、QQVerificationCode、PhoneVerificationCode、UserLastLocation；Redis 保存设备会话。依赖数据库、日志、Redis、qqbot 的私信边界，以及 `infrastructure/aliyunSms.js` 的短信边界。
+
+## 住民关注与屏蔽
+
+- `GET /users/:id/profile`、`GET /users/:id/places` 及关注和屏蔽操作返回 `relation`。`self` 表示本人，`blocked` 表示查看者屏蔽了目标，`can_block` 对已登录且查看他人时为真。`can_follow` 还要求查看者没有屏蔽目标。`following` 表示查看者已关注目标，游客、本人及已屏蔽目标时为 `false`。
+- `POST /users/:id/follow` 和 `DELETE /users/:id/follow` 需要登录及写权限，使用 `Cache-Control: no-store`，成功返回 `{ relation }`。重复关注或取消均幂等。自己返回 400 `follow_self`，目标不存在返回 404。目标封禁时只允许取消关注。屏蔽目标时关注返回 409 `follow_blocked`，达到 200 位的上限后关注新人返回 409 `follow_limit`。关注无需目标开启同好发现。
+- `POST` / `DELETE /users/:id/block` 需要登录及写权限，成功返回 `{ relation }`，不能屏蔽自己。屏蔽操作在同一事务中删除我对目标的关注，解除屏蔽后需手动重新关注。屏蔽的过滤方向是从屏蔽者到目标。`notBlockedSql` 用于全部地点 / 附近地点、快速搜索、地点下的公开日记、同好匹配、住民搜索及已关注列表；AI 搜索、随机推荐、顺路及单个地点 / 分享链接不过滤。
+- `UserFollow` 为私密书签，`created_at` 使用 ISO 8601 UTC。关注者本人可以查看列表。被关注者不会收到通知，接口不提供粉丝列表或关注数。关系任一方注销时，`UserFollow` 和 `UserBlock` 的相关行均级联删除。 [同好接口](../../community/doc/README.md#住民搜索与已关注)
+
+## 最近定位
+
+`PUT /users/me/location` 更新 `UserLastLocation` 中的最近坐标。后台逆地理编码按该次定位的 `updated_at` 同时写入 `province` 和 `city`，直辖市使用省名作为城市。`city` 仍由主页公开返回。旧行新增的 `province` 为空，地区搜索可按 `PlaceRegion` 里的省市关系匹配旧数据。
 
 ## 住民名
 

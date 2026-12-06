@@ -8,6 +8,7 @@ import {
     saveProfileWidgets,
     saveTasteLevel,
     setUserBlocked,
+    setUserFollowing,
     likeUserProfile
 } from '../api/client.js';
 import { createNativeProfileSession } from '../platform/nativeProfile.js';
@@ -264,6 +265,18 @@ export default function useNativeProfile({
                 else profile = data;
                 return { ok: true, profile: view(data) };
             }
+            if (type === 'setFollowing') {
+                // 关注是私密书签：只用接口回来的 relation 更新这一页，不整页重读
+                const target = values.userId ? String(values.userId) : String(userId);
+                const nested = target !== String(userId);
+                const known = nested ? others.get(target) : profile;
+                const data = await setUserFollowing(backendUrl, latest.current.token, target, values.following);
+                const base = known || await fetchProfile(target);
+                const next = { ...base, relation: { ...base?.relation, ...data?.relation } };
+                if (nested) others.set(target, next);
+                else profile = next;
+                return { ok: true, profile: view(next) };
+            }
             // 以下只在自己的主页里出现
             if (!self) return { ok: false, message: '' };
             if (type === 'openSettings') {
@@ -275,6 +288,8 @@ export default function useNativeProfile({
             if (type === 'loadCommunitySettings') return { ok: true, community: await community.loadSettings() };
             if (type === 'saveCommunitySettings') return { ok: true, community: await community.save(values) };
             if (type === 'clearInteractions') return { ok: true, community: await community.clear() };
+            if (type === 'loadFollowing') return { ok: true, community: await community.loadFollowing() };
+            if (type === 'searchUsers') return { ok: true, community: await community.search(values) };
             if (type === 'loadCompanion') {
                 await loadRoom();
                 return { ok: true, companion: companionView() };

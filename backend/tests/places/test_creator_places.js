@@ -1,5 +1,5 @@
 // 住民创建的地点（GET /users/:id/places，地点卡片点“最近修改”的名字后筛选地图）：最近创建在前、数量上限与 total、
-// 审核中的地点只给创建者本人、未知住民 404、无效 token 按游客，以及为屏蔽功能预留的 relation。临时 SQLite + 本地 express。
+// 审核中的地点只给创建者本人、未知住民 404、无效 token 按游客，以及屏蔽与关注的 relation。临时 SQLite + 本地 express。
 const assert = require('assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -9,6 +9,7 @@ const { randomUUID } = require('crypto');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'yuyuko-creator-places-'));
 Object.assign(process.env, { LOG_TO_FILE: 'false', LOG_TO_CONSOLE: 'false', DB_FILE: path.join(temp, 'test.sqlite') });
 require.cache[require.resolve('../../infrastructure/redis')] = { exports: { isReady: () => false } };
+require('../helpers/localRatingSummaries').useLocalRatingSummaries();
 
 const express = require('express');
 const jwt = require('jsonwebtoken');
@@ -55,7 +56,7 @@ async function main() {
     assert.deepEqual(guest.body.places.map((p) => p.id), [newest, oldest]);
     assert.equal(guest.body.total, 2);
     assert.equal(guest.body.limit, CREATOR_PLACES_LIMIT);
-    assert.deepEqual(guest.body.relation, { self: false, blocked: false, can_block: false });
+    assert.deepEqual(guest.body.relation, { self: false, blocked: false, can_block: false, following: false, can_follow: false });
     const [first, second] = guest.body.places;
     assert.equal(first.creator_name, 'maker');
     assert.deepEqual([first.rating_count, first.rating_average], [1, 4]);
@@ -68,7 +69,7 @@ async function main() {
     assert.equal(own.body.total, 4);
     assert.deepEqual(own.body.places.map((p) => p.name), ['新店', '被驳回的店', '审核中的店', '老店']);
     assert.ok(own.body.places.some((p) => p.id === hidden && p.moderation_status === 'checking'));
-    assert.deepEqual(own.body.relation, { self: true, blocked: false, can_block: false });
+    assert.deepEqual(own.body.relation, { self: true, blocked: false, can_block: false, following: false, can_follow: false });
 
     // 3. 没有创建过地点的住民：空列表；不存在的住民（含已注销）：404
     const quiet = await get(users.quiet, 'other');
@@ -105,7 +106,7 @@ async function main() {
     assert.ok((await searchIds('other')).includes(newest));
     const blocked = await send('POST', users.maker, 'other');
     assert.equal(blocked.status, 200);
-    assert.deepEqual(blocked.body.relation, { self: false, blocked: true, can_block: true });
+    assert.deepEqual(blocked.body.relation, { self: false, blocked: true, can_block: true, following: false, can_follow: false });
     assert.equal((await send('POST', users.maker, 'other')).status, 200, 'blocking twice is harmless');
     const hiddenList = (await get(users.maker, 'other')).body;
     assert.deepEqual([hiddenList.relation.blocked, hiddenList.places, hiddenList.total], [true, [], 0]);
@@ -117,7 +118,7 @@ async function main() {
     assert.ok((await nearby('quiet')).includes(newest), 'other residents are not affected');
     assert.deepEqual((await get(users.maker, 'maker')).body.places.length, 4, 'the blocked resident still sees their own places');
     const unblocked = await send('DELETE', users.maker, 'other');
-    assert.deepEqual(unblocked.body.relation, { self: false, blocked: false, can_block: true });
+    assert.deepEqual(unblocked.body.relation, { self: false, blocked: false, can_block: true, following: false, can_follow: true });
     assert.ok((await nearby('other')).includes(newest));
     assert.equal((await get(users.maker, 'other')).body.total, 2);
     // 注销账号时屏蔽记录随之删除

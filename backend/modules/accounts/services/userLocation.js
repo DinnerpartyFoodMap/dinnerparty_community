@@ -17,9 +17,10 @@ function initUserLocationSchema(database) {
         updated_at TEXT NOT NULL
       );
     `);
-    // 住民主页显示的城市：保存位置后在后台逆地理编码得到（境外或失败时为空）
+    // 主页和地区搜索使用后台逆地理编码得到的城市与省份。
     const columns = database.prepare("PRAGMA table_info('UserLastLocation')").all().map((row) => row.name);
     if (!columns.includes('city')) database.exec('ALTER TABLE UserLastLocation ADD COLUMN city TEXT');
+    if (!columns.includes('province')) database.exec('ALTER TABLE UserLastLocation ADD COLUMN province TEXT');
 }
 
 function coordinate(value, bound) {
@@ -47,10 +48,11 @@ function saveUserLocation(userId, { lat, lng, label = '', source }, now = new Da
     return { ...location, updatedAt: now.toISOString() };
 }
 
-/** 位置保存后补上城市；期间位置又变了（updated_at 不同）就不写，留给新位置自己的那次查询 */
-function setUserLocationCity(userId, updatedAt, city) {
-    db._raw.prepare('UPDATE UserLastLocation SET city = ? WHERE user_id = ? AND updated_at = ?')
-        .run(city ? String(city).slice(0, 60) : null, userId, updatedAt);
+/** 位置保存后补上省市；期间位置变了就留给新位置自己的那次查询。 */
+function setUserLocationRegion(userId, updatedAt, region) {
+    const { province, city } = region ?? {};
+    db._raw.prepare('UPDATE UserLastLocation SET province = ?, city = ? WHERE user_id = ? AND updated_at = ?')
+        .run(province ? String(province).slice(0, 60) : null, city ? String(city).slice(0, 60) : null, userId, updatedAt);
 }
 
 function getUserCity(userId) {
@@ -65,4 +67,4 @@ function getUserLocation(userId) {
     return row ? { lat: row.latitude, lng: row.longitude, label: row.label || '', source: row.source, updatedAt: row.updated_at } : null;
 }
 
-module.exports = { initUserLocationSchema, normalizeLocation, saveUserLocation, setUserLocationCity, getUserCity, getUserLocation };
+module.exports = { initUserLocationSchema, normalizeLocation, saveUserLocation, setUserLocationRegion, getUserCity, getUserLocation };

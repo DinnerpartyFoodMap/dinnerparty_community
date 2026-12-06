@@ -1,11 +1,13 @@
 const express=require('express');
 const {randomUUID,createHash}=require('crypto');
 const {requireAuth}=require('../../accounts/middleware/auth');
+const {rateLimit}=require('../../../http/middleware/rateLimit');
 const {sql,now,fail,string}=require('../../journeys/services/journeyStore');
 const router=express.Router();
 router.use(requireAuth,(_req,res,next)=>{res.set('Cache-Control','no-store');next();});
 const run=fn=>(req,res,next)=>Promise.resolve().then(()=>fn(req,res)).catch(next);
 const {consent,neighbors}=require('../services/communityPreferences');
+const {listFollowing,searchResidents}=require('../services/residentDiscovery');
 const {getFavoriteVisibility}=require('../../preferences/services/favoriteCollection');
 const {isBlocked,notBlockedSql}=require('../../accounts/services/userRelations');
 router.get('/consent',run((req,res)=>res.json(consent(req.user.id))));
@@ -56,6 +58,8 @@ router.put('/collections/:id',run((req,res)=>{
 }));
 router.delete('/collections/:id',run((req,res)=>{sql.prepare('DELETE FROM PublicCollection WHERE id=? AND user_id=?').run(req.params.id,req.user.id);res.status(204).end();}));
 router.get('/neighbors',run(async(req,res)=>res.json(await neighbors(req.user.id))));
+router.get('/following',run((req,res)=>res.json(listFollowing(req.user.id))));
+router.get('/search',rateLimit('search'),run((req,res)=>res.json(searchResidents(req.user.id,req.query))));
 router.get('/users/:id/collections',run((req,res)=>{
     if(!consent(req.params.id).discovery) fail('用户未开启同好发现',404);
     const user=sql.prepare('SELECT id,username FROM User WHERE id=? AND COALESCE(is_banned,0)=0').get(req.params.id);
@@ -220,6 +224,6 @@ router.delete('/feedback',run((req,res)=>{
     require('../../ratings/services/ratingEvidence').queueEvidence(req.user.id);
     res.json(consent(req.user.id));
 }));
-router.use((err,_req,res,_next)=>res.status(err.status||500).json({error:err.status?err.message:'同好与反馈服务暂不可用',...(err.code==='RANDOM_INPUT_CHANGED'?{code:err.code}:{})}));
+router.use((err,_req,res,_next)=>res.status(err.status||500).json({error:err.status?err.message:'同好与反馈服务暂不可用',...(err.status&&err.code?{code:err.code}:{})}));
 module.exports=router;
 module.exports.consent=consent;

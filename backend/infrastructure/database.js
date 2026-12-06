@@ -516,6 +516,14 @@ function init() {
             PRIMARY KEY (user_id, blocked_id)
         );`);
 
+        rawDb.exec(`CREATE TABLE IF NOT EXISTS UserFollow (
+            user_id TEXT NOT NULL REFERENCES User(id) ON DELETE CASCADE,
+            followed_id TEXT NOT NULL REFERENCES User(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, followed_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_user_follow_followed ON UserFollow(followed_id);`);
+
         rawDb.exec(`CREATE TABLE IF NOT EXISTS "Place" (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT,

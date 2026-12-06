@@ -156,6 +156,17 @@ export async function setUserBlocked(backendUrl, token, userId, blocked) {
     return data;
 }
 
+/** 关注 / 取消关注某位住民（私密：只有自己看得到关注列表），返回 { relation } */
+export async function setUserFollowing(backendUrl, token, userId, following) {
+    const res = await fetch(`${backendUrl}/users/${encodeURIComponent(userId)}/follow`, {
+        method: following ? 'POST' : 'DELETE',
+        ...authHeaders(token)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(data.error || t('profile:follow.failed', { message: res.status })), { status: res.status, code: data.code });
+    return data;
+}
+
 export async function putPlace(backendUrl, token, id, payload) {
     const res = await fetch(`${backendUrl}/places/${id}`, {
         method: 'PUT',

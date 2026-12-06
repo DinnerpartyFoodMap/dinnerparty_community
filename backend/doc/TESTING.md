@@ -31,7 +31,7 @@
 | HTTP 与发版 | npm run test:compression / test:rate-limit / test:app-release | JSON 压缩；数据访问限流；安卓安装包跳转与长期缓存 |
 | 评分 | npm run test:ratings | schema、数学权重、批处理、HTTP 与配额 |
 | 发现 | npm run test:search / test:random | 排序、降级、地理边界、概率 |
-| 偏好与社区 | npm run test:preferences / test:community | 行为去重、画像、同好隐私 |
+| 偏好与社区 | npm run test:preferences / test:community / test:community-follow | 行为去重、画像、同好隐私、私密关注、住民搜索、省市迁移与定位更新 |
 | 住民评论 | npm run test:comments | 提交校验、每日额度、初筛与复核状态、详情里的评论、删除连带、与修改记录隔离（评分汇总读取用替身，不需要私有算法服务） |
 | 日记 | npm run test:journeys / test:journey-resolution / test:journey-publication | 修订、澄清、公开快照、幂等提交 |
 | 小伙伴 | npm run test:rooms | `node tests/rooms/run.js` 在独立进程运行 `tests/rooms/test_*.js`，任一失败即返回非零。覆盖语料、模拟、预览、名字校验及 P2 服务层冒烟 |

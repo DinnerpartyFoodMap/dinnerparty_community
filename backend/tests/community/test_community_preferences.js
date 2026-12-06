@@ -14,8 +14,9 @@ const {db,init}=require('../../infrastructure/database');
 const {initJourneySchema}=require('../../modules/journeys/services/journeySchema');
 const {EMBEDDING_MODEL,EMBEDDING_DIMENSIONS}=require('../../infrastructure/aiClients');
 const {ALGORITHM_VERSION,changeFavorite}=require('../../modules/preferences/services/userPreferenceService');
+const {createJourneyAlgorithmFixture}=require('../helpers/journeyAlgorithmFixture');
 const sql=db._raw;
-let server;
+let server, algorithmFixture;
 function user(name){const id=randomUUID();sql.prepare('INSERT INTO User(id,username,password) VALUES(?,?,?)').run(id,name,'unused');return id;}
 function vector(id,values=[1,0],patch={}){
     const floats=new Float32Array(EMBEDDING_DIMENSIONS);floats.set(values);
@@ -26,6 +27,16 @@ function vector(id,values=[1,0],patch={}){
 }
 async function main(){
     init();
+    algorithmFixture=await createJourneyAlgorithmFixture({handlers:{preference(input){
+        assert.equal(input.vectors.length,0,'these test residents have no place vectors to rebuild from');
+        const sourceCount=new Set([...input.favorites,...input.ratings.map(r=>r.place_id),...input.behaviors.map(b=>b.place_id)]).size;
+        return {contract_version:input.contract_version,dataset_id:input.dataset_id,snapshot_id:input.snapshot_id,
+            input_revision:input.input_revision,as_of_ms:input.as_of_ms,model:input.model,dimensions:input.dimensions,
+            algorithm_version:input.algorithm_version,status:sourceCount?'pending':'empty',source_place_count:sourceCount,
+            vector_place_count:0,total_weight:0,vector_b64:null,updated_at:input.as_of_ms};
+    }}});
+    process.env.NUMERIC_ALGORITHM_SERVICE_URL=algorithmFixture.url;
+    process.env.NUMERIC_ALGORITHM_SERVICE_TOKEN=algorithmFixture.token;
     const viewer=user('当前用户'),peer=user('仅有向量的同好'),off=user('已保存关闭'),fresh=user('没有设置的旧用户');
     // Exercise upgrade from the old table defaults, including a saved opt-out and a missing row.
     sql.exec(`DROP TABLE MapConsent;
@@ -113,7 +124,9 @@ async function main(){
 main().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{
     if(server)await new Promise(resolve=>server.close(resolve));
     // Let queued local vector refresh callbacks finish before closing the temporary database.
-    await new Promise(resolve=>setImmediate(resolve));db._raw.close();
+    await new Promise(resolve=>setImmediate(resolve));
+    if(algorithmFixture)await algorithmFixture.close();
+    db._raw.close();
     const resolved=path.resolve(temp);
     if(resolved.startsWith(path.resolve(os.tmpdir())+path.sep)&&path.basename(resolved).startsWith('yuyuko-community-'))fs.rmSync(resolved,{recursive:true,force:true});
 });

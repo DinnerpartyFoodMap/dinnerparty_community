@@ -21,6 +21,13 @@
   "unblocked": "已解除对 {{name}} 的屏蔽",
   "blockFailed": "操作失败：{{message}}",
   "blockedNote": "你已屏蔽这位住民，TA 的地点和收藏不会显示给你。",
+  "follow": {
+    "add": "关注",
+    "remove": "取消关注",
+    "added": "已关注 {{name}}，可以在 同好 → 已关注 里找到 Ta",
+    "removed": "已取消关注 {{name}}",
+    "failed": "操作失败：{{message}}"
+  },
   "placeRating": "{{tier}} {{average}}",
   "taste": {
     "title": "餐饮偏好",

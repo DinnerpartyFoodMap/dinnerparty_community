@@ -7,7 +7,7 @@ import { useConfirm } from '../components/feedback/Confirm';
 import TasteRadar from './TasteRadar';
 import { axisLabel, normalizeTaste, SELF_LEVELS, selfLevelLabel, axisValueWord } from './tasteAxes';
 import { hiddenProfileWidgets, HIDEABLE_PROFILE_WIDGETS, PROFILE_WIDGET_KINDS, profileRejectedPlaceCount, profileWidgetEmpty, profileWidgetTitle } from './profileViewModel';
-import { fetchUserProfile, likeUserProfile, saveFavoriteVisibility, saveProfileWidgets, saveTasteLevel, setUserBlocked } from '../api/client';
+import { fetchUserProfile, likeUserProfile, saveFavoriteVisibility, saveProfileWidgets, saveTasteLevel, setUserBlocked, setUserFollowing } from '../api/client';
 import AnchoredPopover from '../components/overlay/AnchoredPopover';
 import { materialIcon } from '../platform/iconRegistry.js';
 import { userReportPrefill } from '../feedback/feedbackTypes';
@@ -71,6 +71,16 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
         const name = header.querySelector('.fm-profile__name');
         const avatar = header.querySelector('.fm-profile__avatar');
         const like = header.querySelector('.fm-profile__like');
+        // 「更多」只算图标的最小宽度（换行后它会带上文字）；自己主页的「同好」一直带文字，按图标 + 文字本身的宽度算，
+        // 不用按钮的实际宽度（换行后按钮占满一行，用它算会来回跳）
+        const controlWidth = () => {
+            const style = getComputedStyle(more);
+            if (!more.classList.contains('fm-profile__community')) return parseFloat(style.minWidth) || 44;
+            const items = Array.from(more.children);
+            return items.reduce((sum, item) => sum + item.getBoundingClientRect().width, 0)
+                + (parseFloat(style.columnGap) || 0) * Math.max(0, items.length - 1)
+                + (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+        };
         const measure = () => {
             const range = document.createRange();
             range.selectNodeContents(name);
@@ -80,7 +90,7 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
             const available = header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
             const required = avatar.getBoundingClientRect().width + identityGap + nameWidth
                 + (parseFloat(style.columnGap) || 0) + like.getBoundingClientRect().width
-                + (parseFloat(getComputedStyle(more).minWidth) || 44) + 4;
+                + controlWidth() + 4;
             setMoreBelow(required > available + 1);
         };
         measure();
@@ -90,6 +100,7 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
         document.fonts?.ready.then(() => { if (active) measure(); });
         return () => { active = false; observer.disconnect(); };
     }, [profile?.user?.id, profile?.user?.username, profile?.relation?.can_block, profile?.relation?.self, token, currentUser?.id, onOpenCommunity]);
+    // 关注只换菜单里的文字，不改头栏宽度，不用重新测量
 
     if (loading && !profile) return <ProfileShell onBack={onBack}><div className="fm-profile__message" role="status">{t('common:status.loading')}</div></ProfileShell>;
     if (error && !profile) {
@@ -140,6 +151,23 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
             showTip(t('profile:blockFailed', { message: e.message || e }));
         } finally {
             setBusy(false);
+        }
+    };
+
+    // 关注是私密书签：对方不知道，也没有关注数。只用接口回来的 relation 更新本页，不整页重读
+    const setFollowing = async (following) => {
+        if (!token) { onRequireAuth?.(); return; }
+        const context = viewerContext.current;
+        setBusy(true);
+        try {
+            const data = await setUserFollowing(backendUrl, token, user.id, following);
+            if (!mounted.current || context !== viewerContext.current) return;
+            setProfile((current) => (current?.user.id === user.id && data?.relation ? { ...current, relation: { ...current.relation, ...data.relation } } : current));
+            showTip(following ? t('profile:follow.added', { name: user.username }) : t('profile:follow.removed', { name: user.username }));
+        } catch (e) {
+            if (mounted.current && context === viewerContext.current) showTip(e.message || t('profile:follow.failed', { message: '' }));
+        } finally {
+            if (mounted.current && context === viewerContext.current) setBusy(false);
         }
     };
 
@@ -204,7 +232,14 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
                         <span className="material-symbols-outlined" aria-hidden="true">{materialIcon('thumbUp')}</span>
                         <span className="fm-profile__like-count" aria-label={t('profile:likes.count', { count: profile.likes?.count || 0 })}>{profile.likes?.count || 0}</span>
                     </button>
-                    {(relation.can_block || (self && token && onOpenCommunity)) && <>
+                    {/* 自己的主页：「更多」的位置直接是「同好」 */}
+                    {self && token && onOpenCommunity && <button ref={moreAnchor} type="button" className="fm-profile__more fm-profile__community fm-pressable"
+                        disabled={busy} onClick={onOpenCommunity}>
+                        <span className="material-symbols-outlined" aria-hidden="true">{materialIcon('community')}</span>
+                        <span>{t('journey:common.feature.community')}</span>
+                    </button>}
+                    {/* 别人的主页：「更多」里是关注 / 取消关注（屏蔽着 Ta 时没有）和屏蔽并举报 / 解除屏蔽 */}
+                    {!self && relation.can_block && <>
                         <button ref={moreAnchor} type="button" className="fm-profile__more fm-pressable" aria-label={moreBelow ? t('profile:moreFeatures') : t('common:action.more')}
                             aria-haspopup="menu" aria-expanded={moreOpen} disabled={busy} onClick={() => setMoreOpen(value => !value)}>
                             <span className="material-symbols-outlined" aria-hidden="true">{materialIcon('profileMore')}</span>
@@ -212,12 +247,12 @@ export default function UserProfilePage({ backendUrl, token, userId, currentUser
                         </button>
                         <AnchoredPopover open={moreOpen} onClose={() => setMoreOpen(false)} anchorRef={moreAnchor}
                             placement="bottom-end" label={t('common:action.more')} title={t('common:action.more')}>
-                            {self && token && onOpenCommunity && <Button variant="menu" full role="menuitem" disabled={busy} onClick={() => {
-                                setMoreOpen(false); onOpenCommunity();
-                            }}>{t('journey:common.feature.community')}</Button>}
-                            {relation.can_block && <Button variant="menu" full role="menuitem" disabled={busy} onClick={() => {
+                            {relation.can_follow === true && <Button variant="menu" full role="menuitem" disabled={busy} onClick={() => {
+                                setMoreOpen(false); void setFollowing(!relation.following);
+                            }}>{relation.following ? t('profile:follow.remove') : t('profile:follow.add')}</Button>}
+                            <Button variant="menu" full role="menuitem" disabled={busy} onClick={() => {
                                 setMoreOpen(false); void setBlocked(!relation.blocked);
-                            }}>{relation.blocked ? t('profile:unblock') : t('profile:blockAndReport')}</Button>}
+                            }}>{relation.blocked ? t('profile:unblock') : t('profile:blockAndReport')}</Button>
                         </AnchoredPopover>
                     </>}
                 </div>

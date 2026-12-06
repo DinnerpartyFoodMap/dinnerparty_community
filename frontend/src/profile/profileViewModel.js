@@ -131,6 +131,12 @@ export function buildProfileViewModel(profile, { currentUser, tokenPresent, back
         collectionVisibility: canUseAccountActions && typeof profile?.collection_visibility === 'boolean' ? profile.collection_visibility : null,
         canBlock: !!relation.can_block,
         blocked: !!relation.blocked,
+        // 别人的主页头栏「⋯」菜单：关注 / 取消关注（屏蔽着 Ta 时没有）与屏蔽并举报 / 解除屏蔽，和网页的「更多」相同
+        canFollow: !self && relation.can_follow === true,
+        following: !self && relation.can_follow === true && !!relation.following,
+        moreSymbol: sfSymbol('profileMore'),
+        followSymbol: sfSymbol(relation.following ? 'unfollow' : 'follow'),
+        blockSymbol: sfSymbol(relation.blocked ? 'unblock' : 'block'),
         // 对方的小伙伴对你可见（后端 profile.room）：主页里多一行“去看 Ta 的小伙伴”，推入原生小伙伴页
         canOpenRoom: !self && !relation.blocked && profile?.room === true,
         widgets: [widget],
@@ -144,6 +150,9 @@ export function buildProfileViewModel(profile, { currentUser, tokenPresent, back
         labels: {
             ...labels,
             blockConfirm: t('profile:blockConfirm', { name }),
+            more: t('common:action.more'),
+            follow: t('profile:follow.add'),
+            unfollow: t('profile:follow.remove'),
             like: self ? t('profile:likes.self') : t('profile:likes.add'),
             likeCount: t('profile:likes.count', { count: profile?.likes?.count || 0 }),
             likeHint: t('profile:likes.hint'),

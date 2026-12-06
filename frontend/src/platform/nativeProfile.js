@@ -5,6 +5,8 @@
 // loadProfile 读取页面栈里别的住民（values.userId），loadCommunity* / saveCommunitySettings / clearInteractions 驱动同好页，
 // loadCompanion / setCompanionEnabled / chooseCompanion 驱动小伙伴，openSettings 让网页在主页之上打开原生住民设置。
 // openCommunity / settings / companion 三个结束动作只留给旧安装包。
+// 2026-12-06：setFollowing 关注 / 取消关注（别人主页的「⋯」菜单，页面栈里的住民带 userId）；
+// loadFollowing、searchUsers 驱动同好页的「已关注」页签和「搜索」显示方式。
 // editCompanion：原生小伙伴页的“起名”“编辑”。表单只在网页，开在原生主页底下，网页用 update({ hidden }) 让主页淡出、淡入，
 // 主页会话不中断；表单关掉后回传最新的小伙伴。companionName / companionEdit 两个结束动作只留给旧安装包。
 export const PROFILE_ACTIONS = Object.freeze(['back', 'openPlace', 'openCommunity', 'openFavorites', 'my-locations', 'settings', 'companion', 'companionName', 'companionEdit', 'logout']);
@@ -12,7 +14,7 @@ export const PROFILE_EVENTS = Object.freeze([
     'setTasteLevel', 'saveWidgets', 'setBlocked', 'setCollectionVisibility', 'reload',
     'loadProfile', 'loadCommunity', 'loadCommunitySettings', 'saveCommunitySettings', 'clearInteractions',
     'loadCompanion', 'setCompanionEnabled', 'chooseCompanion', 'openSettings', 'roomNavigate', 'loadRoom', 'reportUser',
-    'editCompanion', 'likeProfile'
+    'editCompanion', 'likeProfile', 'setFollowing', 'loadFollowing', 'searchUsers'
 ]);
 const TASTE_AXES = ['homestyle', 'noodles', 'hotpotBbq', 'dessert', 'drinks', 'foreign'];
 const WIDGET_KINDS = ['collection', 'recent', 'favorite'];
@@ -55,6 +57,18 @@ export function pickNativeProfileValues(type, values) {
         if (values.userId === undefined) return { blocked: values.blocked, ...report };
         const userId = clip(values.userId, 64);
         return userId ? { blocked: values.blocked, userId, ...report } : null;
+    }
+    if (type === 'setFollowing') {
+        if (typeof values.following !== 'boolean') return null;
+        if (values.userId === undefined) return { following: values.following };
+        const userId = clip(values.userId, 64);
+        return userId && /^[A-Za-z0-9-]+$/.test(userId) ? { following: values.following, userId } : null;
+    }
+    if (type === 'searchUsers') {
+        // 关键词长度由网页判断（不够长时不发请求，回 idle / tooShort）
+        if (values.scope !== 'name' && values.scope !== 'region') return null;
+        if (values.query !== undefined && typeof values.query !== 'string') return null;
+        return { scope: values.scope, query: clip(values.query, 64) };
     }
     if (type === 'setCollectionVisibility') {
         return typeof values.isPublic === 'boolean' ? { isPublic: values.isPublic } : null;
@@ -106,7 +120,7 @@ export function pickNativeProfileValues(type, values) {
         const id = clip(values.id, 64);
         return id ? { id } : null;
     }
-    if (['reload', 'loadCommunity', 'loadCommunitySettings', 'clearInteractions', 'loadCompanion', 'openSettings'].includes(type)) return {};
+    if (['reload', 'loadCommunity', 'loadCommunitySettings', 'clearInteractions', 'loadCompanion', 'openSettings', 'loadFollowing'].includes(type)) return {};
     return null;
 }
 

@@ -59,6 +59,11 @@ const ICONS = Object.freeze({
     account: ['account_circle', 'person.crop.circle'],
     profile: ['badge', 'person.text.rectangle'],
     unblock: ['how_to_reg', 'person.crop.circle.badge.checkmark'],
+    // 同好（自己主页头栏的入口）与关注 / 取消关注
+    community: ['group', 'person.2'],
+    follow: ['person_add', 'person.badge.plus'],
+    unfollow: ['person_remove', 'person.badge.minus'],
+    block: ['block', 'hand.raised'],
     logout: ['logout', 'rectangle.portrait.and.arrow.right'],
     adminBadge: ['verified_user', 'checkmark.shield.fill'],
     // 管理后台各分区

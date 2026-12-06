@@ -121,14 +121,42 @@
     "tab": {
       "collections": "我的公开收藏夹",
       "settings": "发现设置",
+      "following": "已关注",
       "collectionsShort": "公开收藏夹"
     },
     "loading": "正在载入同好与收藏夹…",
     "viewModeLabel": "显示方式",
     "viewMode": {
       "list": "列表",
-      "map": "星图"
+      "map": "星图",
+      "search": "搜索"
     },
+    "search": {
+      "label": "搜索住民",
+      "clear": "清除搜索词",
+      "scopeLabel": "搜索方式",
+      "scope": {
+        "name": "住民名",
+        "region": "地区"
+      },
+      "placeholder": {
+        "name": "输入住民名",
+        "region": "输入省份或城市，如 杭州"
+      },
+      "hint": "只能搜到开启了同好发现的住民；地区按 Ta 上次定位的城市。",
+      "tooShort": "地区至少输入 2 个字",
+      "searching": "正在搜索…",
+      "empty": "没有找到符合的住民",
+      "truncated": "只显示前 20 位，换个更具体的关键词试试",
+      "failed": "搜索失败，请稍后重试"
+    },
+    "following": {
+      "badge": "已关注",
+      "emptyTitle": "还没有关注的住民",
+      "emptyHint": "在其他住民主页的「更多」里点「关注」，Ta 就会出现在这里。",
+      "failed": "已关注列表加载失败，请稍后重试"
+    },
+    "personMetaSeparator": " · ",
     "mapLabel": "以我为中心的偏好星图",
     "me": "我",
     "viewCollection": "查看 {{username}} 的公开收藏夹",
@@ -152,7 +180,7 @@
     "tagsLabel": "兴趣标签（逗号分隔，最多 20 个）",
     "tagSeparator": "，",
     "consent": {
-      "discovery": "允许使用我的用户向量匹配同好，并向其他住民展示住民名和共同标签",
+      "discovery": "允许使用我的用户向量匹配同好，并向其他住民展示住民名和共同标签；开启时其他住民可以按住民名或上次定位的城市搜到你",
       "feedback": "记录搜索、可见结果、点选、收藏、纠错及定位推断的到访；定位采样仅在前台进行",
       "research": "允许将这些交互记录用于改进用户体验"
     },

@@ -87,6 +87,62 @@ export function buildCommunityPeople(data, { backendUrl } = {}) {
     });
 }
 
+/** 搜索住民的两种方式（后端 GET /api/community/search 的 scope） */
+export const COMMUNITY_SEARCH_SCOPES = Object.freeze(['name', 'region']);
+/** 关键词最多 32 个字（按码位，与后端相同） */
+export const COMMUNITY_SEARCH_MAX_CHARS = 32;
+/** 输入停顿多久后自动搜索（毫秒）；回车立即搜索 */
+export const COMMUNITY_SEARCH_DELAY_MS = 400;
+// 地区词去掉这些后缀后至少 2 个字（与后端相同），只输入「市」「省」时不发请求
+const REGION_SUFFIX = /(特别行政区|自治区|自治州|地区|省|市|盟|区|县)$/u;
+
+/**
+ * 关键词能不能发请求：住民名至少 1 个字；地区去掉省/市等后缀后至少 2 个字。最多 32 个字，多出的截掉。
+ * 返回 { q, ready, tooShort }：q 为要发出的关键词，tooShort 时界面提示“地区至少输入 2 个字”。
+ */
+export function communitySearchQuery(scope, text) {
+    const chars = [...String(text ?? '').normalize('NFKC').trim()].slice(0, COMMUNITY_SEARCH_MAX_CHARS);
+    const q = chars.join('').trim();
+    if (!q) return { q: '', ready: false, tooShort: false };
+    const core = scope === 'region' ? q.replace(REGION_SUFFIX, '') : q;
+    const ready = [...core.trim()].length >= (scope === 'region' ? 2 : 1);
+    return { q, ready, tooShort: !ready };
+}
+
+/** 搜索结果、已关注列表一行的小字：城市（没有定位记录时说明），搜索结果里已关注的再加「已关注」 */
+export function personMeta(person, { badge = true } = {}) {
+    const parts = [person?.city ? String(person.city) : t('profile:cityUnknown')];
+    if (badge && person?.following) parts.push(t('journey:community.following.badge'));
+    return parts.join(t('journey:community.personMetaSeparator'));
+}
+
+/** 搜索结果或已关注的住民 → 原生列表的一行（与同好列表同一结构，没有星图坐标） */
+export function buildPersonRow(person, { backendUrl, badge = true } = {}) {
+    const name = String(person?.username || '') || t('profile:anonymous');
+    return {
+        id: String(person.id),
+        name,
+        avatarURL: resolveAvatarUrl(person, backendUrl, { serverFallback: true }),
+        meta: personMeta(person, { badge }),
+        x: 0,
+        y: 0,
+        accessible: t('profile:community.openProfile', { name })
+    };
+}
+
+export function followingEmptyState() {
+    return { title: t('journey:community.following.emptyTitle'), hint: t('journey:community.following.emptyHint'), action: '', actionLabel: '' };
+}
+
+/** 搜索结果下方的说明：没有结果、超过 20 位截断，或出错原因 */
+export function communitySearchNote({ status, results, truncated, error } = {}) {
+    if (status === 'tooShort') return t('journey:community.search.tooShort');
+    if (status === 'error') return error || t('journey:community.search.failed');
+    if (status !== 'ready') return '';
+    if (!results?.length) return t('journey:community.search.empty');
+    return truncated ? t('journey:community.search.truncated') : '';
+}
+
 export function buildCommunitySettings(consent, stats) {
     if (!consent) return null;
     return {
@@ -105,10 +161,23 @@ export function communityLabels() {
         title: t('journey:common.feature.community'),
         tabsLabel: t('journey:community.tabsLabel'),
         tabNeighbors: t('journey:common.feature.community'),
+        tabFollowing: t('journey:community.tab.following'),
         tabSettings: t('journey:community.tab.settings'),
         viewModeLabel: t('journey:community.viewModeLabel'),
         viewList: t('journey:community.viewMode.list'),
         viewMap: t('journey:community.viewMode.map'),
+        viewSearch: t('journey:community.viewMode.search'),
+        searchLabel: t('journey:community.search.label'),
+        searchClear: t('journey:community.search.clear'),
+        searchScopeLabel: t('journey:community.search.scopeLabel'),
+        searchScopeName: t('journey:community.search.scope.name'),
+        searchScopeRegion: t('journey:community.search.scope.region'),
+        searchPlaceholderName: t('journey:community.search.placeholder.name'),
+        searchPlaceholderRegion: t('journey:community.search.placeholder.region'),
+        searchHint: t('journey:community.search.hint'),
+        searching: t('journey:community.search.searching'),
+        searchFailed: t('journey:community.search.failed'),
+        followingFailed: t('journey:community.following.failed'),
         mapLabel: t('journey:community.mapLabel'),
         me: t('journey:community.me'),
         tagsLabel: t('journey:community.tagsLabel'),
@@ -152,12 +221,44 @@ export function createCommunityController({ backendUrl, getToken, getUser, reque
         consent = current;
         return buildCommunitySettings(current, stats);
     };
+    const failure = (error, fallback) => String(error?.message || fallback).slice(0, 200);
     return {
         async load() {
             return { labels: communityLabels(), me: me(), neighbors: await neighbors() };
         },
         async loadSettings() {
             return { settings: await settings() };
+        },
+        /** 已关注：最近关注的在前（后端最多 200 位）。每次切到这一页、从别人主页返回时都重新读 */
+        async loadFollowing() {
+            try {
+                const data = await api('/following');
+                const people = (Array.isArray(data?.following) ? data.following : []).map((person) => buildPersonRow(person, { backendUrl, badge: false }));
+                return { following: { status: 'ready', error: '', people, empty: people.length ? null : followingEmptyState() } };
+            } catch (error) {
+                return { following: { status: 'error', error: failure(error, t('journey:community.following.failed')), people: [], empty: null } };
+            }
+        },
+        /**
+         * 搜索住民。原生按自己的请求顺序丢掉过期的回复；这里原样带回 scope 与 query 方便核对。
+         * 关键词不够长时不发请求，status 为 idle / tooShort。
+         */
+        async search({ scope, query }) {
+            const prepared = communitySearchQuery(scope, query);
+            const base = { scope, query: String(query || '') };
+            if (!prepared.ready) {
+                const status = prepared.tooShort ? 'tooShort' : 'idle';
+                return { search: { ...base, status, people: [], note: communitySearchNote({ status }) } };
+            }
+            try {
+                const data = await api(`/search?${new URLSearchParams({ scope, q: prepared.q })}`);
+                const results = Array.isArray(data?.results) ? data.results : [];
+                const state = { status: 'ready', results, truncated: !!data?.truncated };
+                return { search: { ...base, status: 'ready', people: results.map((person) => buildPersonRow(person, { backendUrl })), note: communitySearchNote(state) } };
+            } catch (error) {
+                const status = 'error';
+                return { search: { ...base, status, people: [], note: communitySearchNote({ status, error: failure(error, t('journey:community.search.failed')) }) } };
+            }
         },
         async save(values) {
             const base = consent || await api('/consent');

@@ -17,8 +17,8 @@ const { sendPrivateText } = require('../../qqbot/runtime/directMessage');
 const { normalizeQQ } = require('../../qqbot/runtime/qqIdentity');
 const qqBindings = require('../../qqbot/official/bindings');
 const officialConfig = require('../../qqbot/official/config');
-const { normalizeLocation, saveUserLocation, setUserLocationCity } = require('../services/userLocation');
-const { reverseGeocodeCity } = require('../../maps/services/amapRegeo');
+const { normalizeLocation, saveUserLocation, setUserLocationRegion } = require('../services/userLocation');
+const { reverseGeocodeRegion } = require('../../maps/services/amapRegeo');
 const { getUserProfile, saveProfileWidgets, rejectedPlaceCount, attentionPlaceCount } = require('../services/userProfile');
 const { avatarColumns, withAvatarFields, cleanupAvatarImage } = require('../services/userAvatar');
 const { requireWritableUser } = require('../services/userAccess');
@@ -28,7 +28,7 @@ const { isRemovedObject } = require('../../media/services/imageReferences');
 const { hasPermission } = require('../../admin/services/adminPermissions');
 const { getFavoriteCollection } = require('../../preferences/services/favoriteCollection');
 const { setSelfLevel, userTasteAxes } = require('../../preferences/services/tasteAxes');
-const { viewerRelation, setBlocked } = require('../services/userRelations');
+const { viewerRelation, setBlocked, setFollowing } = require('../services/userRelations');
 const { canReadRoom, isPaused } = require('../../rooms/services/roomAccess');
 const { cancelFutureMeets } = require('../../rooms/services/roomMeets');
 const { CREATOR_PLACES_LIMIT, listCreatorPlaces } = require('../../places/services/creatorPlaces');
@@ -930,10 +930,10 @@ router.put('/me/location', requireAuth, (req, res) => {
     try {
         const saved = saveUserLocation(req.user.id, { lat, lng, source: 'web' });
         res.json({ success: true });
-        // 住民主页的“上次定位在”：后台逆地理编码到城市，失败时留空
+        // 后台解析主页与地区搜索使用的省市，失败时留空。
         if (saved) {
-            reverseGeocodeCity(saved.lat, saved.lng)
-                .then((city) => setUserLocationCity(req.user.id, saved.updatedAt, city))
+            reverseGeocodeRegion(saved.lat, saved.lng)
+                .then((region) => setUserLocationRegion(req.user.id, saved.updatedAt, region))
                 .catch(() => { });
         }
         return undefined;
@@ -1024,7 +1024,7 @@ router.put('/me/taste', requireAuth, async (req, res, next) => {
     try{res.json({ taste: await userTasteAxes(req.user.id) });}catch(e){next(e);}
 });
 
-// 住民主页：头像、六类餐饮偏好、上次定位的城市与两个小组件；relation 决定是否显示屏蔽 / 解除屏蔽
+// 住民主页的 relation 表示查看者的屏蔽与关注状态。
 router.post('/:id/likes', requireAuth, (req, res) => {
     const result = require('../services/profileLikes').changeProfileLike(db._raw, req.user.id, req.params.id);
     res.set('Cache-Control', 'no-store');
@@ -1051,7 +1051,7 @@ router.get('/:id/favorites', attachViewer, (req, res) => {
 });
 
 // 某位住民创建的地点（地点卡片点“最近修改”的名字后筛选地图）：最近创建的在前，最多 limit 个，total 是全部可见数量。
-// relation 是观看者与这位住民的关系（self / blocked / can_block，见 services/userRelations.js）；
+// relation 是观看者与这位住民的关系（见 services/userRelations.js）；
 // 屏蔽了 Ta 时列表仍可打开（用来解除屏蔽），但不列出地点
 router.get('/:id/places', attachViewer, rateLimit('people', { member: (req) => String(req.params.id || '').slice(0, 64) || null }), async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -1093,6 +1093,26 @@ const setBlockedRoute = (blocked) => (req, res) => {
 };
 router.post('/:id/block', requireAuth, setBlockedRoute(true));
 router.delete('/:id/block', requireAuth, setBlockedRoute(false));
+
+const setFollowingRoute = (following) => (req, res) => {
+    const { id: userId } = req.user;
+    const targetId = req.params.id;
+    try {
+        const { status, error, code, relation } = setFollowing(userId, targetId, following);
+        if (status) return res.status(status).json(code ? { error, code } : { error });
+        logger.info(following ? 'User followed' : 'User unfollowed', {
+            event: following ? 'accounts.user.followed' : 'accounts.user.unfollowed', userId, targetId
+        });
+        return res.json({ relation });
+    } catch (error) {
+        res.locals.unhandledError = error;
+        return res.status(500).json({ error: '操作失败，请稍后重试' });
+    }
+};
+router.route('/:id/follow')
+    .all((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); })
+    .post(requireAuth, setFollowingRoute(true))
+    .delete(requireAuth, setFollowingRoute(false));
 
 // 退出登录：只清理当前设备的会话，不影响其他设备
 router.post('/logout', requireAuth, async (req, res) => {

@@ -1,6 +1,6 @@
 'use strict';
 
-// 服务端逆地理编码到城市（住民主页的“上次定位在”）。用 AMAP_WEB_SERVICE_KEY；没配置、境外坐标或失败时返回 null。
+// 服务端逆地理编码到省市（住民主页与地区搜索）。用 AMAP_WEB_SERVICE_KEY；没配置、境外坐标或失败时返回 null。
 // 不在高德境内格子里的坐标不发请求（高德在境外查不到城市，只会消耗“海外服务”日配额）。
 const { isInAmapChinaRegion } = require('./chinaRegion');
 
@@ -11,14 +11,19 @@ function webServiceKey() {
     return String(process.env.AMAP_WEB_SERVICE_KEY || '').trim();
 }
 
-/** 高德 addressComponent → 城市名：直辖市的 city 是空数组，用省名 */
-function cityFromComponent(component) {
+/** 高德直辖市的 city 是空数组，使用省名作为城市。 */
+function regionFromComponent(component) {
     if (!component || typeof component !== 'object') return null;
     const pick = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
-    return pick(component.city) || pick(component.province);
+    const province = pick(component.province);
+    return { province, city: pick(component.city) || province };
 }
 
-async function reverseGeocodeCity(lat, lng, { fetchImpl = fetch } = {}) {
+function cityFromComponent(component) {
+    return regionFromComponent(component)?.city ?? null;
+}
+
+async function reverseGeocodeRegion(lat, lng, { fetchImpl = fetch } = {}) {
     const key = webServiceKey();
     if (!key || !Number.isFinite(lat) || !Number.isFinite(lng) || !isInAmapChinaRegion(lng, lat)) return null;
     const controller = new AbortController();
@@ -28,7 +33,7 @@ async function reverseGeocodeCity(lat, lng, { fetchImpl = fetch } = {}) {
         const response = await fetchImpl(`${AMAP_REST_BASE}/v3/geocode/regeo?${query}`, { signal: controller.signal, redirect: 'error' });
         const data = await response.json().catch(() => null);
         if (!response.ok || !data || String(data.status) !== '1') return null;
-        return cityFromComponent(data.regeocode && data.regeocode.addressComponent);
+        return regionFromComponent(data.regeocode && data.regeocode.addressComponent);
     } catch (_) {
         return null;
     } finally {
@@ -36,4 +41,8 @@ async function reverseGeocodeCity(lat, lng, { fetchImpl = fetch } = {}) {
     }
 }
 
-module.exports = { cityFromComponent, reverseGeocodeCity };
+async function reverseGeocodeCity(lat, lng, options) {
+    return (await reverseGeocodeRegion(lat, lng, options))?.city ?? null;
+}
+
+module.exports = { cityFromComponent, reverseGeocodeCity, reverseGeocodeRegion };

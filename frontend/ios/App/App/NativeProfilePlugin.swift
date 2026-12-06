@@ -450,6 +450,12 @@ final class NativeProfileModel: ObservableObject {
         let rejectedPlaceCount: Int
         let collectionVisibility: Bool?
         let canBlock: Bool
+        /// 别人主页头栏「⋯」菜单里的关注 / 取消关注（屏蔽着 Ta 时为 false）
+        let canFollow: Bool
+        let following: Bool
+        let moreSymbol: String
+        let followSymbol: String
+        let blockSymbol: String
         let likeCount: Int
         let myLikes: Int
         let canLike: Bool
@@ -584,6 +590,11 @@ final class NativeProfileModel: ObservableObject {
             rejectedPlaceCount: max(0, (object["rejectedPlaceCount"] as? NSNumber)?.intValue ?? 0),
             collectionVisibility: object["collectionVisibility"] as? Bool,
             canBlock: (object["canBlock"] as? Bool) ?? false,
+            canFollow: (object["canFollow"] as? Bool) ?? false,
+            following: (object["following"] as? Bool) ?? false,
+            moreSymbol: object["moreSymbol"] as? String ?? "ellipsis",
+            followSymbol: object["followSymbol"] as? String ?? "person.badge.plus",
+            blockSymbol: object["blockSymbol"] as? String ?? "hand.raised",
             likeCount: max(0, (object["likeCount"] as? NSNumber)?.intValue ?? 0),
             myLikes: max(0, (object["myLikes"] as? NSNumber)?.intValue ?? 0),
             canLike: (object["canLike"] as? Bool) ?? false,
@@ -633,7 +644,7 @@ final class NativeProfileModel: ObservableObject {
         guard !busy else { return }
         busy = true
         var values = values
-        if let userId, type == "setBlocked" || type == "likeProfile" { values["userId"] = userId }
+        if let userId, type == "setBlocked" || type == "likeProfile" || type == "setFollowing" { values["userId"] = userId }
         session.request(type, values: values, timeout: seconds) { [weak self] ok, message, payload in
             self?.complete(type: type, blocked: blocked, ok: ok, message: message, payload: payload)
         }
@@ -671,6 +682,12 @@ final class NativeProfileModel: ObservableObject {
 
     func setBlocked(_ blocked: Bool) {
         start("setBlocked", values: ["blocked": blocked], blocked: blocked)
+    }
+
+    /// 关注是私密书签：对方不知道。成功后菜单里的文字跟着变，不弹提示
+    func setFollowing(_ following: Bool) {
+        guard view.canFollow else { return }
+        start("setFollowing", values: ["following": following])
     }
 
     func likeProfile() {
@@ -733,8 +750,10 @@ final class NativeProfileModel: ObservableObject {
 // MARK: - 同好状态
 
 final class NativeCommunityModel: ObservableObject {
-    enum Tab: Hashable { case neighbors, settings }
-    enum ViewMode: Hashable { case list, map }
+    enum Tab: Hashable { case neighbors, following, settings }
+    enum ViewMode: Hashable { case list, map, search }
+    /// 搜索住民的方式（网页 searchUsers 的 scope）
+    enum SearchScope: String, Hashable { case name, region }
 
     struct Person: Identifiable {
         let id: String
@@ -755,9 +774,35 @@ final class NativeCommunityModel: ObservableObject {
     }
 
     @Published var tab: Tab = .neighbors {
-        didSet { if tab == .settings { loadSettingsIfNeeded() } }
+        didSet {
+            if tab == .settings { loadSettingsIfNeeded() }
+            // 已关注：每次切过来都重新读（在别人主页关注 / 取消关注后能看到变化）
+            if tab == .following && oldValue != .following { loadFollowing() }
+        }
     }
     @Published var viewMode: ViewMode = .list
+
+    // 搜索住民：输入停顿 0.4 秒后自动搜，回车立即搜；旧请求的回复按序号丢掉
+    @Published var searchScope: SearchScope = .name {
+        didSet { if oldValue != searchScope { scheduleSearch(immediate: true) } }
+    }
+    @Published var searchText = "" {
+        didSet { if oldValue != searchText { scheduleSearch(immediate: false) } }
+    }
+    @Published private(set) var searchResults: [Person] = []
+    /// idle / loading / ready / tooShort / error（网页 communityViewModel.search）
+    @Published private(set) var searchStatus = "idle"
+    /// 没有结果、超过 20 位、地区太短或出错时的说明
+    @Published private(set) var searchNote = ""
+    private var searchTask: Task<Void, Never>?
+    private var searchSequence = 0
+
+    // 已关注（只有自己看得到）
+    @Published private(set) var followingPeople: [Person] = []
+    @Published private(set) var followingLoaded = false
+    @Published private(set) var followingLoading = false
+    @Published private(set) var followingError: String?
+    @Published private(set) var followingEmpty: EmptyState?
     @Published private(set) var loading = false
     @Published private(set) var loaded = false
     @Published private(set) var loadError: String?
@@ -831,30 +876,11 @@ final class NativeCommunityModel: ObservableObject {
                 empty = nil
             } else {
                 loadError = nil
-                people = (neighbors["people"] as? JSArray ?? []).prefix(20).compactMap { raw -> Person? in
-                    guard let item = raw as? JSObject,
-                          let id = item["id"] as? String, !id.isEmpty else { return nil }
-                    let name = item["name"] as? String ?? ""
-                    let clamp = { (value: Any?) -> CGFloat in
-                        CGFloat(max(-1, min(1, (value as? NSNumber)?.doubleValue ?? 0)))
-                    }
-                    return Person(id: id, name: name,
-                                  avatarURL: NativeProfileImage.httpsURL(item["avatarURL"] as? String ?? ""),
-                                  meta: item["meta"] as? String ?? "",
-                                  x: clamp(item["x"]), y: clamp(item["y"]),
-                                  accessible: item["accessible"] as? String ?? name)
-                }
+                people = Self.people(neighbors["people"] as? JSArray, limit: 20)
                 let ringValues = (neighbors["rings"] as? JSArray ?? []).compactMap { ($0 as? NSNumber).map { CGFloat($0.doubleValue) } }
                     .filter { $0 > 0 && $0 <= 1 }
                 if !ringValues.isEmpty { rings = Array(ringValues.prefix(4)) }
-                if let state = neighbors["empty"] as? JSObject {
-                    empty = EmptyState(title: state["title"] as? String ?? "",
-                                       hint: state["hint"] as? String ?? "",
-                                       opensSettings: (state["action"] as? String) == "settings",
-                                       actionLabel: state["actionLabel"] as? String ?? "")
-                } else {
-                    empty = nil
-                }
+                empty = Self.emptyState(neighbors["empty"] as? JSObject)
             }
         }
         if let settings = object["settings"] as? JSObject {
@@ -871,6 +897,89 @@ final class NativeCommunityModel: ObservableObject {
         if let notice = object["notice"] as? String, !notice.isEmpty {
             self.notice = notice
         }
+    }
+
+    /// 同好、搜索结果、已关注三处的行（网页 buildCommunityPeople / buildPersonRow；后两处没有星图坐标）
+    static func people(_ array: JSArray?, limit: Int) -> [Person] {
+        (array ?? []).prefix(limit).compactMap { raw -> Person? in
+            guard let item = raw as? JSObject,
+                  let id = item["id"] as? String, !id.isEmpty else { return nil }
+            let name = item["name"] as? String ?? ""
+            let clamp = { (value: Any?) -> CGFloat in
+                CGFloat(max(-1, min(1, (value as? NSNumber)?.doubleValue ?? 0)))
+            }
+            return Person(id: id, name: name,
+                          avatarURL: NativeProfileImage.httpsURL(item["avatarURL"] as? String ?? ""),
+                          meta: item["meta"] as? String ?? "",
+                          x: clamp(item["x"]), y: clamp(item["y"]),
+                          accessible: item["accessible"] as? String ?? name)
+        }
+    }
+
+    static func emptyState(_ state: JSObject?) -> EmptyState? {
+        guard let state else { return nil }
+        return EmptyState(title: state["title"] as? String ?? "",
+                          hint: state["hint"] as? String ?? "",
+                          opensSettings: (state["action"] as? String) == "settings",
+                          actionLabel: state["actionLabel"] as? String ?? "")
+    }
+
+    func loadFollowing() {
+        guard !followingLoading else { return }
+        followingLoading = true
+        session.request("loadFollowing") { [weak self] ok, message, payload in
+            guard let self else { return }
+            self.followingLoading = false
+            let following = (payload["community"] as? JSObject)?["following"] as? JSObject
+            guard ok, let following, (following["status"] as? String) != "error" else {
+                let reason = following?["error"] as? String ?? message
+                self.followingError = reason.isEmpty ? self.text("followingFailed", "已关注列表加载失败，请稍后重试") : reason
+                return
+            }
+            self.followingPeople = Self.people(following["people"] as? JSArray, limit: 200)
+            self.followingEmpty = Self.emptyState(following["empty"] as? JSObject)
+            self.followingError = nil
+            self.followingLoaded = true
+        }
+    }
+
+    /// 关键词为空时清空结果、不发请求；够不够长由网页判断（地区至少 2 个字）
+    func scheduleSearch(immediate: Bool) {
+        searchTask?.cancel()
+        searchSequence += 1
+        let sequence = searchSequence
+        let query = searchText
+        let scope = searchScope.rawValue
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            searchStatus = "idle"
+            searchResults = []
+            searchNote = ""
+            return
+        }
+        searchStatus = "loading"
+        searchTask = Task { @MainActor [weak self] in
+            if !immediate { try? await Task.sleep(for: .milliseconds(400)) }
+            guard !Task.isCancelled, let self, sequence == self.searchSequence else { return }
+            self.session.request("searchUsers", values: ["scope": scope, "query": String(query.prefix(64))]) { [weak self] ok, message, payload in
+                guard let self, sequence == self.searchSequence else { return }
+                let search = (payload["community"] as? JSObject)?["search"] as? JSObject
+                guard ok, let search else {
+                    self.searchStatus = "error"
+                    self.searchResults = []
+                    self.searchNote = message.isEmpty ? self.text("searchFailed", "搜索失败，请稍后重试") : message
+                    return
+                }
+                self.searchStatus = search["status"] as? String ?? "ready"
+                self.searchResults = Self.people(search["people"] as? JSArray, limit: 20)
+                self.searchNote = search["note"] as? String ?? ""
+            }
+        }
+    }
+
+    /// 从推入的住民主页返回：已关注重新读，搜索结果重新搜（关注状态可能变了）
+    func refreshAfterReturn() {
+        if tab == .following && followingLoaded { loadFollowing() }
+        if viewMode == .search && !searchText.isEmpty { scheduleSearch(immediate: true) }
     }
 
     func loadSettingsIfNeeded() {
@@ -1878,6 +1987,9 @@ private struct NativeProfilePage: View {
                     .accessibilityLabel(model.text("like", "点赞"))
                     .accessibilityValue(model.text("likeCount", ""))
                     .accessibilityHint(model.text("likeHint", ""))
+                    if model.view.canBlock {
+                        moreMenu
+                    }
                 }
                 if model.view.canOpenRoom {
                     Button {
@@ -1891,28 +2003,43 @@ private struct NativeProfilePage: View {
                     }
                     .buttonStyle(.plain)
                 }
-                if model.view.canBlock {
-                    Button {
-                        if model.view.blocked {
-                            model.setBlocked(false)
-                        } else {
-                            model.confirmBlock = true
-                        }
-                    } label: {
-                        Text(model.view.blocked
-                             ? model.text("unblock", "解除屏蔽")
-                             : model.text("blockAndReport", "屏蔽并举报"))
-                            .font(.subheadline.weight(.medium))
-                            // 文字色要设在 nativeChip 里层，否则会被它的默认文字色盖住
-                            .foregroundStyle(model.view.blocked ? Color.primary : FM.dangerText)
-                            .frame(maxWidth: .infinity, minHeight: 38)
-                            .nativeChip(selected: false)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(model.busy)
-                }
             }
         }
+    }
+
+    /// 别人的主页：头栏右侧「⋯」，与网页的「更多」相同：关注 / 取消关注（屏蔽着 Ta 时没有）、屏蔽并举报 / 解除屏蔽
+    private var moreMenu: some View {
+        Menu {
+            if model.view.canFollow {
+                Button {
+                    model.setFollowing(!model.view.following)
+                } label: {
+                    Label(model.view.following ? model.text("unfollow", "取消关注") : model.text("follow", "关注"),
+                          systemImage: model.view.followSymbol)
+                }
+            }
+            if model.view.blocked {
+                Button {
+                    model.setBlocked(false)
+                } label: {
+                    Label(model.text("unblock", "解除屏蔽"), systemImage: model.view.blockSymbol)
+                }
+            } else {
+                Button(role: .destructive) {
+                    model.confirmBlock = true
+                } label: {
+                    Label(model.text("blockAndReport", "屏蔽并举报"), systemImage: model.view.blockSymbol)
+                }
+            }
+        } label: {
+            Image(systemName: model.view.moreSymbol)
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(Color.secondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(model.busy)
+        .accessibilityLabel(model.text("more", "更多"))
     }
 
     private var radarCard: some View {
@@ -2190,6 +2317,8 @@ private struct NativeCommunityView: View {
         TabView(selection: $model.tab) {
             neighborsPage
                 .tag(NativeCommunityModel.Tab.neighbors)
+            followingPage
+                .tag(NativeCommunityModel.Tab.following)
             settingsPage
                 .tag(NativeCommunityModel.Tab.settings)
         }
@@ -2201,13 +2330,18 @@ private struct NativeCommunityView: View {
             ToolbarItem(placement: .principal) {
                 Picker(model.text("tabsLabel", "同好页面"), selection: $model.tab.animation(.snappy)) {
                     Text(model.text("tabNeighbors", "同好")).tag(NativeCommunityModel.Tab.neighbors)
+                    Text(model.text("tabFollowing", "已关注")).tag(NativeCommunityModel.Tab.following)
                     Text(model.text("tabSettings", "发现设置")).tag(NativeCommunityModel.Tab.settings)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 220)
+                .frame(width: 270)
             }
         }
-        .onAppear { model.loadIfNeeded() }
+        .onAppear {
+            model.loadIfNeeded()
+            // 从推入的住民主页返回时也会走这里
+            model.refreshAfterReturn()
+        }
         .alert(model.notice ?? "", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button(model.text("ok", "好"), role: .cancel) {}
         }
@@ -2216,47 +2350,25 @@ private struct NativeCommunityView: View {
     private var neighborsPage: some View {
         ScrollView {
             VStack(spacing: 14) {
-                if model.loading && !model.loaded {
+                // 显示方式一直在：没有同好（关了发现、资料不够）时列表 / 星图显示空状态，搜索照常可用
+                Picker(model.text("viewModeLabel", "显示方式"), selection: $model.viewMode.animation(.snappy)) {
+                    Text(model.text("viewList", "列表")).tag(NativeCommunityModel.ViewMode.list)
+                    Text(model.text("viewMap", "星图")).tag(NativeCommunityModel.ViewMode.map)
+                    Text(model.text("viewSearch", "搜索")).tag(NativeCommunityModel.ViewMode.search)
+                }
+                .pickerStyle(.segmented)
+                if model.viewMode == .search {
+                    searchSection
+                } else if model.loading && !model.loaded {
                     ProgressView()
                         .controlSize(.large)
                         .frame(maxWidth: .infinity, minHeight: 240)
                         .accessibilityLabel(Text(model.text("loading", "加载中")))
                 } else if let error = model.loadError {
-                    NativePageCard(padding: 16) {
-                        VStack(spacing: 12) {
-                            Text(error)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                            Button(model.text("retry", "重试")) { model.load() }
-                                .buttonStyle(.bordered)
-                                .disabled(model.loading)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
+                    errorCard(error, retrying: model.loading) { model.load() }
                 } else if let empty = model.empty {
-                    NativePageCard(padding: 16) {
-                        VStack(spacing: 8) {
-                            Text(empty.title)
-                                .font(.subheadline.weight(.semibold))
-                            Text(empty.hint)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                            if empty.opensSettings {
-                                Button(empty.actionLabel) { model.showSettings() }
-                                    .buttonStyle(.borderedProminent)
-                                    .padding(.top, 4)
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
+                    emptyCard(empty)
                 } else if model.loaded {
-                    Picker(model.text("viewModeLabel", "显示方式"), selection: $model.viewMode.animation(.snappy)) {
-                        Text(model.text("viewList", "列表")).tag(NativeCommunityModel.ViewMode.list)
-                        Text(model.text("viewMap", "星图")).tag(NativeCommunityModel.ViewMode.map)
-                    }
-                    .pickerStyle(.segmented)
                     if model.viewMode == .map {
                         NativeCommunityStarMap(
                             people: model.people,
@@ -2270,7 +2382,93 @@ private struct NativeCommunityView: View {
                         )
                         .padding(.top, 4)
                     } else {
-                        neighborList
+                        personList(model.people)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// 搜索住民：住民名 / 地区，结果点按进入主页
+    private var searchSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker(model.text("searchScopeLabel", "搜索方式"), selection: $model.searchScope) {
+                Text(model.text("searchScopeName", "住民名")).tag(NativeCommunityModel.SearchScope.name)
+                Text(model.text("searchScopeRegion", "地区")).tag(NativeCommunityModel.SearchScope.region)
+            }
+            .pickerStyle(.segmented)
+            NativePageCard(padding: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField(model.searchScope == .region
+                              ? model.text("searchPlaceholderRegion", "输入省份或城市，如 杭州")
+                              : model.text("searchPlaceholderName", "输入住民名"),
+                              text: $model.searchText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                        .onSubmit { model.scheduleSearch(immediate: true) }
+                        .accessibilityLabel(Text(model.text("searchLabel", "搜索住民")))
+                    if !model.searchText.isEmpty {
+                        Button {
+                            model.searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.tertiary)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(model.text("searchClear", "清除搜索词")))
+                    }
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, model.searchText.isEmpty ? 14 : 0)
+                .frame(minHeight: 44)
+            }
+            Text(model.text("searchHint", "只能搜到开启了同好发现的住民；地区按 Ta 上次定位的城市。"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if model.searchStatus == "loading" && model.searchResults.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 80)
+                    .accessibilityLabel(Text(model.text("searching", "正在搜索…")))
+            }
+            if !model.searchResults.isEmpty && model.searchStatus != "idle" && model.searchStatus != "tooShort" {
+                personList(model.searchResults)
+            }
+            if !model.searchNote.isEmpty {
+                Text(model.searchNote)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .multilineTextAlignment(.center)
+            }
+        }
+    }
+
+    /// 已关注：最近关注的在前；点按进入主页
+    private var followingPage: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                if model.followingLoading && !model.followingLoaded {
+                    ProgressView()
+                        .controlSize(.large)
+                        .frame(maxWidth: .infinity, minHeight: 240)
+                        .accessibilityLabel(Text(model.text("loading", "加载中")))
+                } else if let error = model.followingError, !model.followingLoaded {
+                    errorCard(error, retrying: model.followingLoading) { model.loadFollowing() }
+                } else if model.followingLoaded {
+                    if model.followingPeople.isEmpty, let empty = model.followingEmpty {
+                        emptyCard(empty)
+                    } else {
+                        personList(model.followingPeople)
                     }
                 }
             }
@@ -2280,11 +2478,45 @@ private struct NativeCommunityView: View {
         }
     }
 
-    /// 与后台用户管理相同的排版：左侧头像，右边上方住民名、下方相似度
-    private var neighborList: some View {
+    private func errorCard(_ message: String, retrying: Bool, retry: @escaping () -> Void) -> some View {
+        NativePageCard(padding: 16) {
+            VStack(spacing: 12) {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button(model.text("retry", "重试"), action: retry)
+                    .buttonStyle(.bordered)
+                    .disabled(retrying)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func emptyCard(_ empty: NativeCommunityModel.EmptyState) -> some View {
+        NativePageCard(padding: 16) {
+            VStack(spacing: 8) {
+                Text(empty.title)
+                    .font(.subheadline.weight(.semibold))
+                Text(empty.hint)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                if empty.opensSettings {
+                    Button(empty.actionLabel) { model.showSettings() }
+                        .buttonStyle(.borderedProminent)
+                        .padding(.top, 4)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// 与后台用户管理相同的排版：左侧头像，右边上方住民名、下方小字（相似度 / 城市）
+    private func personList(_ people: [NativeCommunityModel.Person]) -> some View {
         NativePageCard(padding: 0) {
             VStack(spacing: 0) {
-                ForEach(Array(model.people.enumerated()), id: \.element.id) { index, person in
+                ForEach(Array(people.enumerated()), id: \.element.id) { index, person in
                     if index > 0 {
                         Divider().padding(.leading, 66)
                     }

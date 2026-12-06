@@ -569,4 +569,107 @@ assert.deepEqual(pickNativeProfileValues('setBlocked', { blocked: true, userId: 
     assert.equal(buildOtherRoomNativeModel({ status: 'ready', day: { ...other, owner: { name: '阿栗' }, events: [], bond_level: null } }).bond, '');
 }
 
+// 2026-12-06 关注与搜索住民：事件白名单、视图模型、同好页的已关注与搜索请求
+{
+    assert.ok(['setFollowing', 'loadFollowing', 'searchUsers'].every((type) => PROFILE_EVENTS.includes(type)));
+    assert.deepEqual(pickNativeProfileValues('setFollowing', { following: true }), { following: true });
+    assert.deepEqual(pickNativeProfileValues('setFollowing', { following: false, userId: 'abc-123', extra: 1 }), { following: false, userId: 'abc-123' });
+    assert.equal(pickNativeProfileValues('setFollowing', { following: 'yes' }), null);
+    assert.equal(pickNativeProfileValues('setFollowing', { following: true, userId: 'bad id;' }), null);
+    assert.deepEqual(pickNativeProfileValues('loadFollowing', { anything: 1 }), {});
+    assert.deepEqual(pickNativeProfileValues('searchUsers', { scope: 'region', query: '杭州', other: 1 }), { scope: 'region', query: '杭州' });
+    assert.equal(pickNativeProfileValues('searchUsers', { scope: 'tag', query: 'x' }), null);
+    assert.equal(pickNativeProfileValues('searchUsers', { scope: 'name', query: 3 }), null);
+    assert.equal(pickNativeProfileValues('searchUsers', { scope: 'name', query: 'x'.repeat(100) }).query.length, 64);
+
+    const viewer = { id: 'viewer' };
+    const base = { user: { id: 'target', username: '阿栗' } };
+    const notFollowing = buildProfileViewModel({ ...base, relation: { can_block: true, can_follow: true, following: false } }, { currentUser: viewer, tokenPresent: true });
+    assert.equal(notFollowing.canFollow, true);
+    assert.equal(notFollowing.following, false);
+    assert.equal(notFollowing.followSymbol, 'person.badge.plus');
+    assert.equal(notFollowing.moreSymbol, 'ellipsis');
+    assert.ok(notFollowing.labels.follow && notFollowing.labels.unfollow && notFollowing.labels.more);
+    const followingView = buildProfileViewModel({ ...base, relation: { can_block: true, can_follow: true, following: true } }, { currentUser: viewer, tokenPresent: true });
+    assert.equal(followingView.following, true);
+    assert.equal(followingView.followSymbol, 'person.badge.minus');
+    const blockedView = buildProfileViewModel({ ...base, relation: { can_block: true, blocked: true, can_follow: false, following: false } }, { currentUser: viewer, tokenPresent: true });
+    assert.equal(blockedView.canFollow, false, '屏蔽着 Ta 时菜单里没有关注');
+    assert.equal(blockedView.blockSymbol, 'person.crop.circle.badge.checkmark');
+    const oldBackend = buildProfileViewModel({ ...base, relation: { can_block: true } }, { currentUser: viewer, tokenPresent: true });
+    assert.equal(oldBackend.canFollow, false, '旧后端没有 can_follow：不显示关注');
+    const selfView = buildProfileViewModel({ user: { id: 'viewer' }, relation: { self: true, can_follow: true, following: true } }, { currentUser: viewer, tokenPresent: true });
+    assert.equal(selfView.canFollow, false);
+    assert.equal(selfView.following, false);
+}
+{
+    const {
+        communitySearchQuery, communitySearchNote, personMeta, buildPersonRow, followingEmptyState, communityLabels
+    } = await import('../../../src/profile/communityViewModel.js');
+    assert.deepEqual(communitySearchQuery('name', '  '), { q: '', ready: false, tooShort: false });
+    assert.deepEqual(communitySearchQuery('name', ' 灵 '), { q: '灵', ready: true, tooShort: false });
+    assert.equal(communitySearchQuery('name', 'ＹＵＹＵＫＯ').q, 'YUYUKO', '全角先规范化');
+    assert.deepEqual(communitySearchQuery('region', '市'), { q: '市', ready: false, tooShort: true });
+    assert.equal(communitySearchQuery('region', '杭').ready, false);
+    assert.equal(communitySearchQuery('region', '杭州市').ready, true);
+    assert.equal(communitySearchQuery('region', '浙江省').ready, true);
+    assert.equal([...communitySearchQuery('name', '🍜'.repeat(40)).q].length, 32, '按码位截到 32 个字');
+    assert.equal(personMeta({ city: '杭州市', following: true }), '杭州市 · 已关注');
+    assert.equal(personMeta({ city: '杭州市', following: true }, { badge: false }), '杭州市');
+    assert.equal(personMeta({ city: null }), '还没有定位记录');
+    const row = buildPersonRow({ id: 7, username: '', has_avatar: false, city: '上海市' }, { backendUrl: 'https://api.example.com' });
+    assert.equal(row.id, '7');
+    assert.equal(row.name, '住民', '没有住民名时用兜底名');
+    assert.equal(row.avatarURL, 'https://api.example.com/users/7/avatar?fallback=default');
+    assert.ok(followingEmptyState().title && followingEmptyState().hint);
+    assert.equal(communitySearchNote({ status: 'ready', results: [] }), '没有找到符合的住民');
+    assert.equal(communitySearchNote({ status: 'ready', results: [{}], truncated: true }), '只显示前 20 位，换个更具体的关键词试试');
+    assert.equal(communitySearchNote({ status: 'ready', results: [{}], truncated: false }), '');
+    assert.equal(communitySearchNote({ status: 'tooShort' }), '地区至少输入 2 个字');
+    assert.equal(communitySearchNote({ status: 'error', error: '请求太频繁' }), '请求太频繁');
+    const labels = communityLabels();
+    for (const key of ['tabFollowing', 'viewSearch', 'searchScopeName', 'searchScopeRegion', 'searchPlaceholderName', 'searchPlaceholderRegion', 'searchHint', 'searchClear']) {
+        assert.ok(labels[key], `原生同好页文案 ${key}`);
+    }
+
+    const sent = [];
+    const controller = (await import('../../../src/profile/communityViewModel.js')).createCommunityController({
+        backendUrl: 'https://api.example.com', getToken: () => 'tok', getUser: () => null, publishMapConsent: () => {},
+        request: async (base, token, path) => {
+            sent.push(path);
+            if (path === '/api/community/following') return { following: [{ id: 'f1', username: '小满', city: '杭州市', following: true }] };
+            if (path.startsWith('/api/community/search?')) return { results: [{ id: 's1', username: '阿栗', city: null, following: true }], truncated: true };
+            throw new Error(`unexpected ${path}`);
+        }
+    });
+    const following = (await controller.loadFollowing()).following;
+    assert.equal(following.status, 'ready');
+    assert.equal(following.people[0].meta, '杭州市', '已关注列表不再标「已关注」');
+    assert.equal(following.empty, null);
+    const search = (await controller.search({ scope: 'region', query: '杭州' })).search;
+    assert.equal(sent.at(-1), '/api/community/search?scope=region&q=%E6%9D%AD%E5%B7%9E');
+    assert.equal(search.status, 'ready');
+    assert.equal(search.people[0].meta, '还没有定位记录 · 已关注');
+    assert.equal(search.note, '只显示前 20 位，换个更具体的关键词试试');
+    assert.equal(search.query, '杭州');
+    const before = sent.length;
+    const short = (await controller.search({ scope: 'region', query: '市' })).search;
+    assert.equal(short.status, 'tooShort');
+    assert.equal(sent.length, before, '太短的地区词不发请求');
+    assert.equal((await controller.search({ scope: 'name', query: '' })).search.status, 'idle');
+    const failing = (await import('../../../src/profile/communityViewModel.js')).createCommunityController({
+        backendUrl: '', getToken: () => 'tok', getUser: () => null, publishMapConsent: () => {},
+        request: async () => { throw new Error('请求太频繁'); }
+    });
+    assert.deepEqual((await failing.loadFollowing()).following, { status: 'error', error: '请求太频繁', people: [], empty: null });
+    assert.equal((await failing.search({ scope: 'name', query: '阿' })).search.note, '请求太频繁');
+
+    // Swift 的同好页与主页菜单读这些字段：改名时两边一起改
+    const swift = readFileSync(new URL('../../../ios/App/App/NativeProfilePlugin.swift', import.meta.url), 'utf8');
+    for (const needle of ['"setFollowing"', '"loadFollowing"', '"searchUsers"', 'object["canFollow"]', 'object["following"]', 'object["followSymbol"]',
+        '?["following"] as? JSObject', '?["search"] as? JSObject', 'search["note"]', 'case neighbors, following, settings', 'case list, map, search']) {
+        assert.ok(swift.includes(needle), `Swift 里有 ${needle}`);
+    }
+}
+
 console.log('Native profile session tests passed.');

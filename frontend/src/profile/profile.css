@@ -11,6 +11,8 @@
 .fm-profile__like.is-liked .material-symbols-outlined { font-variation-settings: 'FILL' 1; }
 .fm-profile__like-count { font: var(--text-footnote); font-variant-numeric: tabular-nums; }
 .fm-profile__like:disabled, .fm-profile__more:disabled { opacity: 0.45; cursor: default; }
+/* 自己的主页：「更多」的位置直接是「同好」（图标 + 文字） */
+.fm-profile__more.fm-profile__community { padding-inline: var(--space-3); color: var(--color-text-primary); white-space: nowrap; }
 .fm-profile__header.is-more-below .fm-profile__header-controls { display: contents; }
 .fm-profile__header.is-more-below .fm-profile__like { margin-inline-start: auto; flex-shrink: 0; }
 .fm-profile__header.is-more-below .fm-profile__more {
@@ -117,6 +119,32 @@
 .fm-community__chevron {
     flex-shrink: 0;
     color: var(--color-text-muted);
+}
+/* 同好页「搜索」：按住民名或地区搜索住民 */
+.fm-community__search {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 44px;
+    padding-inline: var(--space-3);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-full);
+    background: var(--color-bg-surface);
+    color: var(--color-text-secondary);
+}
+.fm-community__search:focus-within {
+    outline: 2px solid var(--theme-primary);
+    outline-offset: -1px;
+}
+.fm-community__search input {
+    flex: 1;
+    min-width: 0;
+    padding-block: var(--space-2);
+    border: 0;
+    background: transparent;
+    color: var(--color-text-primary);
+    font: var(--text-body);
+    outline: none;
 }
 .fm-community__map {
     display: block;
