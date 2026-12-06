@@ -149,6 +149,8 @@ function findUsersByQQ(qq) {
 
 // Registration needs a whitelisted QQ that no resident has bound yet. Checked
 // before a code is sent and again inside the registration transaction.
+// The official bot's group challenge skips the whitelist: it only answers /验证 in
+// the verify groups, so whoever got that code was a member of one.
 function assertQQCanRegister(qq, { requireWhitelist = true } = {}) {
     if (db._raw.prepare('SELECT id FROM User WHERE qq = ?').get(qq)) {
         throw registrationFailure(400, 'qq_already_bound', '该QQ号已被其他住民绑定');
@@ -156,6 +158,12 @@ function assertQQCanRegister(qq, { requireWhitelist = true } = {}) {
     if (requireWhitelist && !db._raw.prepare('SELECT id FROM QQWhitelist WHERE qq = ?').get(qq)) {
         throw registrationFailure(400, 'qq_not_whitelisted', '该QQ号不在注册白名单中：请先加入饭联QQ群，刚入群请稍等几分钟再试');
     }
+}
+
+// Submitting a register code: the whitelist applies only to NapCat-sent codes.
+function assertRegisterCodeQQ(qq) {
+    const fromChallenge = verification.latestCodeFromChallenge({ purpose: verification.PURPOSES.register, qq });
+    assertQQCanRegister(qq, { requireWhitelist: !fromChallenge });
 }
 
 // Password reset goes through the QQ bound to exactly one resident.
@@ -180,7 +188,7 @@ const registerUserTransaction = db._raw.transaction(({ username, passwordHash, q
     if (findUsernameConflict(db._raw, username)) {
         throw registrationFailure(409, 'username_exists', USERNAME_TAKEN.error, { field: 'username' });
     }
-    assertQQCanRegister(qq);
+    assertRegisterCodeQQ(qq);
     // phone is null only for an old client's form without a phone number (see registrationPhoneRequired).
 
     // A wrong code is returned rather than thrown so its attempt count commits.
@@ -222,7 +230,7 @@ const resetPasswordTransaction = db._raw.transaction(({ qq, verificationCode, pa
 
 // 注册发短信前核对 QQ 验证码（不消耗）。返回失败对象而不是抛出，错误次数才会提交。
 const checkRegistrationQQCodeTransaction = db._raw.transaction(({ qq, qqCode }) => {
-    assertQQCanRegister(qq);
+    assertRegisterCodeQQ(qq);
     const check = verification.checkCode({ purpose: verification.PURPOSES.register, qq, code: qqCode });
     return check.ok ? null : check;
 });

@@ -996,7 +996,7 @@ const checks = [
         const config = officialConfig.load({
             QQ_OFFICIAL_GROUP_MAP: `${GROUP_ID}:${GROUP_OPENID},${GROUP2_ID}:${GROUP2_OPENID}`,
             QQ_OFFICIAL_COMMAND_GROUP_IDS: `${GROUP_ID},${GROUP2_ID}`,
-            QQ_OFFICIAL_VERIFY_GROUP_IDS: GROUP_ID,
+            QQ_BOT_SYNC_GROUP_IDS: GROUP_ID,
             QQ_OFFICIAL_NAPCAT_MATCH: 'on'
         });
         const sent = [];
@@ -1051,7 +1051,7 @@ const checks = [
         const config = officialConfig.load({
             QQ_OFFICIAL_GROUP_MAP: `${GROUP_ID}:${GROUP_OPENID},${GROUP2_ID}:${GROUP2_OPENID}`,
             QQ_OFFICIAL_COMMAND_GROUP_IDS: `${GROUP_ID},${GROUP2_ID}`,
-            QQ_OFFICIAL_VERIFY_GROUP_IDS: GROUP_ID,
+            QQ_BOT_SYNC_GROUP_IDS: GROUP_ID,
             QQ_OFFICIAL_NAPCAT_MATCH: 'on'
         });
         const sent = [];
@@ -1093,7 +1093,7 @@ const checks = [
         const config = officialConfig.load({
             QQ_OFFICIAL_GROUP_MAP: `${GROUP_ID}:${GROUP_OPENID},${GROUP2_ID}:${GROUP2_OPENID}`,
             QQ_OFFICIAL_COMMAND_GROUP_IDS: `${GROUP_ID},${GROUP2_ID}`,
-            QQ_OFFICIAL_VERIFY_GROUP_IDS: GROUP_ID,
+            QQ_BOT_SYNC_GROUP_IDS: GROUP_ID,
             QQ_OFFICIAL_NAPCAT_MATCH: 'off'
         });
         const sent = [];

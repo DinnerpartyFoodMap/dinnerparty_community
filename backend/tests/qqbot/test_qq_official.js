@@ -29,7 +29,7 @@ const { startQQBot } = require('../../modules/qqbot/runtime');
 const sql = db._raw;
 const config = load({ QQ_OFFICIAL_ENABLED: 'true', QQ_OFFICIAL_APP_ID: 'fixture-app', QQ_OFFICIAL_APP_SECRET: 'fake',
     QQ_OFFICIAL_GROUP_MAP: '30001:group-openid,30002:second-group', QQ_OFFICIAL_COMMAND_GROUP_IDS: '30001,30002',
-    QQ_OFFICIAL_VERIFY_GROUP_IDS: '30001', QQ_OFFICIAL_VERIFY_GROUP_LABEL: '验证群' });
+    QQ_BOT_SYNC_GROUP_IDS: '30001', QQ_OFFICIAL_VERIFY_GROUP_LABEL: '验证群' });
 const group = config.groups.get('30001');
 const logger = { info() {}, warn() {}, error() {} };
 const user = (id, qq) => sql.prepare('INSERT INTO User(id, username, password, qq) VALUES (?, ?, ?, ?)').run(id, id, 'x', qq);
@@ -442,8 +442,19 @@ async function testGatewayErrorLogging() {
     }
 }
 
+// Verify groups come from the whitelist source groups that the official bot is mapped in;
+// the old QQ_OFFICIAL_VERIFY_GROUP_IDS is only reported, never read.
+function testVerifyGroupsFromSyncGroups() {
+    const settings = load({ QQ_OFFICIAL_GROUP_MAP: '30001:a,30002:b', QQ_BOT_SYNC_GROUP_IDS: '30001,39999',
+        QQ_OFFICIAL_VERIFY_GROUP_IDS: '30002' });
+    assert.deepEqual(settings.verifyGroupIds, ['30001']);
+    assert.equal(settings.legacyVerifyGroupIds, true);
+    assert.equal(load({ QQ_OFFICIAL_GROUP_MAP: '30001:a', QQ_BOT_SYNC_GROUP_IDS: '30001' }).legacyVerifyGroupIds, false);
+}
+
 async function main() {
     init();
+    testVerifyGroupsFromSyncGroups();
     botConfig.setForTesting({ enabled: false, ai: { enabled: false }, publicWebUrl: 'https://example.test',
         notify: { enabled: true, groupIds: ['30001'] } });
     const numeric = await startQQBotNumericFixture();

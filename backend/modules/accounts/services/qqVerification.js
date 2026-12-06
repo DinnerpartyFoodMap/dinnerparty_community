@@ -44,6 +44,14 @@ function verificationMessage(purpose, code, { username } = {}) {
         + `${minutes} 分钟内有效，请勿告诉他人。如果不是你本人在注册，请忽略这条消息。`;
 }
 
+// Whether the code checkCode would test next (newest 'sent' row) came from the
+// official bot's group challenge rather than a NapCat private message.
+function latestCodeFromChallenge({ purpose, qq }) {
+    const row = db._raw.prepare(`SELECT challenge_id FROM QQVerificationCode
+        WHERE qq = ? AND purpose = ? AND status = 'sent' ORDER BY id DESC LIMIT 1`).get(qq, purpose);
+    return row?.challenge_id != null;
+}
+
 function consumeCode(id, now) {
     store.consumeCode(id, now);
     db._raw.prepare(`UPDATE QQChallenge SET status = 'used', issued_code = NULL, issued_code_expires_at = NULL
@@ -62,6 +70,7 @@ module.exports = {
     markSent: store.markSent,
     markFailed: store.markFailed,
     checkCode: ({ purpose, qq, code, now }) => store.checkCode({ purpose, key: qq, code, now }),
+    latestCodeFromChallenge,
     consumeCode,
     issueChallengeCode: ({ qq, ...options }) => store.issueChallengeCode({ ...options, key: qq }),
     verificationMessage,

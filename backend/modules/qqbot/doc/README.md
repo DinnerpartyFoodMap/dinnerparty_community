@@ -2,7 +2,7 @@
 
 ## 官方机器人与 NapCat
 
-`official/index.js` 随后端启动 QQ 官方 API v2。网关断线时，网站继续服务，新群内验证请求返回 503。官方机器人只认 `/` 开头的指令，`!`、`！` 留给并存的 NapCat；@ 官方机器人却用 `!` 时回一句提示（`COPY.slashOnly`）。适配去除 @ 标记，并按官方消息 ID 去重。共用的回复文案里写的 `!店名`、`!提交` 等，在官方发送层（`official/messages.js` 的 `slash`）统一换成 `/`；帮助是单独的 `OFFICIAL_HELP`。命令和推送沿用数字群号。未映射的群只记录到 `QQBotSeenGroup`，供管理员配置映射。
+`official/index.js` 随后端启动 QQ 官方 API v2。网关断线时，网站继续服务，新群内验证请求返回 503。官方机器人只认 `/` 开头的指令，`!`、`！` 留给并存的 NapCat；@ 官方机器人却用 `!` 时回一句提示（`COPY.slashOnly`）。适配去除 @ 标记，并按官方消息 ID 去重。共用的回复文案里写的 `!店名`、`!提交` 等，在官方发送层（`official/messages.js` 的 `slash`）统一换成 `/`；帮助是单独的 `OFFICIAL_HELP`。命令和推送沿用数字群号。未映射的群只记录到 `QQBotSeenGroup`，供管理员配置映射。验证群（受理 `/验证`、`/找回密码`）就是白名单来源群 `QQ_BOT_SYNC_GROUP_IDS` 中已写进 `QQ_OFFICIAL_GROUP_MAP` 的群（2026-12-06 起，`QQ_OFFICIAL_VERIFY_GROUP_IDS` 不再读取，仍设置时启动日志记 `qqbot.official.verify_groups_legacy_env`；一个可用验证群都没有时记 `qqbot.official.no_verify_groups`），所以群内验证通过就代替了注册时的白名单检查。
 
 住民可发 `/绑定 <网站绑定码>` 即时绑定，或发 `/绑定 <QQ号>` 申请核对。群主或管理员点核对卡按钮，或用 `/通过 <编号>` / `/驳回 <编号>`。按钮依据 30 天内群角色或绑定住民的 `manage_invites`，文字命令使用当前事件角色或站内权限。申请不能自审，已验证绑定须通过后台撤销才能重绑。`QQBotBinding` 是身份事实源，注册、绑定、撤销和后台改 QQ 时同步 `User.qq_openid`。详见 [账号接口](../../accounts/doc/README.md#群内-qq-验证与绑定)。
 

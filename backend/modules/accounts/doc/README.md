@@ -2,7 +2,7 @@
 
 ## 群内 QQ 验证与绑定
 
-- `POST /users/qq-challenge {qq, purpose}` 接受 `register` 和 `reset_password`。返回 `challengeId`、`pollToken`、六位数字 `code`、`command`、`expiresIn: 600` 和 `groupLabel`。注册先检查 QQ 是否已被住民使用，管理员审核通过时才加白名单。找回要求 QQ 对应恰好一位住民，且发指令的 openid 已验证并绑定该 QQ。
+- `POST /users/qq-challenge {qq, purpose}` 接受 `register` 和 `reset_password`。返回 `challengeId`、`pollToken`、六位数字 `code`、`command`、`expiresIn: 600` 和 `groupLabel`。注册只检查 QQ 是否已被住民使用，不查白名单（2026-12-06 起）：官方机器人只在验证群里接 `/验证`，验证群就是白名单来源群 `QQ_BOT_SYNC_GROUP_IDS`（只算写进 `QQ_OFFICIAL_GROUP_MAP` 的群），拿到群内验证码就说明是这些群的成员。之后发短信和注册时，最新验证码来自群内验证的同样不查白名单；NapCat 私信码仍要求 QQ 在白名单里。管理员审核通过绑定时仍会把 QQ 加进白名单，配对自动绑定不加。找回要求 QQ 对应恰好一位住民，且发指令的 openid 已验证并绑定该 QQ。
 - `GET /users/qq-challenge/:id` 和 `DELETE /users/qq-challenge/:id` 用 `X-Poll-Token` 鉴权。状态有 `waiting`、`pending_admin`、`verified`、`rejected`、`expired`、`cancelled`、`used`。发码人还没绑定时（2026-12-04 起）机器人只回复先发 `/绑定 你的QQ号`，挑战保持 `waiting`，绑定经管理员通过后再发同一条指令即可；`pending_admin` / `rejected` 只出现在此前合并流程留下的数据里。通过后 30 分钟内，轮询返回当前有效的 `verificationCode`，过期或失效则换发。网页提交短信发码、注册或密码重置前再轮询一次。注册和重置的写事务消费对应码并关闭挑战。
 - `POST /users/me/qq-bind-code` 需登录且账号已填 QQ，返回 `code`、`command`、`expiresIn: 600` 和 `groupLabel`。新码使旧码失效。`GET /users/me/qq-binding` 返回 `{bound,pendingCode}`。`GET /users/me` 返回 `user.qq_bot_bound`。这些响应只公开绑定状态。
 - 群内挑战的 QQ / IP / 全站配额独立记录。旧客户端仍使用 `/users/verification-code` 和 NapCat 私信验证。后台 `manage_invites` 住民可在 `/admin/qq-bot/bindings` 按状态和 QQ 查绑定，并调用 `/:id/approve`、`/:id/reject`、`/:id/revoke`。审批和撤销写入 `AdminAudit`。账号注销保留 QQ 与 openid 绑定记录。
@@ -100,7 +100,7 @@ flowchart TD
 
 | 选择 | 当前实现 | 替代与代价 |
 | --- | --- | --- |
-| 注册凭证 | QQ 白名单 + 定向私信码，再加手机短信码（实名登记），数据库只存 HMAC | 只用短信门槛低、费用与轰炸风险高，所以发短信前先要有效 QQ 码；只用 QQ 不满足实名要求 |
+| 注册凭证 | QQ 白名单 + 定向私信码，或官方机器人群内验证（群成员身份代替白名单），再加手机短信码（实名登记），数据库只存 HMAC | 只用短信门槛低、费用与轰炸风险高，所以发短信前先要有效 QQ 码；只用 QQ 不满足实名要求 |
 | 短信验证码 | 本站生成并校验，阿里云只下发 | 用 dypns 的 `##code##` 与 CheckSmsVerifyCode 可省本地表，但错误次数、用途与申请人绑定不受我们控制，且境外号码走另一个产品 |
 | 登录状态 | JWT sid + Redis 多设备索引，兼容旧无 sid token | 完全无状态 token 简单，但无法按设备撤销 |
 | Redis 故障 | JWT 合法时继续认证，记录降级 | 故障时拒绝更严格，但会影响所有登录用户；当前行为有已撤销 token 暂时有效的取舍 |

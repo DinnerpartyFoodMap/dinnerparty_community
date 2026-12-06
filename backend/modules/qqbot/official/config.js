@@ -18,7 +18,10 @@ function load(env = process.env) {
         publicApiUrl: normalizePublicWebUrl(env.QQ_BOT_PUBLIC_API_URL).url,
         groups,
         commandGroupIds: mapped(env.QQ_OFFICIAL_COMMAND_GROUP_IDS),
-        verifyGroupIds: mapped(env.QQ_OFFICIAL_VERIFY_GROUP_IDS),
+        // /验证 and /找回密码 are answered in the whitelist source groups, so passing the
+        // group check stands in for the whitelist at registration.
+        verifyGroupIds: mapped(env.QQ_BOT_SYNC_GROUP_IDS),
+        legacyVerifyGroupIds: !!String(env.QQ_OFFICIAL_VERIFY_GROUP_IDS || '').trim(),
         napcatMatch: ['observe', 'on'].includes(napcatMatch) ? napcatMatch : 'off',
         groupLabel: String(env.QQ_OFFICIAL_VERIFY_GROUP_LABEL || '').trim() || '饭联验证群'
     };

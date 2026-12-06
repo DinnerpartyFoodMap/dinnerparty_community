@@ -34,6 +34,14 @@ function startOfficialBot({ settings = config.get(), createClient = (options) =>
     let timer;
     try {
         if (!settings.appId || !settings.appSecret) throw new Error('官方机器人缺少配置');
+        if (settings.legacyVerifyGroupIds) {
+            logger.warn('QQ_OFFICIAL_VERIFY_GROUP_IDS 已不再读取，验证群改用 QQ_BOT_SYNC_GROUP_IDS', {
+                event: 'qqbot.official.verify_groups_legacy_env' });
+        }
+        if (!settings.verifyGroupIds.length) {
+            logger.warn('没有验证群：QQ_BOT_SYNC_GROUP_IDS 里的群都不在 QQ_OFFICIAL_GROUP_MAP 中，群内验证不可用', {
+                event: 'qqbot.official.no_verify_groups' });
+        }
         client = createClient({ appId: settings.appId, appSecret: settings.appSecret, logger });
         napcatMatch.configure({
             mode: settings.napcatMatch, groupIds: [...settings.commandGroupIds, ...settings.verifyGroupIds],

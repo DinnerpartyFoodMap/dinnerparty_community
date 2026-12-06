@@ -615,6 +615,44 @@ const checks = [
         assert.equal(me.user.qq_bot_bound, true);
     }),
 
+    check('群内验证注册不查白名单：配对自动绑定（不写白名单）的 QQ 可发短信并注册', async () => {
+        const qq = '479101';
+        const openid = 'auto-match-479101';
+        const actor = { openid, groupId: GROUP_ID, groupOpenid: GROUP_OPENID, nickname: '配对住民', via: 'command' };
+        assert.equal(bindings.bindByMatch(actor, qq).outcome, 'bound');
+        const inWhitelist = () => sql.prepare('SELECT COUNT(*) AS n FROM QQWhitelist WHERE qq = ?').get(qq).n;
+        assert.equal(inWhitelist(), 0);
+        const challenge = requireOk(await issue(qq));
+        await sendGroupMessage(openid, challenge.command);
+        assert.equal(lastText(), bindings.COPY.verified);
+        const verified = requireOk(await poll(challenge));
+        const phone = '13900009101';
+        requireOk(await call('POST', '/users/phone-code', { body: { qq, verificationCode: verified.verificationCode, phone } }));
+        const registered = await call('POST', '/users/register', {
+            body: { username: '配对注册住民', password: 'secret-1', qq, verificationCode: verified.verificationCode,
+                phone, phoneCode: smsSent[smsSent.length - 1].code }
+        });
+        assert.equal(registered.status, 201, JSON.stringify(registered.body));
+        assert.equal(inWhitelist(), 0, '注册不补写白名单');
+    }),
+
+    check('NapCat 私信码仍查白名单：发码后移出白名单 → 发短信和注册都返回不在白名单', async () => {
+        const qq = '479201';
+        sql.prepare('INSERT OR IGNORE INTO QQWhitelist (qq) VALUES (?)').run(qq);
+        napcatClient.members[GROUP_ID].add(qq);
+        requireOk(await call('POST', '/users/verification-code', { body: { qq, purpose: 'register' } }));
+        const code = /注册验证码：(\d{6})/.exec(napcatClient.lastText())[1];
+        sql.prepare('DELETE FROM QQWhitelist WHERE qq = ?').run(qq);
+        const sms = await call('POST', '/users/phone-code', { body: { qq, verificationCode: code, phone: '13900009201' } });
+        assert.equal(sms.status, 400);
+        assert.match(sms.body.error, /白名单/);
+        const registered = await call('POST', '/users/register', {
+            body: { username: '私信码住民', password: 'secret-1', qq, verificationCode: code }
+        });
+        assert.equal(registered.status, 400);
+        assert.match(registered.body.error, /白名单/);
+    }),
+
     check('后台读取绑定列表：未登录 401、无权限 403、筛选参数校验', async () => {
         const normal = insertUser({ username: '普通住民列表' });
         const komachi = insertUser({ username: 'KOMACHI列表', adminLevel: 'KOMACHI' });
@@ -746,7 +784,7 @@ async function main() {
         QQ_OFFICIAL_APP_SECRET: 'fixture-secret',
         QQ_OFFICIAL_GROUP_MAP: `${GROUP_ID}:${GROUP_OPENID}`,
         QQ_OFFICIAL_COMMAND_GROUP_IDS: GROUP_ID,
-        QQ_OFFICIAL_VERIFY_GROUP_IDS: GROUP_ID,
+        QQ_BOT_SYNC_GROUP_IDS: GROUP_ID,
         QQ_OFFICIAL_VERIFY_GROUP_LABEL: GROUP_LABEL
     });
     officialConfig.setForTesting(settings);

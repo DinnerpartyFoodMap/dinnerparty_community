@@ -303,7 +303,7 @@ async function main() {
         const poll = (c, method = 'GET', pollToken = c.pollToken) => call(method, `${challengePath}/${c.challengeId}`, { pollToken });
         process.env.QQ_BOT_PUSH_TRANSPORT = 'napcat';
         const settings = officialConfig.load({ QQ_OFFICIAL_ENABLED: 'true', QQ_OFFICIAL_APP_ID: 'fixture', QQ_OFFICIAL_APP_SECRET: 'fixture',
-            QQ_OFFICIAL_GROUP_MAP: `${GROUP_A}:fixture-group`, QQ_OFFICIAL_VERIFY_GROUP_IDS: GROUP_A });
+            QQ_OFFICIAL_GROUP_MAP: `${GROUP_A}:fixture-group`, QQ_BOT_SYNC_GROUP_IDS: GROUP_A });
         officialConfig.setForTesting(settings);
         assert.deepEqual([(await issue('450001')).status, (await issue('450001')).body.code], [503, 'group_verify_unavailable']);
         assert.equal((await issue('200001')).body.code, 'qq_already_bound');

@@ -484,7 +484,7 @@ async function main() {
         QQ_OFFICIAL_APP_SECRET: 'fixture-secret',
         QQ_OFFICIAL_GROUP_MAP: `${GROUP_ID}:${GROUP_OPENID}`,
         QQ_OFFICIAL_COMMAND_GROUP_IDS: GROUP_ID,
-        QQ_OFFICIAL_VERIFY_GROUP_IDS: GROUP_ID,
+        QQ_BOT_SYNC_GROUP_IDS: GROUP_ID,
         QQ_OFFICIAL_VERIFY_GROUP_LABEL: '饭联验证群'
     });
     officialConfig.setForTesting(settings);
