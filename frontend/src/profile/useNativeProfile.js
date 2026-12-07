@@ -310,6 +310,8 @@ export default function useNativeProfile({
             }
             if (type === 'chooseCompanion') {
                 const state = await saveActiveCompanion(backendUrl, latest.current.token, values.id);
+                // 性格每个角色一份：先读新角色的时间线，再通知角色变了（下面的 companionKey 会把 roomRef 推给原生）
+                await loadRoom();
                 latest.current.onCompanionUpdate?.(state);
                 latest.current = { ...latest.current, companion: state };
                 return { ok: true, companion: companionView() };

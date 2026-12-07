@@ -1,10 +1,10 @@
-const { createHash } = require('node:crypto');
 const { beijingClock } = require('../../../infrastructure/beijingClock');
 const { DEFAULT_COMPANION_ID, getCompanionState } = require('../../skins/services/companionState');
 const { findPack } = require('../../skins/services/resourcePacks');
 const { isBanActive } = require('../../accounts/services/userAccess');
 const { loadCorpus } = require('./roomCorpus');
 const { inferTags, defaultQuirks, normalizeSheet } = require('./roomTraits');
+const { rolePreset, personality, composeSheet, hashSheet, roleBaseline, effectivePersona, samePersonality } = require('./roomPersona');
 const { DEFAULT_ROLE_NAME } = require('./roomNames');
 const { RoomError, roomNotFound } = require('./roomErrors');
 const { refreshToday } = require('./roomDay');
@@ -15,9 +15,8 @@ const { checkNameContent } = require('../../accounts/services/nameModeration');
 const TEXT_SAVE_LIMIT = 10;
 const pendingInference = new WeakMap();
 
-function defaultRoleName(database, userId) {
-    const { active } = getCompanionState(userId, database);
-    return active === DEFAULT_COMPANION_ID ? DEFAULT_ROLE_NAME : findPack('companion', active)?.name ?? DEFAULT_ROLE_NAME;
+function defaultRoleName(database, userId, role = getCompanionState(userId, database).active) {
+    return role === DEFAULT_COMPANION_ID ? DEFAULT_ROLE_NAME : findPack('companion', role)?.name ?? DEFAULT_ROLE_NAME;
 }
 
 function readProfile(database, userId) {
@@ -31,6 +30,11 @@ function assertWritable(database, userId, now) {
     if (isBanActive(user, new Date(now))) throw new RoomError(403, 'AUTH_USER_BANNED', '通行凭证已受限，仅允许查看内容');
 }
 
+async function inferForDay(database, userId, now, day) {
+    const { tags, basis } = await inferTags(database, userId, { now });
+    return { day, tags: tags.map((tag) => ({ tag, basis: basis[tag] })) };
+}
+
 async function ensureInference(database, userId, now, day) {
     const cached = readProfile(database, userId)?.sheet.inferred;
     if (cached?.day >= day) return cached;
@@ -38,11 +42,10 @@ async function ensureInference(database, userId, now, day) {
     const pending = pendingInference.get(database);
     const key = JSON.stringify([userId, day]);
     if (pending.has(key)) return pending.get(key);
-    const work = inferTags(database, userId, { now }).then(({ tags, basis }) => database.transaction(() => {
+    const work = inferForDay(database, userId, now, day).then((inferred) => database.transaction(() => {
         if (!database.prepare('SELECT 1 FROM User WHERE id = ?').get(userId)) throw roomNotFound();
         const stored = readProfile(database, userId)?.sheet ?? {};
         if (stored.inferred?.day >= day) return stored.inferred;
-        const inferred = { day, tags: tags.map((tag) => ({ tag, basis: basis[tag] })) };
         database.prepare(`INSERT INTO RoomProfile (user_id, sheet, updated_at_ms) VALUES (?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET sheet = excluded.sheet`)
             .run(userId, JSON.stringify({ ...stored, inferred }), Number(now));
@@ -79,20 +82,27 @@ function settingsForWrite(database, userId, input, errors, { naming }) {
     return { visibility, meets: visibility === 'self' ? 0 : Number(meets), city };
 }
 
-function writeInput(database, userId, input, corpus, inferred, { previousName } = {}) {
+function writeRole(database, userId, input) {
+    const requestedRole = input?.role;
+    if (requestedRole !== undefined && typeof requestedRole !== 'string') {
+        throw new RoomError(400, 'room_invalid', '请检查角色卡和设置', ['角色须为字符串']);
+    }
+    const role = getCompanionState(userId, database).active;
+    if (requestedRole !== undefined && requestedRole !== role) {
+        throw new RoomError(409, 'room_role_changed', '角色已经切换，请重新打开编辑页');
+    }
+    return role;
+}
+
+function writeInput(database, userId, input, corpus, role, { inferred, previousName } = {}) {
     const naming = inferred !== undefined;
     const validBody = input && typeof input === 'object' && !Array.isArray(input);
     if (!validBody) throw new RoomError(400, 'room_invalid', '请检查角色卡和设置', ['请求须为对象']);
     const draft = naming ? { ...suggestedSheet(userId, inferred, corpus), name: input.name, answers: input.answers } : input.sheet;
-    const { sheet, errors } = normalizeSheet(draft, corpus, { defaultName: defaultRoleName(database, userId), previousName });
+    const { sheet, errors } = normalizeSheet(draft, corpus, { defaultName: defaultRoleName(database, userId, role), previousName });
     const settings = settingsForWrite(database, userId, input, errors, { naming });
     if (errors.length) throw new RoomError(400, 'room_invalid', '请检查角色卡和设置', errors);
     return { sheet, ...settings };
-}
-
-function hashSheet(sheet) {
-    const answers = Object.fromEntries(Object.entries(sheet.answers).sort(([a], [b]) => a.localeCompare(b)));
-    return createHash('sha256').update(JSON.stringify({ ...sheet, answers })).digest('hex');
 }
 
 function textSavesLeft(database, userId, day) {
@@ -106,7 +116,11 @@ async function getMe(database, userId, { now = Date.now() } = {}) {
     const inferred = await ensureInference(database, userId, now, day);
     const row = readProfile(database, userId);
     if (!row) throw roomNotFound();
-    const { inferred: _cached, ...sheet } = row.sheet;
+    const role = getCompanionState(userId, database).active;
+    const defaultName = defaultRoleName(database, userId, role);
+    const preset = rolePreset(role, corpus);
+    const stored = row.enabled ? row.sheet : suggestedSheet(userId, inferred, corpus);
+    const { sheet } = effectivePersona(stored, row.sheet_hash, role, preset);
     const { groups, exclusive } = corpus.tags;
     return {
         named: Boolean(row.enabled),
@@ -114,9 +128,11 @@ async function getMe(database, userId, { now = Date.now() } = {}) {
             visibility: row.visibility,
             meets: row.meets,
             city: row.enabled ? row.city : lastCity(database, userId),
-            sheet: row.enabled ? sheet : suggestedSheet(userId, inferred, corpus)
+            sheet
         },
-        default_name: defaultRoleName(database, userId),
+        default_name: defaultName,
+        role,
+        preset: preset ? { name: defaultName, tags: preset.tags, answers: preset.answers, quirks: preset.quirks } : null,
         suggestions: { tags: inferred.tags },
         tags: { groups, exclusive },
         quirks: corpus.quirks.map(({ id, name, fits }) => ({ id, name, fits })),
@@ -134,22 +150,43 @@ async function getMe(database, userId, { now = Date.now() } = {}) {
 
 async function nameRoom(database, userId, input, { now = Date.now() } = {}) {
     const alreadyNamed = () => new RoomError(409, 'room_already_named', '小伙伴已经入住');
-    if (readProfile(database, userId)?.enabled) throw alreadyNamed();
+    const role = writeRole(database, userId, input);
+    const startingRow = readProfile(database, userId);
+    if (startingRow?.enabled) throw alreadyNamed();
     const { day } = beijingClock(new Date(now));
     const corpus = loadCorpus();
     assertWritable(database, userId, now);
-    const checkedName = await checkCompanionName(writeInput(database, userId, input, corpus, { tags: [] }).sheet.name, userId);
-    const inferred = await ensureInference(database, userId, now, day);
+    const draft = writeInput(database, userId, input, corpus, role, { inferred: { tags: [] } });
+    const checkedName = await checkCompanionName(draft.sheet.name, userId);
+    const cached = startingRow?.sheet.inferred;
+    const inferred = cached?.day >= day ? cached : await inferForDay(database, userId, now, day);
     const result = database.transaction(() => {
         assertWritable(database, userId, now);
+        const role = writeRole(database, userId, input);
         const row = readProfile(database, userId);
-        if (!row) throw roomNotFound();
-        if (row.enabled) throw alreadyNamed();
-        const { sheet, visibility, meets, city } = writeInput(database, userId, input, corpus, row.sheet.inferred ?? inferred);
-        database.prepare(`UPDATE RoomProfile SET enabled = 1, visibility = ?, meets = ?, city = ?, sheet = ?,
-            sheet_hash = ?, named_at_ms = ?, named_day = ?, updated_at_ms = ? WHERE user_id = ?`)
-            .run(visibility, meets, city, JSON.stringify({ ...sheet, inferred: row.sheet.inferred ?? inferred }),
-                hashSheet(sheet), Number(now), day, Number(now), userId);
+        if (row?.enabled) throw alreadyNamed();
+        const latest = row?.sheet.inferred;
+        const inference = latest?.day >= inferred.day ? latest : inferred;
+        const { sheet: draft, visibility, meets, city } = writeInput(database, userId, input, corpus, role, { inferred: inference });
+        const preset = rolePreset(role, corpus);
+        const top = preset ? { ...draft, answers: {} } : draft;
+        let roles = row?.sheet.roles;
+        if (preset) {
+            const traits = { ...preset, answers: { ...preset.answers, ...draft.answers } };
+            roles = { ...roles };
+            if (samePersonality(traits, preset)) delete roles[role];
+            else roles[role] = traits;
+        }
+        const stored = { ...top, inferred: inference, ...(roles && Object.keys(roles).length ? { roles } : {}) };
+        const topHash = hashSheet(top);
+        const { sheet } = effectivePersona(stored, topHash, role, preset);
+        database.prepare(`INSERT INTO RoomProfile
+            (user_id, enabled, visibility, meets, city, sheet, sheet_hash, named_at_ms, named_day, updated_at_ms)
+            VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET enabled = 1, visibility = excluded.visibility, meets = excluded.meets,
+                city = excluded.city, sheet = excluded.sheet, sheet_hash = excluded.sheet_hash,
+                named_at_ms = excluded.named_at_ms, named_day = excluded.named_day, updated_at_ms = excluded.updated_at_ms`)
+            .run(userId, visibility, meets, city, JSON.stringify(stored), topHash, Number(now), day, Number(now));
         syncTexts(database, userId, sheet, now, { checkedName: checkedName.checked ? sheet.name : null });
         return { named: true, profile: { visibility, meets, city, sheet }, text_saves_left: textSavesLeft(database, userId, day) };
     }).immediate();
@@ -171,10 +208,11 @@ async function checkCompanionName(name, userId) {
 
 /** PUT /me：名字改了先做内容检查，再保存（saveProfile 里格式和其余字段照常校验） */
 async function saveProfileChecked(database, userId, input, { now = Date.now() } = {}) {
+    const role = writeRole(database, userId, input);
     const row = readProfile(database, userId);
     let checkedName = null;
     if (row?.enabled) {
-        const { sheet } = writeInput(database, userId, input, loadCorpus(), undefined, { previousName: row.sheet.name });
+        const { sheet } = writeInput(database, userId, input, loadCorpus(), role, { previousName: row.sheet.name });
         if (sheet.name !== row.sheet.name) {
             const result = await checkCompanionName(sheet.name, userId);
             if (result.checked) checkedName = result.name;
@@ -189,11 +227,36 @@ function saveProfile(database, userId, input, { now = Date.now(), checkedName = 
     const corpus = loadCorpus();
     const result = database.transaction(() => {
         assertWritable(database, userId, now);
+        const role = writeRole(database, userId, input);
         const row = readProfile(database, userId);
         if (!row?.enabled) throw new RoomError(409, 'room_not_named', '请先给小伙伴起名');
-        const { sheet, visibility, meets, city } = writeInput(database, userId, input, corpus, undefined, { previousName: row.sheet.name });
-        if (!sheet.quirks.length) sheet.quirks = defaultQuirks(userId, sheet.tags, corpus);
+        const { sheet: draft, visibility, meets, city } = writeInput(database, userId, input, corpus, role, { previousName: row.sheet.name });
         const old = row.sheet;
+        const preset = rolePreset(role, corpus);
+        const oldPersona = effectivePersona(old, row.sheet_hash, role, preset);
+        const traits = personality(draft);
+        let topTraits = traits;
+        let roles = old.roles;
+        const fillQuirks = () => {
+            if (!traits.quirks.length) traits.quirks = defaultQuirks(userId, traits.tags, corpus);
+        };
+        if (role === DEFAULT_COMPANION_ID) fillQuirks();
+        else {
+            topTraits = personality(old);
+            if (samePersonality(traits, roleBaseline(old, preset))) {
+                if (roles && Object.hasOwn(roles, role)) {
+                    roles = { ...roles };
+                    delete roles[role];
+                }
+            } else {
+                fillQuirks();
+                roles = { ...roles, [role]: traits };
+            }
+        }
+        const top = composeSheet(draft, topTraits);
+        const topHash = hashSheet(top);
+        const stored = { ...top, inferred: old.inferred, ...(roles ? { roles } : {}) };
+        const { sheet, sheetHash } = effectivePersona(stored, topHash, role, preset);
         const textChanged = old.name !== sheet.name || JSON.stringify(old.sayings) !== JSON.stringify(sheet.sayings);
         if (textChanged) {
             const quota = database.prepare(`INSERT INTO RoomTextQuota (user_id, day, count) VALUES (?, ?, 1)
@@ -201,16 +264,15 @@ function saveProfile(database, userId, input, { now = Date.now(), checkedName = 
                 .run(userId, clock.day, TEXT_SAVE_LIMIT);
             if (!quota.changes) throw new RoomError(429, 'room_text_limit', '今天修改名字或口头禅的次数已用完');
         }
-        const sheetHash = hashSheet(sheet);
         database.prepare(`UPDATE RoomProfile SET visibility = ?, meets = ?, city = ?, sheet = ?,
             sheet_hash = ?, updated_at_ms = ? WHERE user_id = ?`)
-            .run(visibility, meets, city, JSON.stringify({ ...sheet, inferred: old.inferred }), sheetHash, Number(now), userId);
+            .run(visibility, meets, city, JSON.stringify(stored), topHash, Number(now), userId);
         syncTexts(database, userId, sheet, now, { checkedName });
         if (row.meets && !meets || row.visibility !== visibility && visibility === 'self' || city !== row.city) {
             cancelFutureMeets(database, userId, now);
         }
-        if (sheetHash !== row.sheet_hash || city !== row.city) {
-            refreshToday(database, { userId, profile: { ...row, city, sheet_hash: sheetHash }, sheet, clock, now, corpus });
+        if (sheetHash !== oldPersona.sheetHash || city !== row.city) {
+            refreshToday(database, { userId, profile: { ...row, city }, sheet, sheetHash, clock, now, corpus });
         }
         return { named: true, profile: { visibility, meets, city, sheet }, text_saves_left: textSavesLeft(database, userId, clock.day) };
     }).immediate();
@@ -222,18 +284,20 @@ function clearTexts(database, userId, now = Date.now()) {
     const row = readProfile(database, userId);
     if (!row?.enabled) throw roomNotFound();
     const clock = beijingClock(new Date(now));
-    const sheet = { ...row.sheet, sayings: [] };
-    const { inferred, ...publicSheet } = sheet;
-    const sheetHash = hashSheet(publicSheet);
+    const corpus = loadCorpus();
+    const role = getCompanionState(userId, database).active;
+    const stored = { ...row.sheet, sayings: [] };
+    const topHash = hashSheet(composeSheet(stored, personality(stored)));
+    const { sheet, sheetHash } = effectivePersona(stored, topHash, role, rolePreset(role, corpus));
     database.prepare('UPDATE RoomProfile SET sheet = ?, sheet_hash = ?, updated_at_ms = ? WHERE user_id = ?')
-        .run(JSON.stringify({ ...publicSheet, inferred }), sheetHash, now, userId);
+        .run(JSON.stringify(stored), topHash, now, userId);
     database.prepare("DELETE FROM RoomText WHERE user_id = ? AND substr(field, 1, 7) = 'saying:'").run(userId);
     database.prepare(`INSERT INTO RoomText (user_id, field, value, status, report, updated_at_ms)
         VALUES (?, 'name', ?, 'self_only', '管理员清空', ?) ON CONFLICT(user_id, field) DO UPDATE SET
         value = excluded.value, status = excluded.status, report = excluded.report, updated_at_ms = excluded.updated_at_ms`)
         .run(userId, sheet.name, now);
     database.prepare('DELETE FROM RoomDay WHERE user_id = ? AND day > ?').run(userId, clock.day);
-    refreshToday(database, { userId, profile: { ...row, sheet_hash: sheetHash }, sheet, clock, now, corpus: loadCorpus() });
+    refreshToday(database, { userId, profile: row, sheet, sheetHash, clock, now, corpus });
 }
 
 module.exports = { DEFAULT_ROLE_NAME, defaultRoleName, getMe, nameRoom, saveProfile, saveProfileChecked, clearTexts };

@@ -15,7 +15,7 @@ export default function NativeProfileHost(props) {
     return <>
         <RoomNameFlow {...shared} open={!!editor.open && editor.mode === 'name'}
             onClose={() => finishRoomEditor(null)} onNamed={() => finishRoomEditor('named')} />
-        <RoomSheetEditor {...shared} open={!!editor.open && editor.mode === 'edit'}
+        <RoomSheetEditor {...shared} multiRole={!!props.companion?.owned?.length} open={!!editor.open && editor.mode === 'edit'}
             onClose={() => finishRoomEditor(null)} onSaved={() => finishRoomEditor('saved')} />
     </>;
 }

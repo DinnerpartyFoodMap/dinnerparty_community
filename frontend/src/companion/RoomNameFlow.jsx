@@ -4,6 +4,7 @@ import Button from '../components/primitives/Button';
 import Segmented from '../components/forms/Segmented';
 import SelectInput from '../components/forms/SelectInput';
 import TextInput from '../components/forms/TextInput';
+import { useTips } from '../components/feedback/Tips';
 import { t } from '../i18n';
 import { nameRoom } from './roomApi';
 import { roomNameError } from './roomViewModel';
@@ -52,11 +53,16 @@ export function RoomQuizQuestion({ item, name, value, onChange, disabled }) {
 
 /**
  * 起名（入住）：名字 → 谁能看到 → 前 6 道题（可跳过、可以“以后再答”）。一次提交 POST /api/rooms/me/name。
- * me 是 GET /api/rooms/me；已经填了东西时关面板先确认。panel：覆盖面板的布局和动效（iOS 原生小伙伴页底下打开时全屏、短渐变）。
+ * me 是 GET /api/rooms/me；当前角色有预设（me.preset）时题目先按预设选好，只能换成别的选项，后端给没提交的题补预设。
+ * 已经填了东西时关面板先确认。panel：覆盖面板的布局和动效（iOS 原生小伙伴页底下打开时全屏、短渐变）。
  */
 export default function RoomNameFlow({ open, onClose, me, cities, backendUrl, token, onNamed, panel = null }) {
     const defaultName = me?.default_name || t('companion:defaultName');
     const quiz = (Array.isArray(me?.quiz) ? me.quiz : []).filter((item) => item.n <= MOVE_IN_QUESTIONS);
+    const presetAnswers = me?.preset?.answers || {};
+    const initialAnswers = Object.fromEntries(quiz.filter(({ situation }) => presetAnswers[situation])
+        .map(({ situation }) => [situation, presetAnswers[situation]]));
+    const showTip = useTips();
     const [step, setStep] = useState(0);
     const [name, setName] = useState('');
     const [audience, setAudience] = useState({ visibility: 'residents', meets: true, city: null });
@@ -68,12 +74,12 @@ export default function RoomNameFlow({ open, onClose, me, cities, backendUrl, to
 
     useEffect(() => {
         if (!open) return;
-        setStep(0); setName(''); setAnswers({}); setQuestion(0); setConfirmDiscard(false); setError('');
+        setStep(0); setName(''); setAnswers(initialAnswers); setQuestion(0); setConfirmDiscard(false); setError('');
         setAudience({ visibility: 'residents', meets: true, city: me?.profile?.city || null });
     }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const problem = roomNameError(name, defaultName);
-    const dirty = !!name.trim() || Object.keys(answers).length > 0 || step > 0;
+    const dirty = !!name.trim() || step > 0 || quiz.some(({ situation }) => answers[situation] !== initialAnswers[situation]);
     const close = () => {
         if (saving) return;
         if (dirty && !confirmDiscard) setConfirmDiscard(true);
@@ -86,11 +92,18 @@ export default function RoomNameFlow({ open, onClose, me, cities, backendUrl, to
         setError('');
         try {
             const result = await nameRoom(backendUrl, token, {
+                role: me?.role,
                 name: name.trim(), visibility: audience.visibility, meets: audience.visibility === 'self' ? false : audience.meets,
                 city: audience.city, answers
             });
             onNamed(result);
         } catch (failure) {
+            // 别的设备切了角色：题目是按另一个角色选的，关掉重新读
+            if (failure.code === 'room_role_changed') {
+                showTip(t('companion:room.roleChanged'));
+                onNamed(null);
+                return;
+            }
             setError(failure.message || t('companion:naming.failed'));
             // 名字没通过内容检查：回到起名那一步，改完名字再往后走（答过的题保留）
             if (failure.code === 'room_name_rejected') setStep(0);
@@ -134,14 +147,16 @@ export default function RoomNameFlow({ open, onClose, me, cities, backendUrl, to
             <RoomQuizQuestion item={item} name={name.trim()} value={answers[item.situation] || null} disabled={saving}
                 onChange={(value) => setAnswers((current) => {
                     const next = { ...current };
-                    if (value) next[item.situation] = value; else delete next[item.situation];
+                    const picked = value || presetAnswers[item.situation];
+                    if (picked) next[item.situation] = picked; else delete next[item.situation];
                     return next;
                 })} />
+            {presetAnswers[item.situation] && <p className="fm-room-form__hint">{t('companion:naming.presetHint', { role: defaultName })}</p>}
         </div> : null;
         footer = <>
             <Button variant="secondary" disabled={saving} onClick={() => (question ? setQuestion(question - 1) : setStep(1))}>
                 {t(question ? 'companion:naming.prevQuestion' : 'companion:naming.back')}</Button>
-            {!last && <Button variant="secondary" disabled={saving} onClick={() => setQuestion(question + 1)}>{t('companion:naming.skipQuestion')}</Button>}
+            {!last && !presetAnswers[item?.situation] && <Button variant="secondary" disabled={saving} onClick={() => setQuestion(question + 1)}>{t('companion:naming.skipQuestion')}</Button>}
             {last
                 ? <Button disabled={saving} onClick={finish}>{t(saving ? 'companion:naming.saving' : 'companion:naming.finish')}</Button>
                 : <Button disabled={saving || !answers[item?.situation]} onClick={() => setQuestion(question + 1)}>{t('companion:naming.next')}</Button>}

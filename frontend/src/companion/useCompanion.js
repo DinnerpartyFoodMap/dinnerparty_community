@@ -4,7 +4,9 @@ import { DEFAULT_COMPANION } from './defaultCompanion.js';
 
 export { DEFAULT_COMPANION } from './defaultCompanion.js';
 // fed_at 上次投喂、adopted_at 领养时间（底栏小伙伴的饿 / 饱，见 companionBehavior.js）
-const DEFAULT = { active: DEFAULT_COMPANION, satiety: 0, owned: [], fed_at: null, adopted_at: null };
+const DEFAULT = { active: DEFAULT_COMPANION, satiety: 0, owned: [], fed_at: null, adopted_at: null, preview: null };
+// 还不知道当前角色：不画任何角色，免得先出来饭桶再换成别的；读取失败时才用默认的饭桶
+const PENDING = { ...DEFAULT, pending: true };
 
 export function useCompanion(backendUrl, token) {
     const [data, setData] = useState(null);
@@ -21,7 +23,9 @@ export function useCompanion(backendUrl, token) {
             const current = ++generation.current;
             fetchCompanionState(backendUrl, token, { signal: controller.signal }).then((state) => {
                 if (!controller.signal.aborted && generation.current === current) setData({ token, state });
-            }).catch(() => {});
+            }).catch(() => {
+                if (!controller.signal.aborted) setData((known) => (known?.token === token ? known : { token, state: DEFAULT }));
+            });
         };
         refresh();
         window.addEventListener('foodmap:companion-fed', refresh);
@@ -33,5 +37,5 @@ export function useCompanion(backendUrl, token) {
         };
     }, [backendUrl, token]);
 
-    return { state: data?.token === token ? data.state : DEFAULT, update };
+    return { state: data?.token === token ? data.state : PENDING, update };
 }

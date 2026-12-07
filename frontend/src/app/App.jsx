@@ -18,6 +18,7 @@ import SkinSettings from "../settings/SkinSettings";
 import { saveMapSettings } from '../settings/mapSettings';
 import CompanionSettings from '../companion/CompanionSettings';
 import { useCompanion } from '../companion/useCompanion';
+import { companionVersion, loadCompanionPack } from '../companion/companionPack';
 import "../skins/packs";
 import "../skins/skin.css";
 import useSkinSession from "../skins/useSkinSession";
@@ -591,6 +592,11 @@ export default function App() {
     useSkinSession({ backendUrl: BACKEND_URL, token, userId: user ? user.id : null, pendingUserId: token && !user ? (decodeTokenPayload(token)?.id || null) : null });
     const companion = useCompanion(BACKEND_URL, token);
     const companionEnabled = user?.map_settings?.companion_enabled !== false;
+    // 额外角色的资源包先下载到本机：在 iOS 原生页切换角色后，回到地图时已经在手机里
+    const companionPackVersion = companionEnabled ? companionVersion(companion.state) : null;
+    useEffect(() => {
+        if (companionPackVersion) loadCompanionPack(BACKEND_URL, token, companion.state.active, { version: companionPackVersion }).catch(() => {});
+    }, [token, companion.state.active, companionPackVersion]);
     const setCompanionEnabled = async (enabled) => {
         const mapSettings = { ...user.map_settings, companion_enabled: enabled };
         const result = await saveMapSettings({ backendUrl: BACKEND_URL, token, mapSettings });
@@ -1246,7 +1252,7 @@ export default function App() {
                                 onRequireAuth={() => setShowAuth(true)}
                                 onOpenDinners={() => goPath('/dinners')}
                                 onOpenJourney={openJourney}
-                                companion={isAuth && showMapPage && !profileUserId && companionEnabled && user?.map_settings?.companion_roaming !== false ? companion.state : null}
+                                companion={isAuth && showMapPage && !profileUserId && companionEnabled && !companion.state.pending && user?.map_settings?.companion_roaming !== false ? companion.state : null}
                                 onOpenCompanion={openCompanionFromMap}
                                 onOpenAdmin={() => goPath('/admin')}
                                 onOpenPosterExport={() => {

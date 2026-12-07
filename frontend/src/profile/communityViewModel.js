@@ -306,7 +306,8 @@ export function buildCompanionViewModel(companion, { enabled = true } = {}) {
         satietyCount: satiety,
         satiety: t('companion:satiety', { count: satiety }),
         hint: t('companion:unlockHint'),
-        preview: isDefault ? DEFAULT_COMPANION_PREVIEW : '',
+        // 内置角色是安装包里的图，额外角色是资源包静态图的 https 地址
+        preview: isDefault ? DEFAULT_COMPANION_PREVIEW : String(state.preview || ''),
         labels: {
             title: t('companion:title'),
             enabled: t('companion:enabled'),

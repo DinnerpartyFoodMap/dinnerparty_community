@@ -1180,8 +1180,9 @@ final class NativeCompanionModel: ObservableObject {
     @Published private(set) var name = ""
     @Published private(set) var satiety = ""
     @Published private(set) var hint = ""
-    /// 内置角色的静态预览（安装包里的网页资源）；额外角色没有预览时用图标
+    /// 静态预览：内置角色是安装包里的网页资源，额外角色是资源包里的图（https 地址）；都没有时用图标
     @Published private(set) var preview: UIImage?
+    @Published private(set) var previewURL: URL?
     @Published private(set) var busy = false
     /// 饱食度上涨一次加一：页面上冒一颗爱心
     @Published private(set) var fedPulse = 0
@@ -1252,6 +1253,7 @@ final class NativeCompanionModel: ObservableObject {
         if path != previewPath {
             previewPath = path
             preview = NativeProfileImage.bundled(path)
+            previewURL = NativeProfileImage.httpsURL(path)
         }
         if let raw = object["room"] as? JSObject {
             room = NativeRoomSnapshot.parse(raw)
@@ -1364,7 +1366,7 @@ struct NativeOtherRoomSnapshot {
         value.ownerName = string("ownerName")
         value.bond = string("bond")
         value.tags = (object["tags"] as? JSArray ?? []).prefix(10).compactMap { $0 as? String }
-        value.quirks = (object["quirks"] as? JSArray ?? []).prefix(3).compactMap { $0 as? String }
+        value.quirks = (object["quirks"] as? JSArray ?? []).prefix(6).compactMap { $0 as? String }
         value.paused = string("paused")
         value.viewerId = string("viewerId")
         value.room = NativeRoomSnapshot.parse(object)
@@ -2770,6 +2772,12 @@ private struct NativeCompanionView: View {
         }
     }
 
+    private var previewFallback: some View {
+        Image(systemName: "pawprint.fill")
+            .font(.system(size: 56))
+            .foregroundStyle(session.secondary)
+    }
+
     private var room: some View {
         NativePageCard(padding: 16) {
             VStack(spacing: 10) {
@@ -2782,10 +2790,18 @@ private struct NativeCompanionView: View {
                             Image(uiImage: image)
                                 .resizable()
                                 .scaledToFit()
+                        } else if let url = model.previewURL {
+                            AsyncImage(url: url) { phase in
+                                if let image = phase.image {
+                                    image.resizable().scaledToFit()
+                                } else if phase.error != nil {
+                                    previewFallback
+                                } else {
+                                    ProgressView()
+                                }
+                            }
                         } else {
-                            Image(systemName: "pawprint.fill")
-                                .font(.system(size: 56))
-                                .foregroundStyle(session.secondary)
+                            previewFallback
                         }
                     }
                     .frame(width: 172, height: 172)
@@ -2798,7 +2814,7 @@ private struct NativeCompanionView: View {
                             .accessibilityLabel(Text(model.text("fed", "吃饱了一点！")))
                     }
                 }
-                .accessibilityHidden(model.preview == nil)
+                .accessibilityHidden(model.preview == nil && model.previewURL == nil)
                 Text(model.name)
                     .font(.headline)
                 Label(model.satiety, systemImage: "fork.knife")

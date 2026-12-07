@@ -14,7 +14,7 @@ const SETTINGS = Object.freeze({
     defaultQuirks: 2,
     matchingQuirkWeight: 3,
     tagMax: 10,
-    quirkMax: 3,
+    quirkMax: 6,
     sayingMax: 3,
     sayingLength: 8
 });
@@ -87,7 +87,7 @@ function normalizeSheet(input, corpus, { defaultName, previousName } = {}) {
     const quizzes = new Map(corpus.situations.filter((situation) => situation.quiz != null).map((situation) => [situation.id, situation]));
     let name = typeof input.name === 'string' ? input.name.trim() : '';
     if (defaultName !== undefined && previousName != null && name === previousName) {
-        errors.push(...validateName(input.name, defaultName));
+        errors.push(...validateName(input.name));
     } else if (defaultName !== undefined) {
         const checked = validateNewName(input.name, defaultName);
         errors.push(...checked.errors);
@@ -145,4 +145,4 @@ function normalizeSheet(input, corpus, { defaultName, previousName } = {}) {
     return { sheet: { name, tags, untagged, answers, quirks, sayings }, errors };
 }
 
-module.exports = { inferTagsFrom, inferTags, defaultQuirks, normalizeSheet, activityStats, readActivityMinutes };
+module.exports = { SETTINGS, inferTagsFrom, inferTags, defaultQuirks, normalizeSheet, activityStats, readActivityMinutes };

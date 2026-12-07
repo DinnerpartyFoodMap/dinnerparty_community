@@ -17,7 +17,8 @@ Object.assign(process.env, {
     LOG_TO_FILE: 'false',
     LOG_TO_CONSOLE: 'false',
     ROOMS_AUDIENCE: 'all',
-    ROOM_TEXT_CHECK: 'false'
+    ROOM_TEXT_CHECK: 'false',
+    NAME_MODERATION_ENABLED: 'false'
 });
 require.cache[require.resolve('../../infrastructure/redis')] = { exports: { isReady: () => false } };
 
@@ -259,7 +260,7 @@ async function main() {
     assert.equal(avatarUrl(null), null);
     assert.equal(checkingDay(owner).owner.avatar, null, '内置角色没有大头照');
 
-    // 远程角色：时间线返回 24 小时授权，未拥有这个角色的查看者也能取图
+    // 远程角色：未拥有这个角色的查看者也能用时间线地址取图
     sql.prepare("INSERT INTO UserCompanion (user_id, companion_id, unlocked_time) VALUES (?, 'cat', '2026-01-01T00:00:00.000Z')").run(owner);
     sql.prepare("INSERT INTO CompanionSelection (user_id, companion_id) VALUES (?, 'cat')").run(owner);
     const remoteAvatar = checkingDay(viewer).owner.avatar;

@@ -168,7 +168,10 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
     const reimu = buildCompanionViewModel({ active: 'reimu', satiety: 0, owned: [{ id: 'reimu', name: '灵梦' }] }, { enabled: false });
     assert.equal(reimu.name, '灵梦');
     assert.equal(reimu.enabled, false);
-    assert.equal(reimu.preview, '');
+    assert.equal(reimu.preview, '', '资源包没有静态图时用图标');
+    const still = 'https://www.dinnerparty.cc/backend/api/skins/packs/avatar/grant';
+    assert.equal(buildCompanionViewModel({ active: 'reimu', preview: still, owned: [{ id: 'reimu', name: '灵梦' }] }).preview, still);
+    assert.equal(buildCompanionViewModel({ active: 'gone', preview: still, owned: [] }).preview, 'companions/dinnerparty-bot/preview.png', '回落到内置角色时用内置角色的图');
     assert.equal(buildCompanionViewModel({ active: 'gone', owned: [] }).active, 'stick-figure', 'unknown role falls back to the built-in one');
 }
 
@@ -561,6 +564,8 @@ assert.deepEqual(pickNativeProfileValues('setBlocked', { blocked: true, userId: 
     assert.ok(other.bond, '有熟悉程度时写出来');
     assert.deepEqual(other.tags, ['夜猫子']);
     assert.deepEqual(other.quirks, ['吃饭前洗手']);
+    const habits = Array.from({ length: 7 }, (_, index) => ({ id: `q${index}`, name: `习惯${index}` }));
+    assert.equal(buildOtherRoomNativeModel({ status: 'ready', day: { owner: { name: '阿栗', quirks: habits }, events: [] } }).quirks.length, 6, '小习惯最多 6 个');
     assert.ok(other.labels.report && other.labels.block && other.labels.blockConfirm);
     assert.deepEqual(other.rows.map((row) => row.kind), ['segment', 'group', 'event']);
     assert.ok(other.rows[1].title.includes('小满') && other.rows[1].title.includes('面馆'));

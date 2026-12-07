@@ -6,12 +6,12 @@ import TextInput from '../components/forms/TextInput';
 import { useTips } from '../components/feedback/Tips';
 import { t } from '../i18n';
 import { saveRoom } from './roomApi';
-import { roomNameError, roomTextStatus } from './roomViewModel';
+import { matchesRoomPreset, roomNameError, roomTextStatus } from './roomViewModel';
 import { RoomAudienceFields, RoomQuizQuestion } from './RoomNameFlow';
 import { PANEL_BODY } from './roomPanel';
 
 const MAX_TAGS = 10;
-const MAX_QUIRKS = 3;
+const MAX_QUIRKS = 6;
 const MAX_SAYINGS = 3;
 
 function initialForm(me) {
@@ -37,9 +37,10 @@ const sayingOk = (text) => {
 
 /**
  * 编辑性格（全屏面板）：名字、标签、20 道题、小习惯、口头禅、谁能看到。保存 PUT /api/rooms/me；
- * 有未保存的修改时关面板先确认。panel：覆盖面板的动效（iOS 原生小伙伴页底下打开时只做短渐变）。
+ * 有未保存的修改时关面板先确认。标签、题和小习惯每个角色一份，其余所有角色共用；multiRole（有额外角色）时标明。
+ * me.preset：当前角色的预设，和表单不同时可以换回。panel：覆盖面板的动效（iOS 原生小伙伴页底下打开时只做短渐变）。
  */
-export default function RoomSheetEditor({ open, onClose, me, cities, backendUrl, token, onSaved, panel = null }) {
+export default function RoomSheetEditor({ open, onClose, me, cities, backendUrl, token, onSaved, multiRole = false, panel = null }) {
     const showTip = useTips();
     const [form, setForm] = useState(() => initialForm(me));
     const [initial, setInitial] = useState(() => JSON.stringify(initialForm(me)));
@@ -59,7 +60,9 @@ export default function RoomSheetEditor({ open, onClose, me, cities, backendUrl,
     const defaultName = me?.default_name || t('companion:defaultName');
     const groups = Array.isArray(me?.tags?.groups) ? me.tags.groups : [];
     const exclusive = Array.isArray(me?.tags?.exclusive) ? me.tags.exclusive : [];
-    const inferred = useMemo(() => new Set((me?.suggestions?.tags || []).map((item) => item.tag)), [me]);
+    const preset = me?.preset || null;
+    // 有预设的角色用自己的口味，不标“根据你的评价推测”
+    const inferred = useMemo(() => new Set(me?.preset ? [] : (me?.suggestions?.tags || []).map((item) => item.tag)), [me]);
     const dirty = JSON.stringify(form) !== initial;
     // 没改的旧名字只按旧规则检查（以前起的带表情的名字照样能保存）
     const nameProblem = roomNameError(form.name, defaultName, me?.profile?.sheet?.name ?? null);
@@ -108,29 +111,43 @@ export default function RoomSheetEditor({ open, onClose, me, cities, backendUrl,
         try {
             const { visibility, meets, city, ...sheet } = form;
             const result = await saveRoom(backendUrl, token, {
+                role: me?.role,
                 sheet: { ...sheet, name: sheet.name.trim(), sayings: sheet.sayings.map((text) => text.trim()) },
                 visibility, meets: visibility === 'self' ? false : meets, city
             });
             showTip(t('companion:editor.saved'));
             onSaved(result);
         } catch (failure) {
+            // 别的设备切了角色：这份表单是另一个角色的，存不了，关掉重新读
+            if (failure.code === 'room_role_changed') {
+                showTip(t('companion:room.roleChanged'));
+                onSaved(null);
+                return;
+            }
             setErrors(failure.errors?.length ? failure.errors : [failure.message || t('companion:editor.failed')]);
         } finally {
             setSaving(false);
         }
     }
 
+    const shared = multiRole ? <small>{t('companion:editor.shared')}</small> : null;
     const body = confirmDiscard
         ? <p className="fm-room-form__lead">{t('companion:editor.discardTitle')}</p>
         : <div className="fm-room-form fm-room-editor">
             <section>
-                <h3>{t('companion:editor.name')}</h3>
+                <h3>{t('companion:editor.name')} {shared}</h3>
                 <TextInput value={form.name} maxLength={40} aria-invalid={!!nameProblem || undefined}
                     onChange={(event) => patch({ name: event.target.value })} />
                 <p className="fm-room-form__hint">{nameProblem
                     ? t(`companion:naming.errors.${nameProblem.key}`, { ...nameProblem.values, name: defaultName })
                     : (nameStatus ? t(`companion:editor.nameStatus.${nameStatus}`, { name: defaultName }) : t('companion:naming.nameHint'))}</p>
             </section>
+            {(multiRole || preset) && <section>
+                <p className="fm-room-form__hint">{t('companion:editor.roleNote', { role: defaultName })}</p>
+                {preset && !matchesRoomPreset(form, preset) && <Button variant="secondary" size="sm" className="fm-room-editor__restore"
+                    onClick={() => patch({ tags: [...preset.tags], untagged: [], answers: { ...preset.answers }, quirks: [...preset.quirks] })}>
+                    {t('companion:editor.restorePreset', { role: defaultName })}</Button>}
+            </section>}
             <section>
                 <h3>{t('companion:editor.tags')} <small>{t('companion:editor.tagsHint')}</small></h3>
                 {groups.map((group) => <div key={group.id} className="fm-room-editor__group">
@@ -154,7 +171,7 @@ export default function RoomSheetEditor({ open, onClose, me, cities, backendUrl,
                     })} />)}
             </section>
             <section>
-                <h3>{t('companion:editor.quirks')}</h3>
+                <h3>{t('companion:editor.quirks')} <small>{t('companion:editor.quirksLimit')}</small></h3>
                 <div className="fm-room-editor__chips">
                     {(me?.quirks || []).map((quirk) => <Chip key={quirk.id} selected={form.quirks.includes(quirk.id)}
                         aria-pressed={form.quirks.includes(quirk.id)} onClick={() => toggleQuirk(quirk.id)}>{quirk.name}</Chip>)}
@@ -162,7 +179,7 @@ export default function RoomSheetEditor({ open, onClose, me, cities, backendUrl,
                 {!form.quirks.length && <p className="fm-room-form__hint">{t('companion:editor.quirksHint')}</p>}
             </section>
             <section>
-                <h3>{t('companion:editor.sayings')}</h3>
+                <h3>{t('companion:editor.sayings')} {shared}</h3>
                 {form.sayings.map((text, index) => <div key={index} className="fm-room-editor__saying">
                     <TextInput value={text} maxLength={16} placeholder={t('companion:editor.sayingPlaceholder')}
                         aria-invalid={!sayingOk(text) || undefined}
@@ -179,7 +196,7 @@ export default function RoomSheetEditor({ open, onClose, me, cities, backendUrl,
                     {t('companion:editor.textSavesLeft', { count: me.text_saves_left })}</p>}
             </section>
             <section>
-                <h3>{t('companion:naming.stepAudience')}</h3>
+                <h3>{t('companion:naming.stepAudience')} {shared}</h3>
                 <RoomAudienceFields visibility={form.visibility} meets={form.meets} city={form.city} cities={cities} onChange={patch} />
             </section>
         </div>;

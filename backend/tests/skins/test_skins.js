@@ -15,7 +15,37 @@ require.cache[require.resolve('../../infrastructure/redis')] = { exports: { isRe
 const { db, init } = require('../../infrastructure/database');
 const skins = require('../../modules/skins/services/skinService');
 const { feedCompanionSync } = require('../../modules/skins/services/companionState');
+const { avatarUrl, findPack, previewUrl, readAvatarGrant } = require('../../modules/skins/services/resourcePacks');
 let server;
+
+function testImageWindows(pack) {
+    const twelveHoursMs = 12 * 60 * 60 * 1000;
+    const realNow = Date.now;
+    const start = Math.floor(realNow() / twelveHoursMs) * twelveHoursMs;
+    let now;
+    Date.now = () => now;
+    try {
+        for (const imageUrl of [avatarUrl, previewUrl]) {
+            now = start;
+            const first = imageUrl(pack);
+            assert.ok(first);
+            const token = first.split('/').at(-1);
+            now = start + twelveHoursMs - 1;
+            assert.equal(imageUrl(pack), first);
+            const { iat, exp } = jwt.decode(token);
+            assert.equal(iat, start / 1000);
+            assert.equal(exp, (start + 2 * twelveHoursMs) / 1000);
+            assert.ok(exp * 1000 - now >= twelveHoursMs);
+            assert.equal(readAvatarGrant(token).exp, exp);
+            now += 1;
+            assert.notEqual(imageUrl(pack), first);
+            now = start + 2 * twelveHoursMs;
+            assert.equal(readAvatarGrant(token), null);
+        }
+    } finally {
+        Date.now = realNow;
+    }
+}
 
 async function main() {
     // A database from before skins: the legacy InviteCode table already holds registration codes.
@@ -142,12 +172,22 @@ async function main() {
     const companionFolder = path.join(process.env.RESOURCE_PACK_DIR, 'companion', 'fox', '1');
     fs.mkdirSync(companionFolder, { recursive: true });
     const companionCatalogPath = path.join(process.env.RESOURCE_PACK_DIR, 'catalog.json');
-    const companionCatalog = JSON.stringify({ companions: [{ id: 'fox', name: '小狐狸', version: '1', entry: 'fox.model3.json' }] });
-    fs.writeFileSync(companionCatalogPath, companionCatalog);
+    const fox = { id: 'fox', name: '小狐狸', version: '1', entry: 'fox.model3.json',
+        avatar: 'avatar.png', preview: 'preview.png', preset: { tags: ['爱看书'] } };
+    const catalog = (companions) => fs.writeFileSync(companionCatalogPath, JSON.stringify({ companions }));
+    catalog([fox]);
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    for (const filename of [fox.avatar, fox.preview, 'replacement.png']) {
+        fs.writeFileSync(path.join(companionFolder, filename), image);
+    }
+    testImageWindows(findPack('companion', 'fox'));
     fs.writeFileSync(path.join(companionFolder, 'fox.model3.json'), '{"Version":3}');
-    const initialCompanion = await request('/api/skins/companions/me', 'GET', null, 'alice');
+    const getCompanion = () => request('/api/skins/companions/me', 'GET', null, 'alice');
+    const select = (companion_id) => request('/api/skins/companions/active', 'PUT', { companion_id }, 'alice');
+    const initialCompanion = await getCompanion();
     assert.equal(initialCompanion.status, 200);
     assert.equal(initialCompanion.body.active, 'stick-figure');
+    assert.equal(initialCompanion.body.preview, null);
     assert.equal((await request('/api/skins/packs/companion/fox', 'GET', null, 'alice')).status, 403);
     const roleCode = await request('/admin/skin-codes', 'POST', { companion_id: 'fox' }, 'YUYUKO');
     assert.equal(roleCode.status, 200);
@@ -156,9 +196,57 @@ async function main() {
     assert.equal((await request('/api/skins/redeem', 'POST', { code }, 'alice')).status, 404);
     const role = await request('/api/skins/redeem-resource', 'POST', { code }, 'alice');
     assert.deepEqual([role.status, role.body.type, role.body.unlocked.id], [200, 'companion', 'fox']);
+    assert.equal(role.body.state.owned[0].version, fox.version);
     assert.equal((await request('/api/skins/redeem-resource', 'POST', { code }, 'alice')).body.already_owned, true);
     assert.equal((await request('/api/skins/redeem-resource', 'POST', { code }, 'bob')).body.reason, 'exhausted');
-    assert.equal((await request('/api/skins/companions/active', 'PUT', { companion_id: 'fox' }, 'alice')).body.active, 'fox');
+    const selected = await select('fox');
+    assert.equal(selected.body.active, 'fox');
+    assert.equal(selected.body.owned[0].version, fox.version);
+    const preview = selected.body.preview;
+    const previewToken = preview.split('/').at(-1);
+    assert.match(preview, /^\/api\/skins\/packs\/avatar\//);
+    const fileFor = (url) => jwt.decode(url.split('/').at(-1)).file;
+    const active = await getCompanion();
+    assert.equal(fileFor(active.body.preview), fox.preview);
+    assert.equal(active.body.owned[0].version, fox.version);
+    const repeatedRedemption = await request('/api/skins/redeem-resource', 'POST', { code }, 'alice');
+    assert.equal(fileFor(repeatedRedemption.body.state.preview), fox.preview);
+    assert.deepEqual(repeatedRedemption.body.unlocked, { id: fox.id, name: fox.name });
+    assert.ok(!JSON.stringify(repeatedRedemption.body).includes('preset'));
+    const requestedAt = Math.ceil(Date.now() / 1000);
+    const previewImage = await fetch(base + preview);
+    assert.equal(previewImage.status, 200);
+    assert.match(previewImage.headers.get('content-type'), /image\/png/);
+    assert.deepEqual(Buffer.from(await previewImage.arrayBuffer()), image);
+    const cacheAge = Number(previewImage.headers.get('cache-control').match(/^private, max-age=(\d+)$/)[1]);
+    const { exp } = jwt.decode(previewToken);
+    assert.ok(cacheAge >= exp - Math.ceil(Date.now() / 1000) && cacheAge <= exp - requestedAt);
+    assert.equal((await select('stick-figure')).body.preview, null);
+    assert.equal(fileFor((await select('fox')).body.preview), fox.preview);
+    assert.equal((await request(`/api/skins/packs/access/${previewToken}/fox.model3.json`)).status, 403);
+    const avatar = avatarUrl(findPack('companion', 'fox'));
+    for (const unavailable of [undefined, 'missing.png', 'fox.model3.json', '../preview.png']) {
+        catalog([{ ...fox, preview: unavailable }]);
+        const current = await getCompanion();
+        assert.equal(current.status, 200);
+        assert.equal(current.body.preview, null);
+    }
+    catalog([{ ...fox, preview: 'replacement.png' }]);
+    assert.equal((await fetch(base + preview)).status, 403);
+    assert.equal((await fetch(base + avatar)).status, 200);
+    const replacement = (await getCompanion()).body.preview;
+    assert.equal((await fetch(base + replacement)).status, 200);
+    const nextVersion = { ...fox, version: '2', preview: 'replacement.png' };
+    const nextFolder = path.join(process.env.RESOURCE_PACK_DIR, 'companion', 'fox', nextVersion.version);
+    fs.mkdirSync(nextFolder);
+    for (const filename of [nextVersion.preview, nextVersion.avatar]) fs.writeFileSync(path.join(nextFolder, filename), image);
+    catalog([nextVersion]);
+    const updated = await getCompanion();
+    assert.equal(updated.body.owned[0].version, nextVersion.version);
+    assert.equal((await fetch(base + updated.body.preview)).status, 200);
+    assert.equal((await fetch(base + replacement)).status, 403);
+    assert.equal((await fetch(base + avatar)).status, 403);
+    catalog([fox]);
     const grant = await request('/api/skins/packs/companion/fox', 'GET', null, 'alice');
     assert.equal(grant.status, 200);
     assert.equal(grant.body.version, '1');
@@ -169,14 +257,14 @@ async function main() {
     assert.equal((await request('/api/skins/packs/access/bogus/fox.model3.json')).status, 403);
 
     assert.deepEqual(feedCompanionSync(ids.alice), { active: 'fox', satiety: 1 });
-    fs.writeFileSync(companionCatalogPath, JSON.stringify({ companions: [] }));
+    catalog([]);
     const retired = await request('/api/skins/companions/me', 'GET', null, 'alice');
     assert.equal(retired.status, 200);
     const { adopted_at: retiredAdopted, ...retiredState } = retired.body;
-    assert.deepEqual(retiredState, { active: 'stick-figure', satiety: 0, fed_at: null, owned: [] });
+    assert.deepEqual(retiredState, { active: 'stick-figure', satiety: 0, fed_at: null, owned: [], preview: null });
     assert.match(retiredAdopted, /^\d{4}-\d{2}-\d{2}T/);
     assert.deepEqual(feedCompanionSync(ids.alice), { active: 'stick-figure', satiety: 1 });
-    fs.writeFileSync(companionCatalogPath, companionCatalog);
+    catalog([fox]);
     const restored = await request('/api/skins/companions/me', 'GET', null, 'alice');
     assert.equal(restored.body.active, 'fox');
     assert.equal(restored.body.satiety, 1);

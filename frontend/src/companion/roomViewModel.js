@@ -127,7 +127,8 @@ export function roomRefreshDelay(day, nowMinute) {
 /**
  * 名字的本地检查（后端同样的规则是准的，这里只为及时提示）：返回 { key, values }（companion:naming.errors 的键）或 null。
  * 新起或改过的名字用住民名同一套格式规则（auth/nameRules.js，不能用表情和特殊符号）；
- * previousName 是已保存的名字，没改时只按旧规则检查，以前起的带表情的名字照样能保存。
+ * previousName 是已保存的名字，没改时只按旧规则检查，以前起的带表情的名字照样能保存；
+ * 名字所有角色共用，没改时也不和当前角色的默认名比（给饭桶起名“灵梦”，切到灵梦后还能保存）。
  */
 export function roomNameError(value, defaultName, previousName = null) {
     let name = String(value || '').trim();
@@ -140,14 +141,24 @@ export function roomNameError(value, defaultName, previousName = null) {
             return { key: problem.key === 'tooLong' ? 'long' : problem.key, values: problem.values };
         }
         name = checked.value;
+        if (defaultName && name === defaultName) return { key: 'default', values: {} };
     } else {
         if (length > COMPANION_NAME_MAX_LENGTH) return { key: 'long', values: {} };
         // 旧规则：全是标点和数学、货币、修饰符号的不行；表情（So）算正常的字
         if (/^[\p{P}\p{Sm}\p{Sc}\p{Sk}\s]+$/u.test(name)) return { key: 'symbols', values: {} };
     }
-    if (defaultName && name === defaultName) return { key: 'default', values: {} };
     if (/https?:|www\.|\.(com|cn|net|org|cc|top|xyz)\b|\d{6,}|qq|微信|vx|wx|v信/i.test(name)) return { key: 'link', values: {} };
     return null;
+}
+
+const sameItems = (a, b) => a.length === b.length && a.every((item) => b.includes(item));
+
+/** 标签、问答、小习惯和角色的预设一样（不看先后顺序） */
+export function matchesRoomPreset({ tags = [], untagged = [], answers = {}, quirks = [] }, preset) {
+    if (!preset || untagged.length) return false;
+    const asked = Object.keys(answers);
+    return sameItems(tags, preset.tags || []) && sameItems(quirks, preset.quirks || [])
+        && sameItems(asked, Object.keys(preset.answers || {})) && asked.every((key) => answers[key] === preset.answers[key]);
 }
 
 /** 只要错误键（旧调用方式） */

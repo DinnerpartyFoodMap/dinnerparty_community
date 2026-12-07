@@ -2,10 +2,12 @@ const { setImmediate: yieldTurn } = require('node:timers/promises');
 const { beijingClock, currentMinute, daysBefore, DAY_MS, MINUTE_MS } = require('../../../infrastructure/beijingClock');
 const logger = require('../../../infrastructure/logger');
 const { isBanActive } = require('../../accounts/services/userAccess');
+const { getCompanionState } = require('../../skins/services/companionState');
 const { allowsRooms, isPaused, blockedEitherWay, readRoom } = require('./roomAccess');
 const { bondLevel, orderedUsers, readBond, readMeet } = require('./roomMeets');
 const { readDay, generateDay, scheduleCutoff, outingMinutes } = require('./roomDay');
 const { loadCorpus } = require('./roomCorpus');
+const { rolePreset, effectivePersona } = require('./roomPersona');
 const { readOutingPreference, slotWindow, tablePlacePicker, durationRange } = require('./roomOutings');
 const { pairRooms } = require('./roomPairing');
 const { createRng } = require('./roomRandom');
@@ -183,11 +185,13 @@ async function runSchedule(database, { day, now = Date.now() } = {}) {
     const consent = database.prepare('SELECT discovery FROM MapConsent WHERE user_id = ?');
     const currentRoom = (id) => {
         const room = readRoom(database, id);
-        return eligible(room, day, now) ? { ...room, userId: id, sheet: JSON.parse(room.sheet),
-            discovery: consent.get(id)?.discovery, vector: vectors.get(id) } : null;
+        if (!eligible(room, day, now)) return null;
+        const { active } = getCompanionState(id, database);
+        const persona = effectivePersona(JSON.parse(room.sheet), room.sheet_hash, active, rolePreset(active, corpus));
+        return { ...room, ...persona, userId: id, discovery: consent.get(id)?.discovery, vector: vectors.get(id) };
     };
     const generate = (room) => generateDay(database, { userId: room.userId, day, profile: room, sheet: room.sheet,
-        clock, now, corpus, stored: readDay(database, room.userId, day), scheduled: true });
+        sheetHash: room.sheetHash, clock, now, corpus, stored: readDay(database, room.userId, day), scheduled: true });
     const paired = new Set();
     const processPair = database.transaction(({ a: aId, b: bId, kind }) => {
         const a = currentRoom(aId);

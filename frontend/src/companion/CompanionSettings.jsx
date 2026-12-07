@@ -44,7 +44,7 @@ export default function CompanionSettings({ backendUrl, token, userId, companion
                 <p className="fm-companion-room__satiety" aria-live="polite">{t('companion:satiety', { count: companion.satiety })}</p>
                 <p>{t('companion:unlockHint')}</p>
             </section>
-            {userId && <CompanionRoom backendUrl={backendUrl} token={token} userId={userId} onOpenPlace={onOpenPlace}
+            {userId && <CompanionRoom backendUrl={backendUrl} token={token} userId={userId} role={companion.active} multiRole={roles.length > 1} onOpenPlace={onOpenPlace}
                 onOpenRoom={onOpenRoom} initialAction={initialRoomAction} />}
             <div className="fm-companion-room__choices" aria-label={t('companion:role')}>
                 {roles.map((role) => <Button key={role.id} variant={role.id === active.id ? 'primary' : 'secondary'}

@@ -1,7 +1,7 @@
 // 小伙伴时间线视图模型：分段、筛选、分组、“现在”、日期范围、刷新时机（RM 前端部分）。
 import assert from 'node:assert/strict';
 import {
-    roomClock, segmentOf, buildRoomTimeline, roomNowEvent, roomDayNavigation, roomRefreshDelay, roomEventLines, showsDuration, roomNameProblem, roomNameError,
+    roomClock, segmentOf, buildRoomTimeline, roomNowEvent, roomDayNavigation, roomRefreshDelay, roomEventLines, showsDuration, roomNameProblem, roomNameError, matchesRoomPreset,
     roomBondKey, roomFriends, roomTextProblems, roomTextStatus
 } from '../../../src/companion/roomViewModel.js';
 
@@ -79,6 +79,8 @@ assert.equal(roomNameProblem('Ｒｉｃｅ' + '团'.repeat(8), '饭桶'), null, 
 assert.equal(roomNameProblem('😀🍞', '饭桶', '😀🍞'), null, '旧名字里的表情不拦');
 assert.equal(roomNameProblem('……！', '饭桶', '……！'), 'symbols');
 assert.equal(roomNameProblem(' 饭桶 ', '饭桶'), 'default');
+assert.equal(roomNameProblem('灵梦', '灵梦', '灵梦'), null, '名字没改时不和切换后角色的默认名比');
+assert.equal(roomNameProblem('灵梦', '灵梦', '小满'), 'default', '改成默认名仍然不行');
 assert.equal(roomNameProblem('加我qq', '饭桶'), 'link');
 assert.equal(roomNameProblem('小满123456', '饭桶'), 'link');
 assert.equal(roomNameProblem('小满', '饭桶'), null);
@@ -116,5 +118,18 @@ assert.equal(roomTextStatus({ name: { status: 'checking' } }, 'name'), 'checking
 assert.equal(roomTextStatus({ name: { status: 'visible' } }, 'name'), null);
 assert.equal(roomTextStatus({ sayings: [{ text: '饿了', status: 'self_only' }] }, 'saying', '饿了'), 'self_only');
 assert.equal(roomTextStatus({ sayings: [{ text: '饿了', status: 'self_only' }] }, 'saying', '好吃'), null);
+
+// 编辑性格：和角色的预设一样时不显示“恢复预设”
+{
+    const preset = { name: '灵梦', tags: ['随缘', '果断'], answers: { 'outing.pick': 'eyes-shut', 'home.tidy': 'plain' }, quirks: ['tea-sky', 'humming'] };
+    const form = { tags: ['果断', '随缘'], untagged: [], answers: { 'home.tidy': 'plain', 'outing.pick': 'eyes-shut' }, quirks: ['humming', 'tea-sky'] };
+    assert.equal(matchesRoomPreset(form, preset), true, '先后顺序不同也算一样');
+    assert.equal(matchesRoomPreset({ ...form, tags: ['果断'] }, preset), false);
+    assert.equal(matchesRoomPreset({ ...form, quirks: ['humming', 'coin-jar'] }, preset), false);
+    assert.equal(matchesRoomPreset({ ...form, answers: { ...form.answers, 'home.tidy': 'shelf' } }, preset), false);
+    assert.equal(matchesRoomPreset({ ...form, answers: { 'home.tidy': 'plain' } }, preset), false);
+    assert.equal(matchesRoomPreset({ ...form, answers: { ...form.answers, 'home.alarm': 'plain' } }, preset), false);
+    assert.equal(matchesRoomPreset(form, null), false, '没有预设的角色');
+}
 
 console.log('Room view model tests passed.');

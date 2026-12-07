@@ -32,16 +32,25 @@ export function saveActiveSkin(backendUrl, token, skinId) {
     return request(backendUrl, token, '/api/skins/active', { method: 'PUT', body: { skin_id: skinId } });
 }
 
-export function redeemResourceCode(backendUrl, token, code) {
-    return request(backendUrl, token, '/api/skins/redeem-resource', { method: 'POST', body: { code } });
+/** 当前角色的全身静态图 preview：后端给站内路径，补上接口地址；内置角色和没有静态图的角色为 null */
+function withPreview(backendUrl, state) {
+    if (!state || typeof state !== 'object') return state;
+    const path = typeof state.preview === 'string' && state.preview.startsWith('/') ? state.preview : null;
+    return { ...state, preview: path && `${backendUrl}${path}` };
 }
 
-export function fetchCompanionState(backendUrl, token, options) {
-    return request(backendUrl, token, '/api/skins/companions/me', options);
+export async function redeemResourceCode(backendUrl, token, code) {
+    const result = await request(backendUrl, token, '/api/skins/redeem-resource', { method: 'POST', body: { code } });
+    return result.type === 'companion' ? { ...result, state: withPreview(backendUrl, result.state) } : result;
 }
 
-export function saveActiveCompanion(backendUrl, token, id) {
-    return request(backendUrl, token, '/api/skins/companions/active', { method: 'PUT', body: { companion_id: id } });
+/** { active, satiety, fed_at, adopted_at, owned, preview } */
+export async function fetchCompanionState(backendUrl, token, options) {
+    return withPreview(backendUrl, await request(backendUrl, token, '/api/skins/companions/me', options));
+}
+
+export async function saveActiveCompanion(backendUrl, token, id) {
+    return withPreview(backendUrl, await request(backendUrl, token, '/api/skins/companions/active', { method: 'PUT', body: { companion_id: id } }));
 }
 
 /** 资源包下载授权。返回的 base 是完整地址（后端给的是站内路径，线上后端在 /backend 下面） */

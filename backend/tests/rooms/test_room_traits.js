@@ -314,14 +314,14 @@ test('normalizeSheet：问答必须是已有问答情境和做法', () => {
     assert.equal(partial.errors.length, 1);
 });
 
-test('normalizeSheet：小习惯必须存在且最多 3 个', () => {
-    const firstFour = corpus.quirks.slice(0, 4).map((quirk) => quirk.id);
-    assert.deepEqual(normalizeSheet({ quirks: firstFour.slice(0, 3) }, corpus).errors, []);
-    assert.ok(normalizeSheet({ quirks: firstFour }, corpus).errors.some((error) => error.includes('最多 3 项')));
+test('normalizeSheet：小习惯必须存在且最多 6 个', () => {
+    const firstSeven = corpus.quirks.slice(0, 7).map((quirk) => quirk.id);
+    assert.deepEqual(normalizeSheet({ quirks: firstSeven.slice(0, 6) }, corpus).errors, []);
+    assert.ok(normalizeSheet({ quirks: firstSeven }, corpus).errors.some((error) => error.includes('最多 6 项')));
     assert.ok(normalizeSheet({ quirks: ['not-a-quirk'] }, corpus).errors.some((error) => error.includes('没有')));
-    const duplicate = normalizeSheet({ quirks: [firstFour[0], firstFour[0]] }, corpus);
+    const duplicate = normalizeSheet({ quirks: [firstSeven[0], firstSeven[0]] }, corpus);
     assert.deepEqual(duplicate.errors, []);
-    assert.deepEqual(duplicate.sheet.quirks, [firstFour[0]]);
+    assert.deepEqual(duplicate.sheet.quirks, [firstSeven[0]]);
 });
 
 test('normalizeSheet：口头禅最多 3 条、1 到 8 字且不含「」换行', () => {

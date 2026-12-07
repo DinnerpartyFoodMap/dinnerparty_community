@@ -10,6 +10,7 @@ const jwt = require('jsonwebtoken');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'foodmap-room-api-'));
 Object.assign(process.env, {
     DB_FILE: path.join(temp, 'test.sqlite'),
+    RESOURCE_PACK_DIR: path.join(temp, 'packs'),
     LOG_TO_FILE: 'false',
     LOG_TO_CONSOLE: 'false',
     ROOMS_AUDIENCE: 'all',
@@ -130,8 +131,8 @@ async function main() {
     assert.equal(meBefore.status, 200);
     assert.equal(meBefore.body.named, false);
     assert.equal(meBefore.body.default_name, '饭桶');
-    assert.deepEqual(Object.keys(meBefore.body).sort(), ['default_name', 'named', 'profile', 'quiz', 'quirks',
-        'suggestions', 'tags', 'text_saves_left', 'texts'].sort());
+    assert.deepEqual(Object.keys(meBefore.body).sort(), ['default_name', 'named', 'preset', 'profile', 'quiz', 'quirks',
+        'role', 'suggestions', 'tags', 'text_saves_left', 'texts'].sort());
     assert.equal(meBefore.body.profile.visibility, 'residents');
     assert.equal(meBefore.body.profile.meets, 1);
     assert.equal(meBefore.body.profile.city, null, '没有最近定位时城市为空');
@@ -211,7 +212,7 @@ async function main() {
     });
     const allowedTags = corpus.tags.groups.flatMap(({ tags }) => tags);
     const [exA, exB] = corpus.tags.exclusive[0];
-    const fourQuirks = corpus.quirks.slice(0, 4).map(({ id }) => id);
+    const sevenQuirks = corpus.quirks.slice(0, 7).map(({ id }) => id);
     const quiz = corpus.situations.find(({ quiz: n }) => n != null);
     const quizOption = quiz.variants.find(({ rare: isRare }) => !isRare);
     const badSheets = [
@@ -219,7 +220,7 @@ async function main() {
         { ...baseSheet, tags: [exA, exB] },
         { ...baseSheet, tags: allowedTags.slice(0, 11) },
         { ...baseSheet, tags: [allowedTags[0]], untagged: [allowedTags[0]] },
-        { ...baseSheet, quirks: fourQuirks },
+        { ...baseSheet, quirks: sevenQuirks },
         { ...baseSheet, quirks: ['没有这个小习惯'] },
         { ...baseSheet, sayings: ['一', '二', '三', '四'] },
         { ...baseSheet, sayings: ['一二三四五六七八九'] },
@@ -236,7 +237,7 @@ async function main() {
         assert.equal(res.body.code, 'room_invalid');
         assert.ok(res.body.errors.length);
     }
-    const validSheet = { ...baseSheet, tags: allowedTags.slice(0, 10), quirks: fourQuirks.slice(0, 3),
+    const validSheet = { ...baseSheet, tags: allowedTags.slice(0, 10), quirks: sevenQuirks.slice(0, 6),
         sayings: ['开饭', '好饿'], answers: { [quiz.id]: quizOption.id } };
     if (corpus.tags.exclusive.some(([a, b]) => validSheet.tags.includes(a) && validSheet.tags.includes(b))) {
         validSheet.tags = allowedTags.filter((tag) => !corpus.tags.exclusive.some(([a, b]) => tag === a || tag === b)).slice(0, 10);
@@ -442,6 +443,7 @@ async function main() {
     process.env.ROOMS_AUDIENCE = 'all';
 
     // ---- 名场面分页 ----
+    sql.prepare('DELETE FROM RoomMoment WHERE user_id = ?').run(ids.owner);
     const insertMoment = sql.prepare(`INSERT INTO RoomMoment (user_id, day, t, kind, event, created_at_ms)
         VALUES (?, ?, ?, 'rare', ?, 0)`);
     const makeMomentEvent = (t) => JSON.stringify({ type: 'home', start_min: t, end_min: t + 10, sid: 'home.read',

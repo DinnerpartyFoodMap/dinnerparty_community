@@ -180,5 +180,25 @@
   { "id": "pot-lid", "name": "锅盖留条缝", "fits": ["家常菜"], "hooks": [
     { "situation": "home.cook", "action": "{a}把锅盖留了一条缝", "sound": [], "detail": ["水汽顺着锅边流"] },
     { "situation": "home.dishes", "action": "{a}洗锅盖时多冲了两遍", "sound": [], "detail": ["边上全是油"] }
+  ] },
+  { "id": "tea-sky", "name": "端着茶看天", "fits": ["随缘"], "hooks": [
+    { "situation": "home.balcony", "icon": "drink", "action": "{a}端着茶坐在阳台看天", "sound": [], "detail": ["飞过去两只鸟", "杯子搁在栏杆上"] },
+    { "situation": "home.afternoon", "icon": "drink", "action": "{a}端着茶看了半天的云", "sound": [], "detail": ["茶喝完了还坐着"] },
+    { "situation": "outing.wait", "icon": "drink", "action": "{a}端着茶水看窗外的天", "sound": [], "detail": ["杯子见底了才放下"] }
+  ] },
+  { "id": "tea-again", "name": "茶叶反复泡", "fits": ["光盘"], "hooks": [
+    { "situation": "home.tea", "action": "{a}往旧茶叶里又添了水", "sound": [], "detail": ["颜色已经很淡了"] },
+    { "situation": "home.snack", "icon": "drink", "action": "{a}拿泡过的茶叶又冲了一杯配点心", "sound": [], "detail": ["点心先吃完了"] },
+    { "situation": "home.after-meal", "icon": "drink", "action": "{a}给喝过的茶叶续了热水", "sound": [], "detail": ["茶叶在杯底翻了个身", "第三泡了"] }
+  ] },
+  { "id": "coin-jar", "name": "硬币攒罐里", "fits": [], "hooks": [
+    { "situation": "home.lost", "action": "{a}趴在地上够沙发底下的硬币", "sound": ["「叮」"], "detail": ["够出来丢进了罐子"] },
+    { "situation": "home.desk", "action": "{a}把罐子里的硬币倒出来数", "sound": ["「十六、十七」"], "detail": ["数了两遍，十七枚"] },
+    { "situation": "outing.back", "action": "{a}进门先晃了晃硬币罐子", "sound": ["「哗啦」"], "detail": ["还是昨天那么多"] }
+  ] },
+  { "id": "sweep-door", "name": "扫门口", "fits": [], "hooks": [
+    { "situation": "home.errand", "icon": "clean", "action": "{a}下楼前把门口扫了一遍", "sound": ["「沙沙」"], "detail": ["叶子扫成一小堆"] },
+    { "situation": "home.package", "icon": "clean", "action": "{a}拿完快递顺手扫了门口", "sound": ["「沙沙」"], "detail": ["扫出来一张传单"] },
+    { "situation": "outing.leave", "icon": "clean", "action": "{a}出门前先扫了两下门口", "sound": ["「沙沙」"], "detail": ["扫帚靠回了墙边"] }
   ] }
 ]

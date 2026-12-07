@@ -57,8 +57,9 @@ export function MomentsPanel({ open, onClose, backendUrl, token, userId }) {
 /**
  * 自己的小伙伴：没起名时是起名卡片；起名后是名字、“现在”一行、时间线和名场面。
  * 接口没开放（ROOMS_AUDIENCE 关着，404）时什么都不渲染，页面保持原来的样子。
+ * role：当前角色，性格每个角色一份，切换后重新读角色卡和时间线。multiRole：有额外角色。
  */
-export default function CompanionRoom({ backendUrl, token, userId, onOpenPlace, onOpenRoom, initialAction = null }) {
+export default function CompanionRoom({ backendUrl, token, userId, role, multiRole = false, onOpenPlace, onOpenRoom, initialAction = null }) {
     const [me, setMe] = useState(null);
     const [unavailable, setUnavailable] = useState(false);
     const [day, setDay] = useState(null);
@@ -72,29 +73,38 @@ export default function CompanionRoom({ backendUrl, token, userId, onOpenPlace, 
     const [cities, setCities] = useState([]);
     const [neighbors, setNeighbors] = useState([]);
     const timer = useRef(0);
+    const latestMe = useRef(0);
+    const latestDay = useRef(0);
 
+    // 连着切角色时只用最后一次请求的结果
     const loadMe = useCallback(async () => {
+        const current = ++latestMe.current;
         try {
-            setMe(await fetchRoomMe(backendUrl, token));
+            const data = await fetchRoomMe(backendUrl, token);
+            if (latestMe.current === current) setMe(data);
         } catch (error) {
+            if (latestMe.current !== current) return;
             if (error.status === 404) setUnavailable(true);
             else setFailed(true);
         }
     }, [backendUrl, token]);
 
     const loadDay = useCallback(async (target) => {
+        const current = ++latestDay.current;
         try {
             const data = await fetchRoomDay(backendUrl, token, userId, target);
+            if (latestDay.current !== current) return;
             setDay(data);
             setFailed(false);
             if (data?.is_today) setToday(data.day);
         } catch (error) {
+            if (latestDay.current !== current) return;
             if (error.status === 404) setUnavailable(true);
             else setFailed(true);
         }
     }, [backendUrl, token, userId]);
 
-    useEffect(() => { void loadMe(); }, [loadMe]);
+    useEffect(() => { void loadMe(); }, [loadMe, role]);
     // 从 iOS 原生小伙伴页的“起名”“编辑”过来（?room=name|edit）：读到起名状态后直接打开对应表单，只打开一次
     const autoOpened = useRef(false);
     useEffect(() => {
@@ -103,7 +113,7 @@ export default function CompanionRoom({ backendUrl, token, userId, onOpenPlace, 
         if (initialAction === 'name' && !me.named) setNaming(true);
         if (initialAction === 'edit' && me.named) setEditing(true);
     }, [me, initialAction]);
-    useEffect(() => { if (me?.named) void loadDay(date); }, [me?.named, date, loadDay]);
+    useEffect(() => { if (me?.named) void loadDay(date); }, [me?.named, date, loadDay, role]);
     // 口味像你的小伙伴：起名后取一次（后端按查看者缓存），失败就不显示这一块
     useEffect(() => {
         if (!me?.named) return undefined;
@@ -138,7 +148,7 @@ export default function CompanionRoom({ backendUrl, token, userId, onOpenPlace, 
     const overlays = <>
         <RoomNameFlow open={naming} onClose={() => setNaming(false)} me={me} cities={cities} backendUrl={backendUrl} token={token}
             onNamed={() => { setNaming(false); setDate(null); void loadMe(); }} />
-        <RoomSheetEditor open={editing} onClose={() => setEditing(false)} me={me} cities={cities} backendUrl={backendUrl} token={token}
+        <RoomSheetEditor open={editing} onClose={() => setEditing(false)} me={me} cities={cities} backendUrl={backendUrl} token={token} multiRole={multiRole}
             onSaved={() => { setEditing(false); void loadMe(); void loadDay(date); }} />
         <MomentsPanel open={moments} onClose={() => setMoments(false)} backendUrl={backendUrl} token={token} userId={userId} />
     </>;

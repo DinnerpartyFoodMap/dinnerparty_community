@@ -135,7 +135,7 @@ export function buildOtherRoomNativeModel({ status = 'loading', day = null, filt
         ownerName: owner.owner_name || '',
         bond: bond ? t('companion:room.bondWith', { level: bondLabel(owner.bond_level) }) : '',
         tags: (Array.isArray(owner.tags) ? owner.tags : []).map(String).slice(0, 10),
-        quirks: (Array.isArray(owner.quirks) ? owner.quirks : []).map((quirk) => String(quirk?.name || '')).filter(Boolean).slice(0, 3),
+        quirks: (Array.isArray(owner.quirks) ? owner.quirks : []).map((quirk) => String(quirk?.name || '')).filter(Boolean).slice(0, 6),
         paused: day.paused ? t('companion:room.notFound') : '',
         ...timelineFields(day.paused ? null : day, { filter, today, ownerName: owner.name || '' })
     };

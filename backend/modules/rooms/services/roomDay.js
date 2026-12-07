@@ -5,6 +5,7 @@ const { storedClasses } = require('../../preferences/services/tasteAxes');
 const { awakeWindow, simulateDay, renderEvent, soloMeal } = require('./roomSimulator');
 const { loadOutingContext, planSoloOutings, outingPlace, recentPlaceIds } = require('./roomOutings');
 const { loadCorpus } = require('./roomCorpus');
+const { rolePreset, effectivePersona } = require('./roomPersona');
 const { renderMeet, renderMeetText, isDinnerMeet } = require('./roomScripts');
 const { RoomError, roomNotFound } = require('./roomErrors');
 const { canReadRoom, canDisclose, readRoom, isNamed, isPaused, roomPerson, markVisit } = require('./roomAccess');
@@ -65,7 +66,7 @@ function scheduleCutoff(database, userId, day, minute) {
         .map(({ end_min }) => end_min));
 }
 
-function generateDay(database, { userId, day, profile, sheet, clock, now, corpus, stored, scheduled = false }) {
+function generateDay(database, { userId, day, profile, sheet, sheetHash, clock, now, corpus, stored, scheduled = false }) {
     const firstDayStart = day === profile.named_day && profile.named_at_ms != null
         ? currentMinute(beijingClock(new Date(profile.named_at_ms))) + 1 : 0;
     const minute = scheduled && day !== clock.day ? -1 : currentMinute(clock) + (day < clock.day ? 1440 : 0);
@@ -114,14 +115,14 @@ function generateDay(database, { userId, day, profile, sheet, clock, now, corpus
         ON CONFLICT(user_id, day) DO UPDATE SET sheet_hash = excluded.sheet_hash, city = excluded.city,
         corpus_version = excluded.corpus_version, events = excluded.events, used = excluded.used,
         wake_min = excluded.wake_min, sleep_min = excluded.sleep_min, generated_at_ms = excluded.generated_at_ms`)
-        .run(userId, day, profile.sheet_hash, profile.city, result.corpus_version, JSON.stringify(result.events),
+        .run(userId, day, sheetHash, profile.city, result.corpus_version, JSON.stringify(result.events),
             JSON.stringify(result.used), result.wake_min, result.sleep_min, Number(now));
     return result.events;
 }
 
-function refreshToday(database, { userId, profile, sheet, clock, now, corpus }) {
+function refreshToday(database, { userId, profile, sheet, sheetHash, clock, now, corpus }) {
     const stored = readDay(database, userId, clock.day);
-    if (stored) generateDay(database, { userId, day: clock.day, profile, sheet, clock, now, corpus, stored });
+    if (stored) generateDay(database, { userId, day: clock.day, profile, sheet, sheetHash, clock, now, corpus, stored });
 }
 
 function friendsOf(database, ownerId, now) {
@@ -260,10 +261,15 @@ function getDay(database, { viewerId, ownerId, day, now = Date.now() }) {
         const profile = readRoom(database, ownerId);
         if (!own && !canReadRoom(database, viewerId, ownerId, now, profile)) throw roomNotFound();
         if (!isNamed(profile)) return { named: false };
-        const sheet = JSON.parse(profile.sheet);
+        const corpus = loadCorpus();
+        const state = getCompanionState(ownerId, database);
+        const { sheet, sheetHash } = effectivePersona(JSON.parse(profile.sheet), profile.sheet_hash, state.active,
+            rolePreset(state.active, corpus));
         const yesterday = daysBefore(clock.day, 1);
         const minute = currentMinute(clock);
-        const wake = readDay(database, ownerId, clock.day)?.wake_min ?? awakeWindow({ userId: ownerId, day: clock.day, sheet }).wake_min;
+        const today = readDay(database, ownerId, clock.day);
+        const wake = today?.sheet_hash === sheetHash && today.wake_min != null
+            ? today.wake_min : awakeWindow({ userId: ownerId, day: clock.day, sheet }).wake_min;
         const overnight = minute < wake && readDay(database, ownerId, yesterday)?.sleep_min > minute + 1440;
         if (day === undefined) day = overnight ? yesterday : clock.day;
         if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)
@@ -271,10 +277,8 @@ function getDay(database, { viewerId, ownerId, day, now = Date.now() }) {
             || day < profile.named_day || day < daysBefore(clock.day, 30) || day > clock.day) {
             throw new RoomError(400, 'room_invalid_day', '日期须在入住日到今天之间，且限近 30 天');
         }
-        const corpus = loadCorpus();
         const isToday = day === clock.day || overnight && day === yesterday;
         const paused = isPaused(profile.map_settings);
-        const state = getCompanionState(ownerId, database);
         const person = roomPerson(database, profile, viewerId, sheet, state);
         const quirks = sheet.quirks.flatMap((id) => {
             const quirk = corpus.quirks.find((entry) => entry.id === id);
@@ -288,9 +292,9 @@ function getDay(database, { viewerId, ownerId, day, now = Date.now() }) {
         const response = { named: true, paused, day, is_today: isToday, first_day: profile.named_day, next_at: null,
             owner, events: [], people: [person] };
         if (paused) return response;
-        const stored = readDay(database, ownerId, day);
-        const templates = !stored || isToday && (stored.sheet_hash !== profile.sheet_hash || stored.city !== profile.city)
-            ? generateDay(database, { userId: ownerId, day, profile, sheet, clock, now, corpus, stored })
+        const stored = day === clock.day ? today : readDay(database, ownerId, day);
+        const templates = !stored || isToday && (stored.sheet_hash !== sheetHash || stored.city !== profile.city)
+            ? generateDay(database, { userId: ownerId, day, profile, sheet, sheetHash, clock, now, corpus, stored })
             : JSON.parse(stored.events);
         const view = presentation(database, { viewerId, ownerId, now, person, corpus });
         const expanded = expandTimeline(database, templates, { day, ownerId, sheet, corpus, view });

@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { db } = require('../../../infrastructure/database');
 const { insertAdminAction } = require('../../admin/services/adminAudit');
-const { listPacks, findPack } = require('./resourcePacks');
+const { listPacks, findPack, previewUrl } = require('./resourcePacks');
 const { DEFAULT_COMPANION_ID, getCompanionState, setActiveCompanion } = require('./companionState');
 
 // 可兑换的皮肤登记在 catalog.json；前端 src/skins/packs/<id>/skin.json 是同一套皮肤的素材（npm run test:skins 核对两边一致）。
@@ -113,9 +113,12 @@ function ownsResource(userId, type, id) {
 function getUserCompanions(userId) {
     const packs = new Map(listPacks('companion').map((pack) => [pack.id, pack]));
     const owned = db._raw.prepare('SELECT companion_id, unlocked_time FROM UserCompanion WHERE user_id = ? ORDER BY unlocked_time, companion_id').all(userId)
-        .filter((row) => packs.has(row.companion_id)).map((row) => ({ id: row.companion_id,
-            name: packs.get(row.companion_id).name, unlocked_time: row.unlocked_time }));
-    return { ...getCompanionState(userId), owned };
+        .flatMap(({ companion_id, unlocked_time }) => {
+            const pack = packs.get(companion_id);
+            return pack ? [{ id: pack.id, name: pack.name, version: pack.version, unlocked_time }] : [];
+        });
+    const state = getCompanionState(userId);
+    return { ...state, owned, preview: previewUrl(packs.get(state.active)) };
 }
 
 function selectCompanion(userId, id) {
