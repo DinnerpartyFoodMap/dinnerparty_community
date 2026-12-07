@@ -33,6 +33,7 @@ backend/
 | discovery | [关键词、语义搜索、随机推荐、顺路查询](modules/discovery/doc/README.md) |
 | preferences | [行为、收藏、地点与用户向量](modules/preferences/doc/README.md) |
 | journeys | [素材、生成、草稿、澄清、预览、发布](modules/journeys/doc/README.md) |
+| translation | [住民内容按需翻译、处理规则、缓存与限流](modules/translation/doc/README.md) |
 | community | [同好发现、同意设置、评论、聚餐、公告、反馈导出](modules/community/doc/README.md) |
 | admin | [管理员权限、审核、审计、机器人管理](modules/admin/doc/README.md) |
 | media | [图片校验、隐私处理、本地与 OSS 存储](modules/media/doc/README.md) |

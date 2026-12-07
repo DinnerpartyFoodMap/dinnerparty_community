@@ -36,6 +36,7 @@
 | npm run test:companion | 底栏小伙伴：起飞高度与飞行计划；发呆、游走、爬按钮、跳下、掉落、睡觉、饿、饱的触发规则与状态机（假时钟、假演员）；位移层只用 animate；给别的角色补动作；动作文件与生成器一致、计数正确。实际动画和 Live2D 要在预览页（companion-motions.html、companion-roam.html）或真机看 |
 | npm run test:journey-text | 原文片段分配与重叠逻辑；完整日记在浏览器/后端测试 |
 | npm run test:i18n | 默认语言键、插值、源码硬编码与登记的数据值；其他语言缺键、多键、插值不一致、日文残留简体字 |
+| npm run test:translation | 「显示翻译」的中文判断（与后端共用用例）、状态切换、分轮与失败重试 |
 | npm run build / build:mobile | Web/移动产物构建；移动配置检查不等于原生签名或真机验收 |
 | npm run test:ui | 两套真实集成：地点位置和日记；不是全站页面浏览器覆盖 |
 

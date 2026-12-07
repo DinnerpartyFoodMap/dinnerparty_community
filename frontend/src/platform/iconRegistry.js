@@ -27,6 +27,7 @@ const ICONS = Object.freeze({
     guide: ['help', 'questionmark.circle'],
     feedback: ['feedback', 'exclamationmark.bubble'],
     language: ['translate', 'globe'],
+    translate: ['translate', 'character.bubble'],
     retry: ['refresh', 'arrow.clockwise'],
     // 小伙伴时间线
     prevDay: ['chevron_left', 'chevron.left'],

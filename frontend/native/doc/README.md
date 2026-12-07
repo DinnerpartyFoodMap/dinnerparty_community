@@ -72,6 +72,19 @@ Android 定位使用高德定位 SDK（应用内插件 AMapLocationPlugin）；�
 | 内存 | 连续打开、关闭选点页 10 次（Xcode 内存图） | 内存回落，没有累积多个 MKMapView |
 | 旧安装包 / 插件缺失 | 用不带 `NativeMapPicker` 的包 | 所有选点仍是高德网页选点器 |
 
+## 显示翻译（2026-12-07，待真机执行）
+
+实现：[MapChromeSheets.swift](../../ios/App/App/MapChromeSheets.swift) 的 `detailAction`、[NativeDinnerPlugin.swift](../../ios/App/App/NativeDinnerPlugin.swift) 的 `translate`，网页侧见 [显示翻译](../../src/translation/doc/README.md)。
+
+| 前置状态 | 操作 | 预期可见结果 |
+| --- | --- | --- |
+| 日文界面，打开有中文简介和评论的店卡并上滑 | 点「翻訳を表示」，再点一次 | 「简介」标题下方有这一行；点后店卡不收起，先显示「翻訳中…」，简介和评论换成日文；再点回到原文 |
+| 同上，译文显示中 | 直接点另一家店 | 新店卡显示原文，不出现上一家的译文 |
+| 日文界面，没有登录 | 打开聚餐详情，点标题下方的「翻訳を表示」 | 标题、说明换成日文；等待时仍能滚动和返回；看得到的提案评论也换成日文 |
+| 日文界面，聚餐安排或提案填到一半 | 点「翻訳を表示」 | 填写的内容保留 |
+| 日文界面，日历里打开别人的公开日记 | 点「翻訳を表示」，翻译中返回上一页 | 回到上一页后不被翻译结果拉回日记 |
+| 中文界面 | 打开同样的页面 | 没有这一行 |
+
 ## 店卡的评价与打卡玻璃面板（2026-11-20，控件协议 v19，待真机执行）
 
 实现：[MapChromeSheets.swift](../../ios/App/App/MapChromeSheets.swift) 的 `MapChromeMenuPanel` 新分组样式与 `MapChromeSheetInput`，[MapChromeModel.swift](../../ios/App/App/MapChromeModel.swift) 的 `locked` 与 `sendSheetInput`，[PassThroughHostView.swift](../../ios/App/App/PassThroughHostView.swift) 提交中吃掉面板外的触摸；网页快照见 [地点文档](../../src/places/doc/README.md)。Swift 未编译，以下需 Xcode 构建后在 iOS 18 与 iOS 26 上执行。

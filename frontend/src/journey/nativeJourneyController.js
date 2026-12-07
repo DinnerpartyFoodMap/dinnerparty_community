@@ -8,6 +8,8 @@ import { deleteLocalCompose, deleteLocalDraft, listLocalComposes, loadLocalDraft
 import { getTokenUserId } from '../platform/credentialStore.js';
 import { nativePageLabels } from '../platform/nativePageLabels.js';
 import { diaryReportPrefill } from '../feedback/feedbackTypes.js';
+import { ContentTranslation, diaryTexts, translateDiary } from '../translation/contentTranslation.js';
+import { fetchTranslation } from '../translation/translationApi.js';
 
 const MAX_PHOTOS = 12;
 const COMPOSER_TEXT_LIMIT = 12000;
@@ -133,6 +135,14 @@ export function createNativeJourneyController({
   // 自绘页面（图文生成、日历）当前的操作处理；每次构建页面时替换
   let customHandler = null;
   let capabilities = null;
+  // 正在看的公开日记与它的「显示翻译」；原生动作 20 秒超时，所以译文由 onUpdate 推过去
+  let publicDiary = null;
+  const diaryTranslation = new ContentTranslation({
+    request: (options) => fetchTranslation(backendUrl, { token, ...options }),
+    onChange: () => {
+      if (publicDiary && stack[stack.length - 1]?.params === publicDiary.params) onUpdate?.(publicDiaryPage());
+    }
+  });
   // 合并预览的顺序规则与支出选择（同一组日记之间保留）
   let merge = null;
   const userId = getTokenUserId(token);
@@ -188,6 +198,7 @@ export function createNativeJourneyController({
   function clearTimers() {
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
+    diaryTranslation.stop();
   }
 
   function basePage(id, title, options = {}) {
@@ -1539,11 +1550,33 @@ export function createNativeJourneyController({
   // ---- 公开日记 ----
   async function publicPage(params) {
     const journey = await api(`/api/public/journeys/${encodeURIComponent(params.publicId)}`);
+    publicDiary = { params, journey };
+    diaryTranslation.sync({ kind: 'diary', id: journey.public_id }, diaryTexts(journey));
+    diaryTranslation.load();
+    return publicDiaryPage();
+  }
+
+  function publicDiaryPage() {
+    const { journey: original } = publicDiary;
+    const journey = translateDiary(diaryTranslation, original);
     const sections = [{
       id: 'header',
       title: journey.title,
       text: [journey.author?.username || '', formatRange(journey.start_date, journey.end_date), tx('journey:public.meta', { range: '', count: journey.stops?.length || 0 })].filter(Boolean).join(' · ')
     }];
+    if (diaryTranslation.available) {
+      sections.push({
+        id: 'translate',
+        title: '',
+        rows: [{
+          id: 'translate', title: diaryTranslation.label, subtitle: '', detail: '',
+          actions: [action(diaryTranslation.label, async () => {
+            if (diaryTranslation.status !== 'loading') diaryTranslation.toggle();
+            return { page: publicDiaryPage() };
+          })]
+        }]
+      });
+    }
     if (journey.summary) sections.push({ id: 'summary', title: '', text: journey.summary });
     if (journey.text) sections.push({ id: 'text', title: '', text: journey.text });
     if (journey.entry_media_ids?.length) {
@@ -1579,7 +1612,7 @@ export function createNativeJourneyController({
         return { message: ok ? t('journey:public.linkCopied') : t('journey:public.copyLink') };
       }),
       action(t('journey:public.report'), async () => {
-        onOpenFeedback?.(diaryReportPrefill(journey));
+        onOpenFeedback?.(diaryReportPrefill(original));
         return { close: true };
       }, { tone: 'danger' })
     ];

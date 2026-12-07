@@ -60,6 +60,7 @@ app.set('trust proxy', trustProxySetting(process.env.TRUST_PROXY));
 // 数据访问限流的计数放在 Redis（不可用时自动退回进程内计数）
 require('./http/middleware/rateLimit').useRedis(require('./infrastructure/redis'));
 require('./modules/accounts/services/loginThrottle').useRedis(require('./infrastructure/redis'));
+require('./modules/translation/services/translationStore').useRedis(require('./infrastructure/redis'));
 app.disable('x-powered-by');
 
 const HOST = process.env.HOST || "127.0.0.1";
@@ -235,6 +236,7 @@ app.use(require('./http/middleware/jsonCompression').jsonCompression());
 
 app.use('/api/rooms', roomsRouter);
 app.use('/internal/oss-moderation', require('./modules/media/routes/ossModerationCallback'));
+app.use('/api/translations', require('./modules/translation/routes/translations').createTranslationRouter());
 app.use('/api/journeys', express.json({ limit: '256kb' }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));

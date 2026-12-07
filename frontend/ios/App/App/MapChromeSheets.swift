@@ -1457,6 +1457,9 @@ struct MapChromePlaceCard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(model.text("intro", "简介"))
                         .font(.headline)
+                    if let action = sheet.detailAction {
+                        translateButton(action)
+                    }
                     Text(detailText)
                         .font(.body)
                         .foregroundStyle(sheet.detail == nil ? Color.secondary : Color.primary)
@@ -1505,6 +1508,22 @@ struct MapChromePlaceCard: View {
                     .background(groupFill, in: RoundedRectangle(cornerRadius: FM.Radius.lg, style: .continuous))
             }
         }
+    }
+
+    /// 正文上方的“显示翻译 / 显示原文”
+    private func translateButton(_ action: MapChromeSheetRow) -> some View {
+        Button {
+            model.selectSheetRow(action)
+        } label: {
+            Label(action.title, systemImage: action.symbol ?? "character.bubble")
+                .font(.footnote)
+                .foregroundStyle(accent.fmReadableText)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(action.disabled)
     }
 
     private func sectionView(_ section: MapChromeSheetSection) -> some View {

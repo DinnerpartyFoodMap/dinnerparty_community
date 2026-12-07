@@ -249,9 +249,9 @@ async function consume(policy, req, member = null, { now = Date.now() } = {}) {
     return { limited, retryAfter, guest: subject.audience === 'guest' };
 }
 
-function sendLimited(res, { retryAfter, guest }) {
+function sendLimited(res, { retryAfter, guest }, { cacheControl = 'no-store' } = {}) {
     res.set('Retry-After', String(Math.max(1, retryAfter)));
-    res.set('Cache-Control', 'no-store');
+    res.set('Cache-Control', cacheControl);
     return res.status(429).json({ error: '访问太频繁，请稍后再试', code: 'rate_limited', retry_after: Math.max(1, retryAfter), guest: !!guest });
 }
 

@@ -26,6 +26,9 @@ import {
     normalizeDinnerComment, ownProposalCommentCount, proposalMembers, visibleDinnerComments
 } from './dinnerComments.js';
 import { dinnerReportPrefill } from '../feedback/feedbackTypes.js';
+import TranslateToggle from '../translation/TranslateToggle';
+import useContentTranslation from '../translation/useContentTranslation.js';
+import { dinnerTexts, translateDinner } from '../translation/contentTranslation.js';
 import './dinner.css';
 
 const formatDateTime = value => formatDinnerDateTime(value) || t('dinner:timeTbd');
@@ -531,6 +534,11 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
         creator: item.creator_name || t('dinner:anonymous'),
         place: item.place_name ? t('dinner:detail.sharePlace', { place: item.place_name }) : '', url: shareUrl
     }) : '';
+    // 只有标题、说明和提案评论显示译文；分享、举报和提案操作用 item
+    const translation = useContentTranslation({
+        backendUrl, token, object: item ? { kind: 'dinner', id: item.id, key: dinnerKey } : null, texts: dinnerTexts(item)
+    });
+    const shown = translateDinner(translation, item);
     const pickerProps = { backendUrl, token, onRequireAuth, mapPicker };
     const canDelete = !!(item && token && ((currentUserId && item.creator_id === String(currentUserId)) || isAdmin));
 
@@ -605,13 +613,14 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
             {!loading && !error && item && <>
                 <section className="dinner-card dinner-stack">
                     <div className="dinner-title-row">
-                        <h2>{item.title}</h2><DinnerPrivateBadge item={item} />
+                        <h2>{shown.title}</h2><DinnerPrivateBadge item={item} />
                         {!!onOpenFeedback && <Button variant="plain" className="dinner-report"
                             aria-label={t('dinner:detail.reportLabel', { title: item.title })}
                             onClick={() => onOpenFeedback(dinnerReportPrefill(item))}>{t('dinner:detail.report')}</Button>}
                     </div>
+                    <TranslateToggle translation={translation} />
                     <DinnerSummary item={item} detail />
-                    {!!item.description && <Markdown text={item.description} className="dinner-description" />}
+                    {!!item.description && <Markdown text={shown.description} className="dinner-description" />}
                     <p className="dinner-meta">
                         {item.max_participants
                             ? t('dinner:detail.participantsLimited', { count: item.participant_count, max: item.max_participants })
@@ -643,7 +652,7 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
                         </li>)}
                     </ul>
                 </section>
-                <DinnerProposals item={item} canJoin={canJoin} commentBusy={commentBusy} onOpenPlace={onOpenPlace}
+                <DinnerProposals item={shown} canJoin={canJoin} commentBusy={commentBusy} onOpenPlace={onOpenPlace}
                     onAdopt={adopt} onSendComment={sendComment} onDeleteComment={removeComment} />
                 {!item.is_ended && !item.accept_proposals && <p className="dinner-meta">{t('dinner:proposal.closed')}</p>}
                 {!item.is_ended && item.accept_proposals && item.is_joined && !item.is_organizer && <DinnerProposalForm

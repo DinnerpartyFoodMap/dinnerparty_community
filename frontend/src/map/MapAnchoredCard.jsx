@@ -3,7 +3,7 @@
 //
 // - 卡片根节点阻止 mousedown/touchstart/pointerdown/wheel/dblclick 继续冒泡到地图，避免在卡片上拖动或滚轮时移动地图；
 //   click 不拦截，React 事件照常工作。
-// - 打开后若卡片超出地图可见区域，自动平移地图让卡片完整显示。
+// - 打开后若卡片超出地图可见区域，自动平移地图让卡片完整显示；之后内容变长（显示译文）把顶部顶出去时再平移一次。
 // - 每个地点一个 presence key：切换地点时旧卡片在旧锚点退出，新卡片在新锚点展开。
 
 import React, { useLayoutEffect, useMemo, useRef } from 'react';
@@ -60,27 +60,42 @@ function CardHost({ map, coordinate, offsetY = 53, onClose, label, children, aut
 
     // 打开后让卡片完整落在可见区域内（避开顶部栏等遮挡）
     useLayoutEffect(() => {
-        if (!autoPan || !map) return undefined;
-        const raf = requestAnimationFrame(() => {
-            // 量外层定位容器：内层正在做进场缩放，变换后的尺寸不能代表最终位置
-            const card = cardRef.current && cardRef.current.parentElement;
+        // 量外层定位容器：内层正在做进场缩放，变换后的尺寸不能代表最终位置
+        const card = cardRef.current && cardRef.current.parentElement;
+        if (!autoPan || !map || !card) return undefined;
+        // grown：卡片刚变高了多少。只处理由此被挡住的顶部，住民自己把卡片拖出去的不拉回来
+        const reveal = (grown = 0) => {
             const container = map.getContainer && map.getContainer();
-            if (!card || !container) return;
+            if (!container) return;
             const box = container.getBoundingClientRect();
             const rect = card.getBoundingClientRect();
             const insets = getMapSafeInsets(container);
             let dx = 0;
             let dy = 0;
-            if (rect.left < box.left + EDGE) dx = box.left + EDGE - rect.left;
-            else if (rect.right > box.right - EDGE) dx = box.right - EDGE - rect.right;
+            if (!grown && rect.left < box.left + EDGE) dx = box.left + EDGE - rect.left;
+            else if (!grown && rect.right > box.right - EDGE) dx = box.right - EDGE - rect.right;
             const top = box.top + insets.top + EDGE;
-            if (rect.top < top) dy = top - rect.top;
+            if (rect.top < top && (!grown || rect.top + grown >= top - 1)) dy = top - rect.top;
             if (dx || dy) {
                 onAutoPan && onAutoPan();
                 try { map.panBy(Math.round(dx), Math.round(dy)); } catch (e) { /* ignore */ }
             }
+        };
+        let height = card.offsetHeight;
+        const resize = new ResizeObserver(() => {
+            const grown = card.offsetHeight - height;
+            height = card.offsetHeight;
+            if (grown > 0) reveal(grown);
         });
-        return () => cancelAnimationFrame(raf);
+        const raf = requestAnimationFrame(() => {
+            reveal();
+            height = card.offsetHeight;
+            resize.observe(card);
+        });
+        return () => {
+            cancelAnimationFrame(raf);
+            resize.disconnect();
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 

@@ -102,9 +102,9 @@ function commentLineWithNote(comment) {
 
 /**
  * iOS 原生卡片的简介：描述后接评论，纯文本（detail）与行内 Markdown（detailMarkdown）各一份。
- * 原生端分别截到 2000 / 4000 字，评论只放得下的部分，放不下时最后一行说明还有几条。
+ * 原生端分别截到 4000 / 8000 字，评论只放得下的部分，放不下时最后一行说明还有几条。
  */
-export function appendCommentsToDetail({ plain, markdown, comments, plainLimit = 2000, markdownLimit = 4000 }) {
+export function appendCommentsToDetail({ plain, markdown, comments, plainLimit = 4000, markdownLimit = 8000 }) {
     const list = Array.isArray(comments) ? comments : [];
     if (!list.length) return { plain: plain || '', markdown: markdown || '' };
     const basePlain = plain || t('map:placeDetail.noDescription');

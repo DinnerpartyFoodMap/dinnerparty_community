@@ -8,6 +8,10 @@ import { t, tx } from '../i18n/index.js';
 import defaultAvatar from '../img/default.png';
 import { resolveAvatarUrl } from '../auth/avatarUrl.js';
 import { AiTag } from '../components/primitives/AiLabel';
+import TranslateToggle from '../translation/TranslateToggle';
+import useContentTranslation from '../translation/useContentTranslation.js';
+import { diaryTexts, translateDiary } from '../translation/contentTranslation.js';
+import { peekToken } from '../platform/credentialStore';
 
 /**
  * 整篇公开日记：未登录也可阅读（举报需要登录）；打开时定位到相关站点；有标记的站点可反向查看地图标记。
@@ -38,6 +42,9 @@ export default function PublicJourneyView({ctx,nav,params,active}) {
         requestAnimationFrame(()=>document.getElementById(`jw-public-${params.stopId}`)?.scrollIntoView({block:'start'}));
     },[journey,params.stopId]);
     const author=journey?.author;
+    // 译文只用来显示，举报和照片说明用原文
+    const translation=useContentTranslation({backendUrl:base,token:peekToken(),object:journey?{kind:'diary',id:journey.public_id}:null,texts:diaryTexts(journey)});
+    const shown=translateDiary(translation,journey);
     // 放大查看：整篇照片与各站照片按页面顺序排成一组，说明写明属于哪一站
     const photos=journey?[...(journey.entry_media_ids||[]).map(id=>({id,caption:t('journey:public.entryPhoto')})),
         ...journey.stops.flatMap(s=>s.media_ids.map(id=>({id,caption:`${s.index+1}. ${s.name}`})))]:[];
@@ -55,16 +62,17 @@ export default function PublicJourneyView({ctx,nav,params,active}) {
                         <img src={resolveAvatarUrl(author, base, { defaultUrl: defaultAvatar })} alt="" className="jw-avatar" onError={e=>{e.currentTarget.onerror=null;e.currentTarget.src=defaultAvatar;}}/>
                         <span>{author.username}</span>
                     </div>
-                    <h3>{journey.title}
+                    <h3>{shown.title}
                         {report&&author.id!==userId&&<button type="button" className="jw-report" style={{marginLeft:8}} aria-label={t('journey:public.reportLabel', { title: journey.title })} onClick={()=>report(diaryReportPrefill(journey))}>{t('journey:public.report')}</button>}
                     </h3>
                     <p className="jw-muted">{tx('journey:public.meta', { range: formatRange(journey.start_date,journey.end_date), count: journey.stops.length })}
                         {journey.ai_assisted&&<AiTag label={t('common:ai.assisted')} style={{marginLeft:6}}/>}</p>
+                    <TranslateToggle translation={translation}/>
                 </header>
-                {journey.summary&&<MarkdownText className="jw-detail-summary" text={journey.summary}/>}
-                {journey.text&&<MarkdownText className="jw-detail-summary" text={journey.text}/>}
+                {journey.summary&&<MarkdownText className="jw-detail-summary" text={shown.summary}/>}
+                {journey.text&&<MarkdownText className="jw-detail-summary" text={shown.text}/>}
                 {!!journey.entry_media_ids?.length&&<div className="jw-strip">{journey.entry_media_ids.map(id=>photo(id,t('journey:public.entryPhoto')))}</div>}
-                <ol className="jw-detail-stops">{journey.stops.map(s=><li key={s.id} id={`jw-public-${s.id}`} className={s.id===params.stopId?'is-focus':''}>
+                <ol className="jw-detail-stops">{shown.stops.map(s=><li key={s.id} id={`jw-public-${s.id}`} className={s.id===params.stopId?'is-focus':''}>
                     <div className="jw-row-between"><strong>{s.index+1}. {s.name}</strong>{s.unverified&&<Badge>{t('journey:public.unverified')}</Badge>}</div>
                     {s.at&&<small className="jw-muted">{formatStopTime(s.at)}</small>}
                     {s.excerpt.map((e,i)=><blockquote key={i} className="jw-excerpt"><MarkdownText text={e.text}/></blockquote>)}

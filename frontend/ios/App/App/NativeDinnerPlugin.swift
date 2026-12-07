@@ -224,7 +224,8 @@ private final class NativeDinnerSession: ObservableObject {
         return try await withCheckedThrowingContinuation { continuation in
             let timeout = DispatchWorkItem { [weak self] in self?.respond(id, ok: false, payload: [:], message: "") }
             pending[id] = (timeout, continuation)
-            if action != "pickPlace" { DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: timeout) }
+            // 长的聚餐说明和很多评论要译几轮，比其他请求多等一会儿
+            if action != "pickPlace" { DispatchQueue.main.asyncAfter(deadline: .now() + (action == "translate" ? 130 : 25), execute: timeout) }
             send(["type": action, "requestId": id, "values": values])
         }
     }
@@ -373,6 +374,9 @@ private struct NativeDinner: Identifiable {
     let detailStatus: String
     /// 说明的行内 Markdown（旧网页没下发时为空，显示纯文本 description）
     let descriptionMarkdown: String
+    /// 标题下方的“显示翻译 / 显示原文”；为空时不显示
+    let translateTitle: String
+    let translateLoading: String
     let isPrivate: Bool
     /// 私密聚餐只有拿到密钥（成员或拿着链接打开）时才能分享
     let canShare: Bool
@@ -418,6 +422,8 @@ private struct NativeDinner: Identifiable {
         detailStatus = value["detailStatus"] as? String ?? ""
         shareURL = (value["shareUrl"] as? String).flatMap { URL(string: $0) }
         descriptionMarkdown = value["descriptionMarkdown"] as? String ?? ""
+        translateTitle = value["translateTitle"] as? String ?? ""
+        translateLoading = value["translateLoading"] as? String ?? ""
         isPrivate = value["isPrivate"] as? Bool ?? false
         canShare = value["canShare"] as? Bool ?? true
         qqGroup = value["qqGroup"] as? String ?? ""
@@ -895,6 +901,7 @@ private struct NativeDinnerDetail: View {
     @State private var expandedComments: Set<String> = []
     @State private var pendingDeleteComment: NativeDinnerComment?
     @State private var confirmClearProposal = false
+    @State private var translating = false
     @Environment(\.openURL) private var openURL
     @Environment(\.nativePrimaryText) private var primaryText
 
@@ -991,6 +998,13 @@ private struct NativeDinnerDetail: View {
                 HStack(spacing: FM.Space.s2) {
                     Text(dinner.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
                     if dinner.isPrivate { NativeDinnerPrivateBadge(title: session.text("privateBadge")) }
+                }
+                if !dinner.translateTitle.isEmpty {
+                    Button { Task { await translate() } } label: {
+                        Label(translating ? dinner.translateLoading : dinner.translateTitle, systemImage: "character.bubble")
+                            .font(.footnote).foregroundStyle(primaryText)
+                            .frame(minHeight: 32, alignment: .leading)
+                    }.buttonStyle(.borderless).disabled(translating)
                 }
                 Text(dinner.detailTime + (dinner.start.map(dinnerDateText) ?? dinner.timeLabel)).font(.subheadline)
                 Text(dinner.detailPlace).font(.subheadline)
@@ -1274,6 +1288,20 @@ private struct NativeDinnerDetail: View {
               item?.proposalsMode == "list",
               item?.members.contains(where: { $0.id == memberID && $0.proposal != nil }) == true else { return }
         scrollTarget = memberID
+    }
+
+    /// 在译文和原文之间切换：只换显示的文字，不影响正在填的内容和其他操作
+    private func translate() async {
+        guard !translating else { return }
+        translating = true
+        defer { translating = false }
+        do {
+            let payload = try await session.request("translate", values: ["dinnerId": id])
+            guard visible else { return }
+            try apply(payload, resetDrafts: false)
+        } catch {
+            if !(error is CancellationError) { actionError = session.message(error, fallback: "actionError") }
+        }
     }
 
     /// resetDrafts 为 false 时只更新详情，不覆盖正在填的安排、提案和 QQ 群（评论、改接受提案开关用）；返回是否成功

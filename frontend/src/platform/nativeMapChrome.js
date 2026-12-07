@@ -258,9 +258,9 @@ export function sanitizeSheet(sheet) {
         // card：地点卡片两段停靠（摘要时地图可操作）；list：半屏 / 全屏列表；fit：按内容高度的菜单
         size: SHEET_SIZES.includes(sheet.size) ? sheet.size : 'fit',
         leading: sheet.leading ? sanitizeSheetRows([sheet.leading], { rows: 1 })[0] : undefined,
-        detail: clipText(sheet.detail, 2000),
+        detail: clipText(sheet.detail, 4000),
         // 简介的行内 Markdown（markdownToNativeInline 生成，HTML 已转义）；旧版原生不认它，仍显示 detail
-        detailMarkdown: clipText(sheet.detailMarkdown, 4000),
+        detailMarkdown: clipText(sheet.detailMarkdown, 8000),
         caption: clipText(sheet.caption, 200),
         // 标题左侧的图标（展会图标；有 leading 圆钮时不显示）
         image: sanitizeImageURL(sheet.image),
@@ -274,6 +274,8 @@ export function sanitizeSheet(sheet) {
         // 可点的副标题（摘要）与地址行（详情）：与面板行相同的字段，点按回传行 id
         subtitleAction: sheet.subtitleAction ? sanitizeSheetRows([sheet.subtitleAction], { rows: 1 })[0] : undefined,
         captionAction: sheet.captionAction ? sanitizeSheetRows([sheet.captionAction], { rows: 1 })[0] : undefined,
+        // 正文上方的「显示翻译」；旧版原生忽略
+        detailAction: sheet.detailAction ? sanitizeSheetRows([sheet.detailAction], { rows: 1 })[0] : undefined,
         detailFooterAction: sheet.detailFooterAction ? sanitizeSheetRows([sheet.detailFooterAction], { rows: 1 })[0] : undefined,
         // 列表打开时滚到这一行（从店卡回到收藏时停在原来的位置）；只是行 id，旧版原生忽略
         focusRow: clipText(sheet.focusRow, 80)

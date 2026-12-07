@@ -83,6 +83,8 @@ async function main() {
         SILICONFLOW_API_KEY: 'test-key',
         SILICONFLOW_BASE_URL: upstreamUrl,
         EMBEDDING_TIMEOUT_MS: '2000',
+        TRANSLATION_MODEL: 'tencent/Hunyuan-MT-7B',
+        TRANSLATION_TIMEOUT_MS: '200',
         NUMERIC_ALGORITHM_SERVICE_URL: upstreamUrl,
         NUMERIC_ALGORITHM_SERVICE_TOKEN: 'test-key',
         DEEPSEEK_API_KEY: 'test-key',
@@ -92,7 +94,7 @@ async function main() {
     });
 
     const { db, init, isVectorSearchAvailable } = require('../../infrastructure/database');
-    const { expandSearchIntent, completeDeepseekJson, createEmbeddings, EMBEDDING_MODEL } = require('../../infrastructure/aiClients');
+    const { expandSearchIntent, completeDeepseekJson, createEmbeddings, EMBEDDING_MODEL, translateText } = require('../../infrastructure/aiClients');
     const { searchSemanticPlaces } = require('../../modules/discovery/services/semanticSearch');
 
     const warnings = [];
@@ -108,6 +110,21 @@ async function main() {
         embeddingMode = 'duplicate';
         await assert.rejects(createEmbeddings(['one', 'two']), /indices mismatch/);
         embeddingMode = 'ok';
+
+        deepseekContent = 'おいしいです。';
+        assert.deepEqual(await translateText('翻译提示'), { text: deepseekContent, finishReason: undefined });
+        assert.deepEqual(lastChatPayload, {
+            model: 'tencent/Hunyuan-MT-7B',
+            temperature: 0,
+            max_tokens: 2048,
+            messages: [{ role: 'user', content: '翻译提示' }]
+        });
+        deepseekMode = 'truncated';
+        assert.equal((await translateText('检查截断')).finishReason, 'length');
+        deepseekMode = 'rate_limited';
+        await assert.rejects(translateText('检查限流'), error => error.httpStatus === 429);
+        deepseekMode = 'stall';
+        await assert.rejects(translateText('检查超时'), error => error.code === 'upstream_timeout' && error.timeoutMs === 200);
 
         deepseekMode = 'stall';
         const stalledIntent = await expandSearchIntent('想吃一顿漂亮饭');

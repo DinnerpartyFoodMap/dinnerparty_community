@@ -12,7 +12,7 @@ import Capacitor
 ///   sheet: null | { id, token, title, subtitle?, subtitleExpanded?: [string], message?, messageTone?, size: fit|list|card, leading?: row, detail?, detailMarkdown?, caption?,
 ///                   image?: https, paragraphs?: [{ id, title?, text, markdown? }],
 ///                   actions?: [row], sections: [{ id, title?, footer?, style?, rows: [row] }], gallery?: [{ id, title?, images: [https], thumbnails?: [https] }],
-///                   closeImage?, closeImageTemplate?, subtitleAction?: row, captionAction?: row, focusRow?, locked? }
+///                   closeImage?, closeImageTemplate?, subtitleAction?: row, captionAction?: row, detailAction?: row, detailFooterAction?: row, focusRow?, locked? }
 ///   section.style: list | footnote | chips | menu | range | stat | note | bars | grid | input | photos；input 时带 field: { id, value, placeholder?, maxLength, disabled }
 ///   drawer: null | { sections: [section] }
 ///   row: { id, title, subtitle?, subtitleEmphasis?, symbol?, image?, imageTemplate?, tone?, disabled?, keepsOpen?, expands?, badge?, value?, selected? }
@@ -410,8 +410,8 @@ public class NativeMapChromePlugin: CAPPlugin, CAPBridgedPlugin {
             messageTone: raw["messageTone"] as? String,
             style: style,
             leading: parseRows(leadingRaw, budget: &leadingBudget).first,
-            detail: clip(raw["detail"], 2000),
-            detailMarkdown: clip(raw["detailMarkdown"], 4000),
+            detail: clip(raw["detail"], 4000),
+            detailMarkdown: clip(raw["detailMarkdown"], 8000),
             caption: clip(raw["caption"], 200),
             image: httpsURL(raw["image"]),
             paragraphs: parseParagraphs(raw["paragraphs"]),
@@ -423,6 +423,7 @@ public class NativeMapChromePlugin: CAPPlugin, CAPBridgedPlugin {
             subtitleAction: parseSingleRow(raw["subtitleAction"]),
             captionAction: parseSingleRow(raw["captionAction"]),
             detailFooterAction: parseSingleRow(raw["detailFooterAction"]),
+            detailAction: parseSingleRow(raw["detailAction"]),
             focusRow: clip(raw["focusRow"], 80),
             locked: (raw["locked"] as? Bool) ?? false
         )

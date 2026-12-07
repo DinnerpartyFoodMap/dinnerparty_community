@@ -20,6 +20,9 @@ import usePlaceComments from "../places/hooks/usePlaceComments";
 import usePlaceCommentForm from "../places/hooks/usePlaceCommentForm";
 import PlaceCommentList from "../places/components/PlaceCommentList";
 import { appendCommentsToDetail, canCommentOn, commentEntryLabel } from "../places/placeComments";
+import TranslateToggle from "../translation/TranslateToggle";
+import useContentTranslation from "../translation/useContentTranslation";
+import { placeTexts, translateComments } from "../translation/contentTranslation";
 import { useConfirm } from "../components/feedback/Confirm";
 import useVisitEvidence from '../places/useVisitEvidence';
 import useDetailInterest from '../places/useDetailInterest';
@@ -582,6 +585,20 @@ export default function MapUI(props) {
     const commentEntry = commentAllowed ? openCommentForm : undefined;
     const commentLabel = commentEntryLabel(placeComments.comments);
     const hasComments = (placeComments.comments?.length || 0) > 0;
+    const selectedPlaceKey = selectedPlace ? placeKey(selectedPlace) : null;
+    // 窄屏底部小卡：上拉（或点把手）展开，显示完整简介、地址、相关日记与图片；按钮布局不变。换地点时收回
+    const [cardExpanded, setCardExpanded] = useState(false);
+    useEffect(() => { setCardExpanded(false); }, [selectedPlaceKey]);
+    const cardExpandable = !!selectedPlace && selectedPlace.isMarked !== false && !selectedPlace.exhibitionVenue && !pickerMode;
+    const showCardDetails = cardExpandable && cardExpanded;
+    // 「显示翻译」：小卡、详情与 iOS 原生店卡共用。评论看得到时才译（原生店卡的简介里总带着评论）
+    const translation = useContentTranslation({
+        backendUrl, token: isAuthenticated ? token : null,
+        object: cardExpandable ? { kind: 'place', id: selectedPlace.id } : null,
+        texts: placeTexts(selectedPlace, detailOpen || showCardDetails || getPlatform() === 'ios' ? placeComments.comments : null)
+    });
+    const shownDescription = translation.text('description', selectedPlace?.description);
+    const shownComments = translateComments(translation, placeComments.comments);
 
     const [pickedPageOpen, setPickedPageOpen] = useState(false);
     const [navPickerOpen, setNavPickerOpen] = useState(false);
@@ -1368,9 +1385,9 @@ export default function MapUI(props) {
         const subtitlePrefix = [moderationShort, ratingRisk ? t('map:rating.riskLabel') : null].filter(Boolean);
         const predictedScore = personalizedRating?.kind === 'prediction' ? formatAverage(personalizedRating.average) : null;
         const nativeDetail = appendCommentsToDetail({
-            plain: markdownToPlainText(selectedPlace.description),
-            markdown: markdownToNativeInline(selectedPlace.description),
-            comments: unmarked ? [] : placeComments.comments
+            plain: markdownToPlainText(shownDescription),
+            markdown: markdownToNativeInline(shownDescription),
+            comments: unmarked ? [] : shownComments
         });
         const ratingRow = !unmarked && {
             id: 'rating',
@@ -1399,6 +1416,10 @@ export default function MapUI(props) {
             // 住民评论按「住民名：评论」接在简介后面（appendCommentsToDetail 控制长度）
             detail: nativeDetail.plain || undefined,
             detailMarkdown: nativeDetail.markdown || undefined,
+            // 正文上方的「显示翻译」，译文直接换进 detail / detailMarkdown
+            detailAction: translation.available ? {
+                id: 'translate', title: translation.label, symbol: sfSymbol('translate'), disabled: translation.status === 'loading', keepsOpen: true
+            } : undefined,
             caption: String(selectedPlace.address || '').trim() || undefined,
             actions: [
                 (!unmarked || venueCard) && { id: 'navigate', title: t('map:ui.nav.title'), symbol: sfSymbol('navigate'), ...nativeIcon('cardActions.navigate'), tone: 'accent', disabled: !hasNavigationTarget, keepsOpen: true },
@@ -1610,6 +1631,7 @@ export default function MapUI(props) {
                 case 'comment': openCommentForm(); break;
                 case 'rate':
                 case 'rating': openRating(); break;
+                case 'translate': translation.toggle(); break;
                 case 'report': reportPlace(); break;
                 case 'modifier': openModifierProfile(); break;
                 default:
@@ -1889,7 +1911,6 @@ export default function MapUI(props) {
     }, [selectedPlace]);
 
     // 按地点身份计时：同一地点的字段更新（例如评价汇总刷新）不重新触发防误触
-    const selectedPlaceKey = selectedPlace ? placeKey(selectedPlace) : null;
     useEffect(() => { setCheckInTarget(null); }, [selectedPlaceKey, token]);
     useEffect(() => { setCheckInResult(null); }, [selectedPlaceKey, markerCheckInCount]);
     useEffect(() => { if (!chromeOwner) setCheckInTarget(null); }, [chromeOwner]);
@@ -2131,11 +2152,12 @@ export default function MapUI(props) {
         setDetailOpen(true);
     };
 
-    const getPopupDescriptionPreview = (place) => {
+    const getPopupDescriptionPreview = (description) => {
         // 小卡只放一段摘要：去掉 Markdown 标记后压成一行
-        const raw = markdownToPlainText(place?.description).replace(/\s+/g, ' ').trim();
+        const raw = markdownToPlainText(description).replace(/\s+/g, ' ').trim();
         if (!raw) return { text: '', hasMore: false };
-        const limit = 80;
+        // 日文译文比中文原文长，放宽到同样的信息量
+        const limit = translation.status === 'shown' ? 140 : 80;
         if (raw.length <= limit) return { text: raw, hasMore: false };
         return { text: `${raw.slice(0, limit).trimEnd()}…`, hasMore: true };
     };
@@ -2190,11 +2212,6 @@ export default function MapUI(props) {
     const [cardMoreOpen, setCardMoreOpen] = useState(false);
     const cardMoreRef = useRef(null);
     useEffect(() => { setCardMoreOpen(false); }, [selectedPlaceKey]);
-    // 窄屏底部小卡：上拉（或点把手）展开，显示完整简介、地址、相关日记与图片；按钮布局不变。换地点时收回
-    const [cardExpanded, setCardExpanded] = useState(false);
-    useEffect(() => { setCardExpanded(false); }, [selectedPlaceKey]);
-    const cardExpandable = !!selectedPlace && selectedPlace.isMarked !== false && !selectedPlace.exhibitionVenue && !pickerMode;
-    const showCardDetails = cardExpandable && cardExpanded;
     const favorited = !!(selectedPlace && favoriteIds && favoriteIds.has(selectedPlace.id));
     const cardMoreEntries = [
         { id: 'details', title: t('map:ui.card.details'), icon: 'info', slot: 'cardActions.details', run: () => { setDetailFocus(null); setDetailOpen(true); } },
@@ -2249,14 +2266,15 @@ export default function MapUI(props) {
                 </div>
             )}
             <div style={{ marginTop: 6, fontSize: 13, color: 'var(--color-text-primary)', lineHeight: 1.5, wordBreak: 'break-word' }}>
+                <TranslateToggle translation={translation} />
                 {inSheet && showCardDetails ? (
                     <>
-                        <Markdown text={selectedPlace.description} style={{ lineHeight: 1.55 }} />
-                        <PlaceCommentList comments={placeComments.comments} onWrite={commentEntry} writeLabel={commentLabel} />
+                        <Markdown text={shownDescription} style={{ lineHeight: 1.55 }} />
+                        <PlaceCommentList comments={shownComments} onWrite={commentEntry} writeLabel={commentLabel} />
                     </>
                 ) : (() => {
                     // 有评论时也给“展开”：评论在完整描述的末尾
-                    const preview = getPopupDescriptionPreview(selectedPlace);
+                    const preview = getPopupDescriptionPreview(shownDescription);
                     const text = preview.text;
                     const hasMore = preview.hasMore || hasComments;
                     return (
@@ -3729,7 +3747,7 @@ export default function MapUI(props) {
                     <PlaceDetailPanel open={detailOpen && !!selectedPlace} place={selectedPlace} focus={detailFocus} backendUrl={backendUrl} onClose={() => setDetailOpen(false)} onNavigate={handleNavigate}
                         rating={ratingPlaceId != null ? { summary: ratingSummary, mine: myRatingTier } : null} onOpenRating={openRating}
                         onReport={canReportPlace ? reportPlace : undefined} reportAtBottom={iosApp}
-                        comments={placeComments.comments} onWriteComment={commentEntry} writeCommentLabel={commentLabel} />
+                        translation={translation} comments={shownComments} onWriteComment={commentEntry} writeCommentLabel={commentLabel} />
                     <ResponsivePanel open={!!visitEvidence.prompt} onClose={()=>void visitEvidence.answer('later')} title={t('map:rating.visitQuestion')} kind="visit-confirmation" desktop="center" mobile="sheet">
                         <div style={{padding:20,display:'flex',gap:12}}>
                             <Button onClick={()=>void visitEvidence.answer('yes')}>{t('map:rating.visitYes')}</Button>

@@ -204,6 +204,8 @@ struct MapChromeSheet: Identifiable, Equatable {
     var subtitleAction: MapChromeSheetRow? = nil
     var captionAction: MapChromeSheetRow? = nil
     var detailFooterAction: MapChromeSheetRow? = nil
+    /// 正文上方的一行小字按钮（“显示翻译”），译文由网页直接换进 detail / detailMarkdown
+    var detailAction: MapChromeSheetRow? = nil
     /// 列表打开时滚到这一行（收藏：从店卡回来时停在原来的位置）
     var focusRow: String? = nil
     /// v19 提交中（打卡）：关闭钮、下滑与点地图都不关闭面板

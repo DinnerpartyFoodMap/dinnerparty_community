@@ -34,6 +34,7 @@
 | 偏好与社区 | npm run test:preferences / test:community / test:community-follow | 行为去重、画像、同好隐私、私密关注、住民搜索、省市迁移与定位更新 |
 | 住民评论 | npm run test:comments | 提交校验、每日额度、初筛与复核状态、详情里的评论、删除连带、与修改记录隔离（评分汇总读取用替身，不需要私有算法服务） |
 | 日记 | npm run test:journeys / test:journey-resolution / test:journey-publication | 修订、澄清、公开快照、幂等提交 |
+| 翻译 | npm run test:translation | 中文判断、术语、译文检查、可见范围、缓存、并发与额度 |
 | 小伙伴 | npm run test:rooms | `node tests/rooms/run.js` 在独立进程运行 `tests/rooms/test_*.js`，任一失败即返回非零。覆盖语料、模拟、预览、名字校验及 P2 服务层冒烟 |
 | 小伙伴 HTTP 接口 | 待自动化 | 覆盖开放范围、互访和主页 `room`、访客限流、取消剧情、管理员审计及大头照授权，见 [测试案例](../modules/rooms/doc/TEST_CASES.md) |
 | 观察屋快照预览 | npm run room:preview -- --sample 10 --days 3 / npm run room:tags:report | 人工阅读时间线与剧本，核对推断、城市统计及快照 SHA256。默认只读打开 `backend/snapshot.sqlite`，可用 `--db <file>` 指定快照 |

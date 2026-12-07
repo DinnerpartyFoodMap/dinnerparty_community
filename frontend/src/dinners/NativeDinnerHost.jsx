@@ -18,6 +18,8 @@ import {
     DINNER_COMMENT_PREVIEW, dinnerCommentErrorText, dinnerProposalsMode, formatDinnerCommentTime, normalizeDinnerComment, ownProposalCommentCount
 } from './dinnerComments.js';
 import { dinnerReportPrefill } from '../feedback/feedbackTypes.js';
+import { ContentTranslation, dinnerTexts, translateDinner } from '../translation/contentTranslation.js';
+import { fetchTranslation } from '../translation/translationApi.js';
 
 export function supportsNativeDinners() {
     return getPlatform() === 'ios' && isPluginAvailable('NativeDinner');
@@ -172,14 +174,38 @@ function nativeDinner(item, backendUrl, currentUserId, isAdmin, linkKey = '') {
     };
 }
 
+/** 原生详情页的「显示翻译」：记住最近一次读到的原文，按当前状态换上译文再交给原生页 */
+function createDetailPresenter(present, backendUrl, token, signal) {
+    let latest = null;
+    const translation = new ContentTranslation({ request: options => fetchTranslation(backendUrl, { token, ...options }) });
+    signal.addEventListener('abort', () => translation.stop());
+    const render = () => ({
+        ...present(translateDinner(translation, latest.item), latest.key),
+        translateTitle: translation.available ? translation.label : '', translateLoading: t('common:translation.loading')
+    });
+    const presentDetail = (item, key = '') => {
+        latest = { item, key };
+        translation.sync({ kind: 'dinner', id: item.id, key }, dinnerTexts(item));
+        return render();
+    };
+    presentDetail.translate = async (dinnerId, key) => {
+        if (latest?.item.id !== dinnerId) presentDetail(await fetchDinnerById(backendUrl, dinnerId, { token, signal, key }), key);
+        await translation.toggle();
+        return render();
+    };
+    presentDetail.originalTitle = dinnerId => (latest?.item.id === dinnerId ? latest.item.title : '');
+    return presentDetail;
+}
+
 function schedule(values) {
     return { place_name: values.place, start_time: values.start };
 }
 
 /**
+ * present：列表里的一项；presentDetail：详情，带「显示翻译」（见 createDetailPresenter）。
  * link：从分享链接打开的聚餐 { dinnerId, key }。只有那一场的查看、加入带密钥，换到别的聚餐不带。
  */
-async function dinnerAction({ type, values = {} }, backendUrl, token, signal, present, link = {}, onOpenFeedback) {
+async function dinnerAction({ type, values = {} }, backendUrl, token, signal, present, presentDetail, link = {}, onOpenFeedback) {
     if (type === 'list') {
         const offset = Number.isSafeInteger(values.offset) && values.offset >= 0 ? values.offset : 0;
         const query = typeof values.query === 'string' ? values.query.slice(0, 120) : '';
@@ -201,30 +227,32 @@ async function dinnerAction({ type, values = {} }, backendUrl, token, signal, pr
     const key = link.dinnerId === dinnerId ? link.key || '' : '';
     if (type === 'detail') {
         try {
-            return { item: present(await fetchDinnerById(backendUrl, dinnerId, { token, signal, key }), key) };
+            return { item: presentDetail(await fetchDinnerById(backendUrl, dinnerId, { token, signal, key }), key) };
         } catch (error) {
             // 私密聚餐没有密钥时后端也回 404：提示可能需要分享链接
             if (error?.status === 404) throw new Error(t('dinner:detail.notFound'));
             throw error;
         }
     }
+    // 游客也能看译文；原生页等这个请求的时间比其他动作长
+    if (type === 'translate') return { item: await presentDetail.translate(dinnerId, key) };
     if (!token) throw new Error(t('dinner:updateFailed'));
 
     switch (type) {
-        case 'join': return { item: present(await setDinnerParticipation(backendUrl, token, dinnerId, true, { key }), key) };
-        case 'leave': return { item: present(await setDinnerParticipation(backendUrl, token, dinnerId, false)) };
+        case 'join': return { item: presentDetail(await setDinnerParticipation(backendUrl, token, dinnerId, true, { key }), key) };
+        case 'leave': return { item: presentDetail(await setDinnerParticipation(backendUrl, token, dinnerId, false)) };
         case 'proposal': {
             const slots = Array.isArray(values.slots) ? values.slots : null;
             const proposal = { places: values.places, times: values.times };
             // 新版原生页带三格原文（slots）与关联（placeRefs）；旧版只带 places，不动已有关联
             if (slots) proposal.place_refs = proposalPlaceRefs(values.placeRefs, slots);
-            return { item: present(await saveDinnerProposal(backendUrl, token, dinnerId, proposal)) };
+            return { item: presentDetail(await saveDinnerProposal(backendUrl, token, dinnerId, proposal)) };
         }
-        case 'schedule': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, schedule(values))) };
-        case 'acceptProposals': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, { accept_proposals: values.acceptProposals })) };
-        case 'qqGroup': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, qqFields(values))) };
-        case 'makePublic': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, { visibility: 'public' })) };
-        case 'clearContact': return { item: present(await saveDinnerSchedule(backendUrl, token, dinnerId, { contact_info: '' })) };
+        case 'schedule': return { item: presentDetail(await saveDinnerSchedule(backendUrl, token, dinnerId, schedule(values))) };
+        case 'acceptProposals': return { item: presentDetail(await saveDinnerSchedule(backendUrl, token, dinnerId, { accept_proposals: values.acceptProposals })) };
+        case 'qqGroup': return { item: presentDetail(await saveDinnerSchedule(backendUrl, token, dinnerId, qqFields(values))) };
+        case 'makePublic': return { item: presentDetail(await saveDinnerSchedule(backendUrl, token, dinnerId, { visibility: 'public' })) };
+        case 'clearContact': return { item: presentDetail(await saveDinnerSchedule(backendUrl, token, dinnerId, { contact_info: '' })) };
         case 'delete': await deleteDinner(backendUrl, token, dinnerId); return {};
         case 'comment': {
             // 与网页同一口径先检查（码位计数），后端为准
@@ -232,15 +260,15 @@ async function dinnerAction({ type, values = {} }, backendUrl, token, signal, pr
             if (problem) throw new Error(problem);
             const proposer = values.proposalUserId;
             if (typeof proposer !== 'string' || !proposer || proposer.length > 64) throw new Error(t('dinner:updateFailed'));
-            return { item: present(await postDinnerComment(backendUrl, token, dinnerId, proposer, normalizeDinnerComment(values.content), { key }), key) };
+            return { item: presentDetail(await postDinnerComment(backendUrl, token, dinnerId, proposer, normalizeDinnerComment(values.content), { key }), key) };
         }
         case 'deleteComment': {
             if (!validId(values.commentId)) throw new Error(t('dinner:updateFailed'));
-            return { item: present(await deleteDinnerComment(backendUrl, token, dinnerId, values.commentId), key) };
+            return { item: presentDetail(await deleteDinnerComment(backendUrl, token, dinnerId, values.commentId), key) };
         }
         // 举报这场聚餐：意见反馈页叠在原生聚餐页上（和住民主页的举报一样），聚餐页不用关
         case 'report': {
-            const title = typeof values.title === 'string' ? values.title.slice(0, 120) : '';
+            const title = presentDetail.originalTitle(dinnerId) || (typeof values.title === 'string' ? values.title.slice(0, 120) : '');
             onOpenFeedback?.(dinnerReportPrefill({ id: dinnerId, title }));
             return {};
         }
@@ -280,6 +308,8 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKe
         const reopenProposal = !create && dinnerId ? latestProposal.current : '';
         if (reopenProposal) removeQueryParams([DINNER_PROPOSAL_PARAM]);
         const { signal } = controller;
+        const present = (item, key) => nativeDinner(item, backendUrl, currentUserId, isAdmin, key);
+        const presentDetail = createDetailPresenter(present, backendUrl, token, signal);
         let plugin;
         let listener;
         const removeListener = async () => {
@@ -307,8 +337,7 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKe
                                 setPicker({ id, plugin, hidden });
                             });
                         } else {
-                            payload = await dinnerAction(event, backendUrl, token, signal,
-                                (item, key) => nativeDinner(item, backendUrl, currentUserId, isAdmin, key), { dinnerId, key: dinnerKey },
+                            payload = await dinnerAction(event, backendUrl, token, signal, present, presentDetail, { dinnerId, key: dinnerKey },
                                 prefill => callbacks.current.onOpenFeedback?.(prefill));
                         }
                         response = { ok: true, payload };

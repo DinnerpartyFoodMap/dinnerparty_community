@@ -29,7 +29,11 @@ const { ownerEditTransitionSync, ownModerationFields, scheduleModeration, checkO
 const { listPlaces } = require('../services/placeList');
 const { rateLimit } = require('../../../http/middleware/rateLimit');
 // 防爬限流的计数对象：地点 id（反复看同一家不扣额度）
-const placeIdMember = (req) => (/^\d{1,15}$/.test(String(req.params.id || '')) ? String(req.params.id) : null);
+function placeIdMember(req) {
+    const raw = req.params.id;
+    const id = Number(raw);
+    return /^\d+$/.test(raw) && Number.isSafeInteger(id) && id > 0 ? String(id) : null;
+}
 async function projectRatingViews(rows,viewerId,{map=false,bounds=null}={}){
     const configured=Number(process.env.MAP_EAGER_RATING_LIMIT??100),limit=Number.isSafeInteger(configured)&&configured>=0&&configured<=500?configured:100;
     const visible=rows.filter(r=>!bounds||r.longitude>=bounds.minLng&&r.longitude<=bounds.maxLng&&r.latitude>=bounds.minLat&&r.latitude<=bounds.maxLat);

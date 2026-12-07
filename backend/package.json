@@ -27,6 +27,7 @@
         "search:menu-terms": "node scripts/discovery/backfill_menu_terms.js",
         "search:eval": "node scripts/discovery/ai_search_eval.js",
         "test:ai-clients": "node tests/infrastructure/test_ai_clients.js",
+        "test:translation": "node tests/translation/test_translation_text.js && node tests/translation/test_translations.js && node tests/translation/test_translation_acceptance.js",
         "test:preferences": "node tests/preferences/test_preferences.js",
         "test:community": "node tests/community/test_favorite_collection.js && node tests/community/test_community_preferences.js && node tests/community/test_feedback_retention.js && node tests/community/test_random_decision_chain.js && npm run test:community-follow",
         "test:community-follow": "node tests/community/test_follow_search.js",

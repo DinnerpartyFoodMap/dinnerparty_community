@@ -118,6 +118,15 @@
     "previewLabel": "Markdown プレビュー",
     "emptyPreview": "まだ何も書かれていません"
   },
+  "translation": {
+    "show": "翻訳を表示",
+    "loading": "翻訳中…",
+    "shown": "中国語からの翻訳 · 原文を表示",
+    "partial": "一部は原文のまま · 原文を表示",
+    "failed": "翻訳できませんでした。押して再試行",
+    "limited": "翻訳の上限に達しました。しばらくしてからお試しください",
+    "busy": "ただいま混み合っています。しばらくしてからお試しください"
+  },
   "ai": {
     "generated": "AI 生成",
     "assisted": "AI 整理補助",

@@ -2,6 +2,8 @@ const SILICONFLOW_API_KEY = process.env.SILICONFLOW_API_KEY || '';
 const SILICONFLOW_BASE_URL = (process.env.SILICONFLOW_BASE_URL || 'https://api.siliconflow.cn').replace(/\/$/, '');
 const EMBEDDING_MODEL = process.env.EMBEDDING_MODEL || 'Qwen/Qwen3-Embedding-4B';
 const EMBEDDING_DIMENSIONS = 1024;
+const TRANSLATION_MODEL = process.env.TRANSLATION_MODEL || 'tencent/Hunyuan-MT-7B';
+const hasSiliconFlowConfiguration = () => Boolean(SILICONFLOW_API_KEY);
 
 const DEEPSEEK_API_KEY = process.env.DEEPSEEK_API_KEY || '';
 const DEEPSEEK_BASE_URL = (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/$/, '');
@@ -13,6 +15,7 @@ function positiveInteger(value, fallback) {
 }
 
 const EMBEDDING_TIMEOUT_MS = positiveInteger(process.env.EMBEDDING_TIMEOUT_MS, 15000);
+const TRANSLATION_TIMEOUT_MS = positiveInteger(process.env.TRANSLATION_TIMEOUT_MS, 20000);
 const DEEPSEEK_TIMEOUT_MS = positiveInteger(process.env.DEEPSEEK_TIMEOUT_MS, 15000);
 const DEEPSEEK_EXPANSION_TIMEOUT_MS = positiveInteger(process.env.DEEPSEEK_EXPANSION_TIMEOUT_MS, 6000);
 const INTENT_EXPANSION_CACHE_TTL_MS = positiveInteger(process.env.INTENT_EXPANSION_CACHE_TTL_MS, 60 * 60 * 1000);
@@ -111,6 +114,18 @@ async function createEmbeddings(inputs, { expectedModel, requireModel = false } 
 async function createEmbedding(input) {
     const [embedding] = await createEmbeddings([input]);
     return embedding;
+}
+
+async function translateText(prompt, { model = TRANSLATION_MODEL, timeoutMs = TRANSLATION_TIMEOUT_MS } = {}) {
+    if (!SILICONFLOW_API_KEY) throw new Error('SILICONFLOW_API_KEY is not configured');
+    const body = await postJson(`${SILICONFLOW_BASE_URL}/v1/chat/completions`, {
+        model,
+        temperature: 0,
+        max_tokens: 2048,
+        messages: [{ role: 'user', content: prompt }]
+    }, SILICONFLOW_API_KEY, timeoutMs);
+    const choice = body.choices?.[0];
+    return { text: choice?.message?.content, finishReason: choice?.finish_reason };
 }
 
 function originalIntent(query) {
@@ -376,6 +391,9 @@ async function reviewRecommendationRelevance(query, matches) {
 module.exports = {
     EMBEDDING_MODEL,
     EMBEDDING_DIMENSIONS,
+    TRANSLATION_MODEL,
+    TRANSLATION_TIMEOUT_MS,
+    translateText,
     createEmbedding,
     createEmbeddings,
     expandSearchIntent,
@@ -386,6 +404,7 @@ module.exports = {
     parseRecommendationReviewsContent,
     completeDeepseekJson,
     parseJsonObjectContent,
-    hasEmbeddingConfiguration: () => Boolean(SILICONFLOW_API_KEY),
+    hasSiliconFlowConfiguration,
+    hasEmbeddingConfiguration: hasSiliconFlowConfiguration,
     hasDeepseekConfiguration: () => Boolean(DEEPSEEK_API_KEY)
 };

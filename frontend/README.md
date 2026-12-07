@@ -24,6 +24,7 @@ src/
 ├── api/                      # 保留现有 HTTP 客户端契约
 ├── components/               # 公共 primitives/forms/feedback/layout/data/overlay
 ├── platform/、motion/        # 平台能力与动效政策
+├── translation/              # 住民文字的「显示翻译」
 ├── theme/、styles/、hooks/    # 主题、设计变量、通用 hook
 └── i18n/、img/               # 文案与图片资源
 tests/unit/<模块>/            # 逻辑、桥接与源码约束检查
@@ -39,7 +40,7 @@ native/doc/                  # 真机验证与平台入口说明
 | 日记 / 聚餐 / 海报 | [journey](src/journey/doc/README.md)、[dinners](src/dinners/doc/README.md)、[poster](src/poster/doc/README.md) |
 | 设置与管理 | [settings](src/settings/doc/README.md)、[admin](src/admin/doc/README.md) |
 | 平台与动效 | [platform](src/platform/doc/README.md)、[motion](src/motion/doc/README.md)、[原生工程](native/doc/README.md) |
-| 共用能力 | [components](src/components/doc/README.md)、[api](src/api/doc/README.md)、[theme](src/theme/doc/README.md)、[styles](src/styles/doc/README.md)、[hooks](src/hooks/doc/README.md)、[i18n](src/i18n/doc/README.md) |
+| 共用能力 | [components](src/components/doc/README.md)、[api](src/api/doc/README.md)、[theme](src/theme/doc/README.md)、[styles](src/styles/doc/README.md)、[hooks](src/hooks/doc/README.md)、[i18n](src/i18n/doc/README.md)、[translation](src/translation/doc/README.md) |
 
 ```sh
 npm test                 # 原有检查 + 新增结构检查
