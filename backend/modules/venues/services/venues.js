@@ -60,10 +60,16 @@ function normalizeEvent(input) {
     };
 }
 
+/** null、布尔和空字符串不是坐标：直接 Number() 会变成 0 或 1。 */
+function coordinateNumber(value) {
+    const given = typeof value === 'number' || (typeof value === 'string' && value.trim() !== '');
+    return given ? Number(value) : NaN;
+}
+
 /** 落点坐标：GCJ-02，范围与地点一致；(0,0) 视为未选。 */
 function normalizeCoordinates(latitude, longitude) {
-    const lat = Number(latitude);
-    const lng = Number(longitude);
+    const lat = coordinateNumber(latitude);
+    const lng = coordinateNumber(longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw failure(400, 'INVALID_COORDINATE', '坐标无效');
     if (lng < -180 || lng > 180) throw failure(400, 'INVALID_COORDINATE', '经度超出范围');
     if (Math.abs(lat) > MAX_MERCATOR_LAT) throw failure(400, 'INVALID_COORDINATE', '纬度超出范围');

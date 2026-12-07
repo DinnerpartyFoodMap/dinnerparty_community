@@ -254,6 +254,30 @@ function lastAudit() {
         }
     });
 
+    // A missing/invalid JSON coordinate must not be accepted as 0: Number(null),
+    // Number(false) and Number('') are all finite and would otherwise turn
+    // { latitude: 31, longitude: null } into a point at (31, 0).
+    await test('JSON null or boolean coordinates are rejected instead of being coerced to zero', () => {
+        push([event('coords-null')]);
+        const row = venueStore.findByExternalKey(client, 'denpawave', 'coords-null');
+        for (const [latitude, longitude, label] of [
+            [31, null, 'null longitude'],
+            [null, 121, 'null latitude'],
+            [false, 121, 'boolean latitude'],
+            ['', 121, 'empty latitude']
+        ]) {
+            assert.throws(
+                () => venues.place({ id: row.id, latitude, longitude, adminId }),
+                error => error.status === 400 && error.code === 'INVALID_COORDINATE',
+                label
+            );
+            const current = rowOf(row.id);
+            assert.equal(current.status, 'pending', label);
+            assert.equal(current.latitude, null, label);
+            assert.equal(current.longitude, null, label);
+        }
+    });
+
     await test('resolve exposes only status/coordinates for all four states and degrades corrupted placed rows', () => {
         push([event('resolve-pending'), event('resolve-placed'), event('resolve-ignored'), event('resolve-corrupt')]);
         const pending = venueStore.findByExternalKey(client, 'denpawave', 'resolve-pending');
