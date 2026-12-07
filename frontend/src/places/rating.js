@@ -14,8 +14,6 @@ export const RATING_TIERS = Object.freeze([
 
 // 评价人数少于这个数时注明“评价较少”（大众点评要攒够 10 条精选评价才显示星级；这里社区小，用 3）
 export const FEW_RATINGS = 3;
-// 综合评价落在“均线之下 / 强烈拒绝”时按避雷显示；没人评价时沿用“避雷”标签
-export const AVOID_BELOW_AVERAGE = 2.5;
 export const AVOID_TAG = '避雷';
 // “待探索”：还没去过、先标记的地点。创建时不需要评价；没人评价前地图上显示问号图标（与后端 ratingBusiness.js 一致）
 export const EXPLORE_TAG = '待探索';
@@ -70,13 +68,13 @@ export function toggleCategoryTag(category, tag, on) {
     return tags.join(', ');
 }
 
-/** 社区“避雷”标签始终保留警示；其他地点按已有评价判断。 */
+/**
+ * 避雷：有“避雷”标签，或“均线之下 / 强烈拒绝”的人数超过一半（与后端 ratingWarning.js 一致）。
+ * 不看平均分：卡片显示的是估计分，它的差评保护用的也是这个条件，差评没过半时图标和卡片都按普通地点显示。
+ */
 export function isAvoidedPlace(place) {
     if (!place) return false;
-    if (hasAvoidTag(place.category)) return true;
-    const count = Number(place.rating_count) || 0;
-    if (count > 0) return Number(place.rating_average) < AVOID_BELOW_AVERAGE || Number(place.rating_negative_count)>count/2;
-    return hasAvoidTag(place.category);
+    return hasAvoidTag(place.category) || Number(place.rating_negative_count) > Number(place.rating_count) / 2;
 }
 
 /** 卡片上的一行摘要：“均线之上 3.2 · 12 人评价”，没人评价时“暂无评价” */

@@ -77,7 +77,7 @@ import { sanitizeSheet, NATIVE_SHEETS } from '../../../src/platform/nativeMapChr
 {
     const members = { key: 'cluster:1:5', places: [
         { id: 7, name: '甲', category: '拉面', per_person_cost: 40, longitude: 113.3, latitude: 23.1 },
-        { id: 8, name: '', category: '', longitude: 113.3, latitude: 23.1, rating_count: 3, rating_average: 1.2 },
+        { id: 8, name: '', category: '', longitude: 113.3, latitude: 23.1, rating_count: 3, rating_average: 1.2, rating_negative_count: 3 },
         { id: 'amap_B0', isMarked: false, name: '未收录', longitude: 113.3, latitude: 23.1 }
     ] };
     const sheet = clusterMembersChromeSheet(members);

@@ -19,9 +19,9 @@ flowchart TD
     Evidence --> Model[私有服务计算贡献 / 一致度 / 时间衰减]
     Model --> Publish[事务更新声誉 / 全评分权重 / 成功时间]
     Publish --> Summary
-    Summary --> Avoid{有评分?}
-    Avoid -->|是| Average[综合分小于 2.5 才避雷]
-    Avoid -->|否| Tag[使用避雷分类标签]
+    Summary --> Avoid{有避雷标签 或 1/2 分人数过半?}
+    Avoid -->|是| Warn[按避雷处理]
+    Avoid -->|否| Normal[普通地点]
 ```
 
 | 选择 | 当前实现 | 对照 |

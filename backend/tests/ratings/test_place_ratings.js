@@ -64,8 +64,10 @@ function testPureRules() {
     assert.equal(ratings.isAvoidedPlace({ category: '避雷', rating_count: 0, rating_average: null }), true);
     assert.equal(ratings.isAvoidedPlace({ category: '避雷', rating_count: 3, rating_average: 3.2 }), true);
     assert.equal(ratings.isAvoidedPlace({ category: '火锅', rating_count:3,rating_average:2.67,rating_negative_count:2 }),true);
-    assert.equal(ratings.isAvoidedPlace({ category: '火锅', rating_count: 2, rating_average: 2.49 }), true);
-    assert.equal(ratings.isAvoidedPlace({ category: '火锅', rating_count: 2, rating_average: 2.5 }), false);
+    assert.equal(ratings.isAvoidedPlace({ category: '火锅', rating_count: 1, rating_average: 2, rating_negative_count: 1 }), true);
+    assert.equal(ratings.isAvoidedPlace({ category: '小吃', rating_count: 2, rating_average: 2.1, rating_negative_count: 1 }), false, 'an even split is not a warning, whatever the average');
+    assert.equal(ratings.isAvoidedPlace({ category: '火锅', rating_count: 3, rating_average: 2.49, rating_negative_count: 1 }), false);
+    assert.equal(ratings.isAvoidedPlace({ category: '火锅', rating_count: 0, rating_average: null, rating_negative_count: 0 }), false);
     // Beijing-time quota day: 2026-10-14 23:59 +08 and 2026-10-15 00:00 +08.
     const beforeMidnight = Date.UTC(2026, 9, 14, 15, 59);
     assert.equal(ratings.quotaDay(beforeMidnight), '2026-10-14');
@@ -131,7 +133,20 @@ async function testWeightedSummaries() {
     const row = sql.prepare(`SELECT ${ratings.RATING_COLUMNS_SQL} FROM Place p WHERE p.id = ?`).get(place);
     assert.equal(row.rating_average, summary.average, 'map/search aggregates match the panel');
     assert.equal(row.rating_count, 2);
-    assert.equal(ratings.isAvoidedPlace(row), false, 'avoidance uses the weighted public score');
+    assert.equal(ratings.isAvoidedPlace(row), false);
+    // The negative rater weighs more: the average drops below 2.5 but only half of the raters are negative.
+    const split = makePlace('评价各半店');
+    rate(split, trusted, 1);
+    rate(split, newcomer, 4);
+    sql.prepare('UPDATE PlaceRating SET weight = ? WHERE place_id = ? AND user_id = ?').run(1.2, split, trusted);
+    sql.prepare('UPDATE PlaceRating SET weight = ? WHERE place_id = ? AND user_id = ?').run(0.4, split, newcomer);
+    assert.equal((await ratings.ratingSummary(split)).average, 1.75);
+    const splitRow = () => sql.prepare(`SELECT p.category, ${ratings.RATING_COLUMNS_SQL} FROM Place p WHERE p.id = ?`).get(split);
+    assert.equal(ratings.isAvoidedPlace(splitRow()), false, 'avoidance counts raters, not weights');
+    rate(split, makeUser('weighted-third'), 2);
+    await ratings.ratingSummary(split);
+    assert.equal(ratings.isAvoidedPlace(splitRow()), true, 'a negative majority is a warning');
+    sql.prepare('DELETE FROM Place WHERE id = ?').run(split);
     sql.prepare('DELETE FROM Place WHERE id = ?').run(place);
 }
 async function testPersonalization() {

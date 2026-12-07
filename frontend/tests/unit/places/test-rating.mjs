@@ -28,8 +28,10 @@ assert.equal(isAvoidedPlace({ category: '快餐, 避雷' }), true, 'legacy rows 
 assert.equal(isAvoidedPlace({ category: '快餐, 避雷', rating_count: 0, rating_average: null }), true);
 assert.equal(isAvoidedPlace({ category: '快餐, 避雷', rating_count: 4, rating_average: 3.1 }), true);
 assert.equal(isAvoidedPlace({ category: '不避雷', rating_count:0 }),false,'match the exact category token');
-assert.equal(isAvoidedPlace({ category: '火锅', rating_count: 2, rating_average: 2.4 }), true);
-assert.equal(isAvoidedPlace({ category: '火锅', rating_count: 2, rating_average: 2.5 }), false);
+assert.equal(isAvoidedPlace({ category: '火锅', rating_count: 1, rating_average: 2, rating_negative_count: 1 }), true);
+assert.equal(isAvoidedPlace({ category: '小吃', rating_count: 2, rating_average: 2.1, rating_negative_count: 1 }), false, 'an even split is not a warning, whatever the average');
+assert.equal(isAvoidedPlace({ category: '火锅', rating_count: 3, rating_average: 2.49, rating_negative_count: 1 }), false);
+assert.equal(isAvoidedPlace({ category: '火锅', rating_count: 0, rating_average: null, rating_negative_count: 0 }), false);
 assert.equal(isAvoidedPlace({category:'火锅',rating_count:3,rating_average:2.67,rating_negative_count:2}),true,'a negative majority stays visible before model scores arrive');
 assert.equal(isAvoidedPlace(null), false);
 
@@ -92,7 +94,7 @@ assert.equal(ratingDisplay({...raw,estimate:{...raw.estimate,active:false}}).sum
 const retainedPlace={rating_count:1,rating_average:3,rating_estimate:{active:true,evidence_count:0,average:null}};
 assert.deepEqual(ratingDisplay(null,retainedPlace).summary,{count:1,average:3},'map keeps stored default ratings when an estimate has no qualifying votes');
 assert.deepEqual(ratingDisplay({summary:{count:1,average:3},estimate:retainedPlace.rating_estimate}).summary,{count:1,average:3},'detail panel preserves the same fallback');
-assert.equal(isAvoidedPlace({rating_count:9,rating_average:1,rating_estimate:raw.estimate}),true);
+assert.equal(isAvoidedPlace({rating_count:9,rating_average:1,rating_negative_count:9,rating_estimate:raw.estimate}),true);
 assert.equal(ratingDisplay({...raw,prediction:{active:true,average:null,status:'insufficient'}}).personal,null);
 
 // The low-tail model adds a hint, never a third score or a permanent avoidance flag.

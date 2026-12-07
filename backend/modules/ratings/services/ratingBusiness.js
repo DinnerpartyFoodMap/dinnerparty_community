@@ -8,7 +8,7 @@ const {context,same,profileRows}=require('./ratingSnapshot');
 const {placeMeanVector,resetMeanVectorCache}=require('./meanVectorAdapter');
 const {userRatingWeight,encodeMean}=require('./ratingReputation');
 const {appendRatingRevision,commandHash}=require('./ratingHistory');
-const {hasAvoidTag,AVOID_BELOW_AVERAGE,isAvoidedPlace}=require('./ratingWarning');
+const {hasAvoidTag,isAvoidedPlace}=require('./ratingWarning');
 const RATING_SCORES=Object.freeze([1,2,3,4]),OFFSET=8*3600000,DAY=86400000;
 function fail(status,message){throw Object.assign(new Error(message),{status,publicMessage:message});}
 function isValidScore(n){return Number.isInteger(n)&&RATING_SCORES.includes(n);}
@@ -162,4 +162,4 @@ async function mutate(user,placeId,score,options={}){
 }
 async function ratePlace(user,id,score,options){if(!isValidScore(score)){requirePlace(id,user.id);fail(400,'请选择一个评价');}return mutate(user,id,score,options);}
 async function withdrawRating(user,id,options){return mutate(user,id,null,options);}
-module.exports={RATING_SCORES,AVOID_BELOW_AVERAGE,RATING_COLUMNS_SQL:summaryAdapter.RATING_COLUMNS_SQL,isValidScore,ratingTier,isAvoidedPlace,defaultCreationScore,insertCreationRating,quotaDay,quotaResetsAt,ratingQuota,dailyLimit,ratingState,ratePlace,withdrawRating,ratingSummary:summaryAdapter.ratingSummary,personalizedSummary,personalizedAverages,personalizedAveragesSnapshot,resetMeanVectorCache};
+module.exports={RATING_SCORES,RATING_COLUMNS_SQL:summaryAdapter.RATING_COLUMNS_SQL,isValidScore,ratingTier,isAvoidedPlace,defaultCreationScore,insertCreationRating,quotaDay,quotaResetsAt,ratingQuota,dailyLimit,ratingState,ratePlace,withdrawRating,ratingSummary:summaryAdapter.ratingSummary,personalizedSummary,personalizedAverages,personalizedAveragesSnapshot,resetMeanVectorCache};

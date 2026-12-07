@@ -538,7 +538,7 @@ const canvas = {
     const places = [
         { id: 1, name: '甲', longitude: 113.3000, latitude: 23.1000 },
         { id: 2, name: '乙', longitude: 113.3005, latitude: 23.1000 },
-        { id: 3, name: '避雷', longitude: 113.3010, latitude: 23.1000, rating_count: 3, rating_average: 1.2 },
+        { id: 3, name: '避雷', longitude: 113.3010, latitude: 23.1000, rating_count: 3, rating_average: 1.2, rating_negative_count: 3 },
         { id: 'amap_B0', isMarked: false, name: '未收录', longitude: 113.3015, latitude: 23.1000 },
         { id: 4, name: '没坐标', longitude: 'x', latitude: 23 },
         null

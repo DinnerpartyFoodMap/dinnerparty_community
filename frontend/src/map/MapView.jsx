@@ -1174,7 +1174,7 @@ export default function MapView({
         }
     };
     // 评价变化后（或评价面板拿到更新的汇总）：同步附近缓存、搜索/沿途结果与选中地点的评价字段，
-    // 标记的避雷图标随综合评价立即更新，不等下一次附近请求。值没变时不触发重渲染。
+    // 标记的避雷图标随评价立即更新，不等下一次附近请求。值没变时不触发重渲染。
     const applyRatingSummary = (placeId, summary, data) => {
         if (placeId == null || !summary) return;
         const patch = { rating_count: Number(summary.count) || 0, rating_average: summary.count ? summary.average : null, rating_negative_count:summary.distribution?(Number(summary.distribution[1])||0)+(Number(summary.distribution[2])||0):undefined, rating_estimate: data?.estimate ?? null, predicted_rating: data?.prediction ?? null, rating_mine:data?.mine??null, rating_risk: data?.risk ?? data?.estimate?.risk ?? null, rating_viewer_id:currentUser?.id??null, rating_deferred:false };

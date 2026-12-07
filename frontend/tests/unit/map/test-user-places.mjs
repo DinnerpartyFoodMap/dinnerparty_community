@@ -31,7 +31,7 @@ assert.equal(lastModifierOf({ ...base, creator_id: null }).clickable, false);
 const places = [
     { id: 3, name: '新店', category: '面馆', per_person_cost: 25, created_time: '2026-03-01 08:00:00', moderation_status: 'visible', rating_count: 2, rating_average: 4 },
     { id: 2, name: '审核中的店', category: '', created_time: '2026-02-01 08:00:00', moderation_status: 'checking' },
-    { id: 1, name: '避雷店', category: '快餐', created_time: '2026-01-01 08:00:00', moderation_status: 'visible', rating_count: 3, rating_average: 1.5 }
+    { id: 1, name: '避雷店', category: '快餐', created_time: '2026-01-01 08:00:00', moderation_status: 'visible', rating_count: 3, rating_average: 1.5, rating_negative_count: 3 }
 ];
 const user = { id: 'u-maker', name: '九日缤' };
 const ready = { user, status: 'ready', places, total: 3, relation: { self: false, blocked: false } };

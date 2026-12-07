@@ -32,7 +32,7 @@ function setMarkerImage(img, src, fallback) {
     if (img.getAttribute('src') !== src) img.src = src;
 }
 
-/** 避雷图标：综合评价落在“均线之下 / 强烈拒绝”；没人评价时看“避雷”标签（见 rating.js） */
+/** 避雷图标：有“避雷”标签，或差评超过一半（见 rating.js） */
 export function isThunderPlace(place) {
     return isAvoidedPlace(place);
 }

@@ -181,7 +181,7 @@ function rankSemanticRows(rows, { center, bounds, limit = REVIEW_CANDIDATES, min
     const viewRadius = viewportRadiusKm(safeCenter, safeBounds);
     const radiusKm = safeCenter ? searchRadiusKm(viewRadius) : null;
 
-    // 避雷地点（综合评价在“均线之下”及以下；无人评价时看“避雷”标签）不进入 AI 推荐
+    // 避雷地点（有“避雷”标签，或差评超过一半）不进入 AI 推荐
     const candidates = rows.filter((row) => !isAvoidedPlace(row)).map((row) => {
         const semantic = semanticScore(row.vector_distance);
         const detailCompleteness = placeDetailCompleteness(row);
