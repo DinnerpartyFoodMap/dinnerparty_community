@@ -8,7 +8,7 @@
 //      模型额度按 IP 段和全站，与注册（QQ）、改名（住民）额度分开；
 //      缓存命中 / 格式错误 / 重名不占模型额度，跳过检查不缓存。
 //   B. /users/phone-code/verify：字段校验与 /users/register 同样的状态码和文案；
-//      不消费、不延期任何验证码；错码和注册共用次数；手机号已绑定只在短信码正确后 409；
+//      不消费、不延期任何验证码；错码和注册共用次数；发码后号码被绑定，短信码正确时返回 409；
 //      别的 QQ 申请的短信码不可用；并发错码最多计 5 次；群内挑战码不查白名单、私信码查。
 //   C. /users/register：旧客户端无手机号、密码 6–128 不 trim 且先于所有验证码检查、
 //      可归因失败带 field。
@@ -53,6 +53,7 @@ const loginThrottle = require('../../modules/accounts/services/loginThrottle');
 const usersRouter = require('../../modules/accounts/routes/users');
 
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
+const BOUND_PHONE_ERROR = { error: '该手机号已绑定现有账号', code: 'phone_already_bound', field: 'phone' };
 
 // ---- 假模型 -------------------------------------------------------------------------
 const pass = () => ({ flagged: false, confidence: 0 });
@@ -585,12 +586,32 @@ testCase('/phone-code：失败都带 field、no-store，QQ 码错误计次且不
     assertField(response, 'qq');
     assert.equal(qqCodeRow(qq).attempts, 0);
 
-    const phone = freshPhone();
-    response = await requestSms({ qq, verificationCode: wrongCode(qqCode), phone });
-    assertStatus(response, 400);
-    assertField(response, 'code');
-    assert.equal(qqCodeRow(qq).attempts, 1);
-    assert.equal(smsSent.length, 0, 'QQ 码错误不发短信');
+    const boundPhone = freshPhone();
+    const canonicalPhone = phoneVerification.normalizePhone(boundPhone);
+    insertUser({ username: 'PhoneCodeBoundOwner', phone: canonicalPhone });
+    const findUserByPhone = phoneVerification.findUserByPhone;
+    let phoneLookups = 0;
+    phoneVerification.findUserByPhone = (phone) => {
+        phoneLookups += 1;
+        return findUserByPhone(phone);
+    };
+    try {
+        response = await requestSms({ qq, verificationCode: wrongCode(qqCode), phone: boundPhone });
+        assertStatus(response, 400);
+        assert.deepEqual(response.body, { error: 'QQ验证码错误，还可以再试 4 次', field: 'code' });
+        assert.equal(qqCodeRow(qq).attempts, 1);
+
+        fakeSms.configured = false;
+        response = await requestSms({ qq, verificationCode: qqCode, phone: boundPhone });
+        assertStatus(response, 503);
+        assertField(response, 'phone');
+        assert.equal(phoneLookups, 0, 'QQ 码错误或短信通道不可用时不查号码占用');
+        assert.equal(phoneCodeRow(canonicalPhone), undefined);
+        assert.equal(smsSent.length, 0);
+    } finally {
+        phoneVerification.findUserByPhone = findUserByPhone;
+        fakeSms.configured = true;
+    }
 
     const boundQQ = freshQQ();
     insertUser({ username: 'PhoneCodeBoundQQ', qq: boundQQ });
@@ -600,14 +621,51 @@ testCase('/phone-code：失败都带 field、no-store，QQ 码错误计次且不
     assert.match(response.body.error, /已被其他住民绑定/);
     assert.equal(smsSent.length, 0);
 
+    response = await requestSms({ qq, verificationCode: qqCode, phone: boundPhone });
+    assertStatus(response, 409);
+    assert.deepEqual(response.body, BOUND_PHONE_ERROR);
+    assertNoStore(response);
+    assert.equal(phoneCodeRow(canonicalPhone).status, 'failed');
+    assert.equal(smsSent.length, 0);
+
+    const phone = freshPhone();
     response = await requestSms({ qq, verificationCode: qqCode, countryCode: '86', phone });
-    assertStatus(response, 200);
+    assertStatus(response, 200, '换一个可用号码可以立即发码');
     assertNoStore(response);
     assert.equal(qqCodeRow(qq).status, 'sent', '发短信不消费 QQ 码');
     const smsRow = phoneCodeRow(lastSms().phone);
     assert.equal(smsRow.status, 'sent');
     assert.equal(smsSent.length, 1);
     assert.equal(lastSms().purpose, 'register');
+});
+
+testCase('/phone-code：依次尝试不同的已绑定号码会用完同一 QQ 的配额', async () => {
+    const qq = whitelist(freshQQ());
+    const verificationCode = issueQQCode(qq);
+    const limit = phoneVerification.LIMITS.perSubject;
+    for (let i = 0; i < limit; i += 1) {
+        const phone = freshPhone();
+        const canonicalPhone = phoneVerification.normalizePhone(phone);
+        insertUser({ username: freshName('SmsQuotaOwner'), phone: canonicalPhone });
+        const response = await requestSms({ qq, verificationCode, phone });
+        assertStatus(response, 409);
+        assert.deepEqual(response.body, BOUND_PHONE_ERROR);
+        assert.equal(phoneCodeRow(canonicalPhone).status, 'failed');
+    }
+
+    const phone = freshPhone();
+    const canonicalPhone = phoneVerification.normalizePhone(phone);
+    insertUser({ username: 'SmsQuotaLastOwner', phone: canonicalPhone });
+    const response = await requestSms({ qq, verificationCode, phone });
+    assertStatus(response, 429);
+    assertField(response, 'phone');
+    assert.equal(response.body.code, undefined);
+    assert.match(response.body.error, /获取短信验证码的次数过多，请一小时后再试/);
+    assert.ok(Number(response.headers.get('retry-after')) > 0);
+    assertNoStore(response);
+    assert.equal(phoneCodeRow(canonicalPhone), undefined);
+    assert.equal(smsSent.length, 0);
+    assert.equal(qqCodeRow(qq).status, 'sent');
 });
 
 testCase('/phone-code/verify：格式与 QQ 字段失败和 /users/register 一致', async () => {
@@ -699,41 +757,38 @@ testCase('/phone-code/verify：错 QQ 码、错短信码的文案和注册一致
     assert.equal(phoneCodeRow(smsD.phone).attempts, 1);
 });
 
-testCase('/phone-code/verify：手机号已绑定只在短信码正确后 409，两个码都不消费', async () => {
+testCase('/phone-code/verify 和 /register：发码后号码被绑定，两个码都正确时返回 409 且不消费', async () => {
     const phone = freshPhone();
     const canonicalPhone = phoneVerification.normalizePhone(phone);
-    const ownerId = insertUser({ username: 'BoundPhoneOwner', phone: canonicalPhone });
     const qq = whitelist(freshQQ());
-    const qqCode = issueQQCode(qq);
-    const smsInfo = issuePhoneCode(qq, phone);
-    const phoneBefore = codeState(phoneCodeRow(smsInfo.phone));
+    const verificationCode = issueQQCode(qq);
+    const request = { qq, verificationCode, phone };
+    assertStatus(await requestSms(request), 200);
+    const phoneCode = lastSms().code;
+    const phoneBefore = codeState(phoneCodeRow(canonicalPhone));
     const qqBefore = codeState(qqCodeRow(qq));
+    const ownerId = insertUser({ username: 'BoundPhoneOwner', phone: canonicalPhone });
 
-    let response = await verifyPhone({
-        qq, verificationCode: qqCode, phone, phoneCode: wrongCode(smsInfo.code)
-    });
+    let response = await verifyPhone({ ...request, phoneCode: wrongCode(phoneCode) });
     assertStatus(response, 400);
     assertField(response, 'phoneCode', undefined);
     assert.doesNotMatch(response.body.error, /已绑定/);
 
-    response = await verifyPhone({ qq, verificationCode: qqCode, phone, phoneCode: smsInfo.code });
+    response = await verifyPhone({ ...request, phoneCode });
     assertStatus(response, 409);
-    assertField(response, 'phone');
-    assert.equal(response.body.error, '该手机号已绑定其他住民');
+    assert.deepEqual(response.body, BOUND_PHONE_ERROR);
     assertNoStore(response);
-    assert.deepEqual(codeState(phoneCodeRow(smsInfo.phone)), { ...phoneBefore, attempts: 1 });
+    assert.deepEqual(codeState(phoneCodeRow(canonicalPhone)), { ...phoneBefore, attempts: 1 });
     assert.deepEqual(codeState(qqCodeRow(qq)), qqBefore);
 
-    const registered = await register({
-        username: freshName('BoundPhoneNew'), qq, verificationCode: qqCode, phone, phoneCode: smsInfo.code
-    });
+    const username = freshName('BoundPhoneNew');
+    const registered = await register({ ...request, username, phoneCode });
     assertStatus(registered, 409);
-    assertField(registered, 'phone');
-    assertSameFailure(registered, response);
-    assert.deepEqual(codeState(phoneCodeRow(smsInfo.phone)), { ...phoneBefore, attempts: 1 }, '两个码都没消费');
+    assert.deepEqual(registered.body, BOUND_PHONE_ERROR);
+    assert.deepEqual(codeState(phoneCodeRow(canonicalPhone)), { ...phoneBefore, attempts: 1 }, '两个码都没消费');
     assert.deepEqual(codeState(qqCodeRow(qq)), qqBefore);
     assert.equal(sql.prepare('SELECT phone FROM User WHERE id = ?').get(ownerId).phone, canonicalPhone);
-    assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM User WHERE username = 'BoundPhoneNew'").get().n, 0);
+    assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM User WHERE username = ?').get(username).n, 0);
 });
 
 testCase('/phone-code/verify：成功不消费、不延长期限，多次预检后同一组码仍可注册', async () => {

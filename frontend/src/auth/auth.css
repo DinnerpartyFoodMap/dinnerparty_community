@@ -1,4 +1,4 @@
-/* 登录、注册与找回密码（AuthPage.jsx、RegisterSteps.jsx、components/QQVerify.jsx） */
+/* 登录、注册与找回密码（AuthPage.jsx、RegisterSteps.jsx、components/） */
 .fm-auth-card {
     display: flex;
     flex-direction: column;
@@ -12,8 +12,8 @@
 }
 
 .fm-auth-card code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 20px;
+    font: var(--text-title3);
+    font-family: var(--font-mono);
     font-weight: var(--weight-semibold);
     letter-spacing: 0.04em;
     font-variant-numeric: tabular-nums;
@@ -23,7 +23,8 @@
 
 .fm-auth-group { align-items: center; text-align: center; }
 .fm-auth-group strong { font: var(--text-headline); }
-.fm-auth-group__number { display: inline-flex; align-items: center; color: var(--color-text-secondary); font: var(--text-footnote); }
+.fm-auth-group__number { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; color: var(--color-text-secondary); font: var(--text-footnote); font-variant-numeric: tabular-nums; }
+.fm-auth-group__number .fm-button { padding: 0 12px; font-size: var(--text-footnote-size); }
 .fm-auth-group img { display: block; width: min(200px, 60%); aspect-ratio: 1; border-radius: var(--radius-md); }
 
 /* 是否完成 QQ 验证 */
@@ -33,25 +34,68 @@
     gap: 8px;
     min-height: 44px;
     box-sizing: border-box;
-    padding: 10px 12px;
+    padding: 8px 12px;
     border-radius: var(--radius-md);
     background: var(--color-bg-overlay);
     color: var(--color-text-secondary);
     font: var(--text-body);
-    font-weight: var(--weight-semibold);
 }
 .fm-auth-status .material-symbols-outlined { flex: none; font-size: 20px; }
-.fm-auth-status[data-tone='success'] { background: color-mix(in srgb, var(--color-success) 12%, transparent); color: var(--color-success-text); }
-.fm-auth-status[data-tone='waiting'] { background: color-mix(in srgb, var(--color-warning) 12%, transparent); color: var(--color-warning-text); }
-.fm-auth-status[data-tone='danger'] { background: color-mix(in srgb, var(--color-danger) 12%, transparent); color: var(--color-danger-text); }
+.fm-auth-status[data-tone='success'] { background: color-mix(in srgb, var(--color-success) 10%, var(--color-bg-surface)); color: var(--color-success-text); }
+.fm-auth-status[data-tone='waiting'] { background: color-mix(in srgb, var(--color-warning) 10%, var(--color-bg-surface)); color: var(--color-warning-text); }
+.fm-auth-status[data-tone='danger'] { background: color-mix(in srgb, var(--color-danger) 10%, var(--color-bg-surface)); color: var(--color-danger-text); }
 .fm-auth-status[data-tone='waiting'] .material-symbols-outlined { animation: fm-auth-spin 1.1s linear infinite; }
 :root[data-motion='reduced'] .fm-auth-status .material-symbols-outlined { animation: none; }
 @keyframes fm-auth-spin { to { transform: rotate(360deg); } }
 
-/* 输入框右侧的显示 / 隐藏密码、重发 */
+/* 输入框：浏览器里小于 16px 时 iOS Safari 聚焦会放大页面 */
+:is(.fm-auth-page, .fm-register) :is(input, select) { font-size: 16px; }
+
+/* 密码框右侧按住显示的按钮：长按不选中文字、不弹系统菜单，手指滑动不滚动页面 */
 .fm-auth-field { position: relative; }
 .fm-auth-field > input { width: 100%; }
-.fm-auth-field__end { position: absolute; top: 0; right: 4px; height: 100%; display: flex; align-items: center; }
+.fm-icon-button.fm-auth-reveal {
+    position: absolute;
+    top: 0;
+    right: 2px;
+    background: transparent;
+    box-shadow: none;
+    color: var(--color-text-secondary);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+}
+.fm-icon-button.fm-auth-reveal[aria-pressed='true'] { color: var(--theme-primary-text); }
+
+/* 短信验证码和重发在同一个框里 */
+.fm-auth-code { display: flex; align-items: center; height: 44px; box-sizing: border-box; border-radius: var(--radius-md); }
+.fm-auth-code > input { flex: 1; min-width: 0; height: 100%; box-sizing: border-box; padding: 0 12px; border: 0; outline: none; background: transparent; color: inherit; font-family: inherit; font-variant-numeric: tabular-nums; }
+.fm-auth-code > .fm-button { flex: none; min-height: 42px; padding: 0 12px; font-size: var(--text-footnote-size); font-variant-numeric: tabular-nums; }
+
+/* 没勾协议时，原因在勾选的上一行；勾选那一行会抖，左右留出抖动的余地 */
+.fm-auth-terms { display: flex; flex-direction: column; gap: 4px; }
+.fm-auth-agree { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--color-text-secondary); font: var(--text-footnote); cursor: pointer; }
+.fm-auth-agree input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--theme-primary); }
+.fm-auth-agree input[aria-invalid='true'] { outline: 2px solid var(--color-danger); outline-offset: 1px; border-radius: 4px; /* design-token-ignore 贴着系统勾选框的圆角 */ }
+.fm-auth-agree a { color: var(--theme-primary-text); }
+
+/* ---- 登录面板：标题栏和主按钮固定，中间滚动 ---- */
+.fm-auth-page { display: flex; flex-direction: column; min-height: 0; max-height: 100%; background: var(--color-bg-surface); }
+.fm-auth-page__form { display: flex; flex-direction: column; min-height: 0; }
+.fm-auth-page__body { display: flex; flex-direction: column; gap: 12px; min-height: 0; overscroll-behavior: contain; padding: 16px; }
+.fm-auth-page__body > * { flex-shrink: 0; }
+.fm-auth-page__body input:not([type='checkbox']) { width: 100%; }
+.fm-auth-page__footer { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 8px 16px 16px; overflow-x: clip; }
+.fm-auth-page__mode { margin: 0; color: var(--color-text-secondary); font: var(--text-footnote); }
+.fm-auth-page__mode strong { color: var(--color-text-primary); font-weight: var(--weight-semibold); }
+.fm-auth-page__row { display: flex; align-items: center; gap: 8px; }
+.fm-auth-page__row > input { flex: 1; min-width: 0; }
+.fm-auth-page__row > .fm-button { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fm-auth-page__legal { margin: 0; text-align: center; font: var(--text-footnote); }
+.fm-auth-page__legal a { display: inline-flex; align-items: center; min-height: 44px; color: var(--color-text-secondary); }
+.fm-auth-label { display: block; margin-bottom: 4px; color: var(--color-text-secondary); font: var(--text-footnote); }
+.fm-auth-hint { margin: 4px 0 0; color: var(--color-text-secondary); font: var(--text-caption); }
 
 /* ---- 移动端分步注册：全屏，标题、一项内容、底部主按钮 ---- */
 .fm-surface.fm-register {
@@ -70,11 +114,12 @@
     background: var(--color-bg-base);
 }
 .fm-register__page { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+/* 44 的按钮里图标是 24，左边距 6 让图标与下面的内容左对齐 */
 .fm-register__nav {
     flex: none;
     width: 44px;
     height: 44px;
-    margin: 4px 0 0 8px;
+    margin: 4px 0 0 6px;
     padding: 0;
     border: 0;
     border-radius: var(--radius-full);
@@ -82,18 +127,14 @@
     color: var(--color-text-primary);
     cursor: pointer;
 }
-.fm-register__nav .material-symbols-outlined { display: block; font-size: 24px; text-align: center; }
-.fm-register__progress { flex: none; height: 4px; margin: 4px 20px 0; border-radius: var(--radius-full); background: var(--color-border); overflow: hidden; }
+.fm-register__nav:disabled { opacity: 0.45; cursor: default; }
+.fm-register__nav .material-symbols-outlined { display: block; font-size: 24px; font-variation-settings: 'wght' 600; text-align: center; }
+.fm-register__progress { flex: none; height: 4px; margin: 4px 16px 0; border-radius: var(--radius-full); background: var(--color-border); overflow: hidden; }
 .fm-register__progress > span { display: block; height: 100%; border-radius: inherit; background: var(--theme-primary); transition: width 220ms ease; }
-.fm-register__body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px; }
-.fm-register__body h1 { margin: 0 0 20px; font: var(--text-title1); color: var(--color-text-primary); }
+.fm-register__body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 24px 16px 16px; }
+.fm-register__body h1 { margin: 0 0 16px; font: var(--text-title1); color: var(--color-text-primary); }
 .fm-register__fields { display: flex; flex-direction: column; gap: 12px; }
-.fm-register__fields input:not([type='checkbox']) { height: 50px !important; font-size: 16px; }
-.fm-register__fields select { height: 50px !important; }
-.fm-register__footer { flex: none; display: flex; flex-direction: column; gap: 12px; padding: 8px 20px 16px; }
-.fm-auth-agree { display: flex; align-items: flex-start; gap: 8px; color: var(--color-text-secondary); font: var(--text-footnote); cursor: pointer; }
-.fm-auth-agree input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--theme-primary); }
-.fm-auth-agree a { color: var(--color-text-primary); }
+.fm-register__footer { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 8px 16px 16px; overflow-x: clip; }
 
 @media (prefers-reduced-motion: no-preference) {
     :root:not([data-motion='reduced']) .fm-register__fields[data-enter] { animation: fm-register-in 220ms cubic-bezier(.05, .7, .1, 1); }

@@ -48,16 +48,20 @@ function corsHeaders(extra = {}) {
     };
 }
 
-function json(route, status, body) {
+function json(route, status, body, extraHeaders = {}) {
     return route.fulfill({
         status,
-        headers: corsHeaders({ 'content-type': 'application/json; charset=utf-8' }),
+        headers: corsHeaders({ 'content-type': 'application/json; charset=utf-8', ...extraHeaders }),
         body: JSON.stringify(body)
     });
 }
 
 function formBody(request) {
     return Object.fromEntries(new URLSearchParams(request.postData() || ''));
+}
+
+function take(plan) {
+    return plan.length > 1 ? plan.shift() : plan[0];
 }
 
 function resetState(overrides = {}) {
@@ -71,6 +75,9 @@ function resetState(overrides = {}) {
         registerBodies: [],
         resetBodies: [],
         verificationCodeBodies: [],
+        loginBodies: [],
+        loginRequestIds: [],
+        loginPlan: [{ status: 401, body: { error: '住民名或通行密码错误' } }],
         pollPlan: ['waiting'],
         pollCode: '654321',
         challengeSeq: 0,
@@ -80,9 +87,9 @@ function resetState(overrides = {}) {
     };
 }
 
-async function installRoutes() {
+async function installRoutes(targetContext = context) {
     // 一个总入口：所有 /users/* 都由假响应回答，绝不连真实后端
-    await context.route('**/users/**', async (route) => {
+    await targetContext.route('**/users/**', async (route) => {
         const request = route.request();
         const method = request.method();
         if (method === 'OPTIONS') {
@@ -91,6 +98,19 @@ async function installRoutes() {
         const url = new URL(request.url());
         const path = url.pathname;
 
+        if (path === '/users/login' && method === 'POST') {
+            state.loginBodies.push(formBody(request));
+            state.loginRequestIds.push(url.searchParams.get('request_id'));
+            const reply = take(state.loginPlan);
+            if (reply.html !== undefined) {
+                return route.fulfill({
+                    status: reply.status,
+                    headers: corsHeaders({ 'content-type': 'text/html; charset=utf-8' }),
+                    body: reply.html
+                });
+            }
+            return json(route, reply.status, reply.body);
+        }
         if (path === '/users/register-group') {
             if (state.registerGroup && state.registerGroup.network) return route.abort('failed');
             return json(route, state.registerGroup.status, state.registerGroup.body);
@@ -163,9 +183,9 @@ async function installRoutes() {
     });
 }
 
-async function screenshot(name) {
+async function screenshot(name, target = page) {
     const file = path.join(ARTIFACT_DIR, `${name}.png`);
-    await page.screenshot({ path: file });
+    await target.screenshot({ path: file });
     return path.basename(file);
 }
 
@@ -254,6 +274,76 @@ async function waitFor(predicate, timeout = 5000) {
     assert.fail('等待条件超时');
 }
 
+const dialogOf = (p = page) => p.locator('[role="dialog"]:has(.fm-auth-page)');
+const footerSubmit = (p = page) => dialogOf(p).locator('.fm-auth-page__footer button[type="submit"]');
+const agreeRow = (p = page) => dialogOf(p).locator('.fm-auth-agree');
+
+// 用 requestAnimationFrame 采样勾选那一行的 translateX：不能只看有没有动画
+async function sampleShake(target, triggerSelector, duration = 750) {
+    return target.evaluate(async ({ triggerSelector, duration }) => {
+        const row = document.querySelector('.fm-auth-agree');
+        if (!row) throw new Error('没有协议勾选那一行');
+        const samples = [];
+        const start = performance.now();
+        if (triggerSelector) {
+            const trigger = document.querySelector(triggerSelector);
+            if (!trigger) throw new Error(`找不到触发按钮 ${triggerSelector}`);
+            trigger.click();
+        }
+        await new Promise((resolve) => {
+            const tick = (now) => {
+                const transform = getComputedStyle(row).transform;
+                const match = /^matrix\(([^)]+)\)$/.exec(transform);
+                samples.push(match ? Number(match[1].split(',')[4]) : 0);
+                if (now - start < duration) requestAnimationFrame(tick);
+                else resolve();
+            };
+            requestAnimationFrame(tick);
+        });
+        return samples;
+    }, { triggerSelector, duration });
+}
+
+async function inspectField(target, selector) {
+    return target.evaluate((selector) => {
+        const probe = document.createElement('span');
+        document.body.appendChild(probe);
+        const read = (name) => {
+            probe.style.color = `var(${name})`;
+            return getComputedStyle(probe).color;
+        };
+        const colors = { primary: read('--theme-primary'), danger: read('--color-danger'), overlay: read('--color-bg-overlay') };
+        probe.remove();
+        const element = document.querySelector(selector);
+        if (!element) throw new Error(`找不到 ${selector}`);
+        const style = getComputedStyle(element);
+        const box = element.getBoundingClientRect();
+        return {
+            height: box.height, width: box.width,
+            border: style.borderTopColor, background: style.backgroundColor, boxShadow: style.boxShadow,
+            colors
+        };
+    }, selector);
+}
+
+// 新开一个页面（用于减少动态效果等需要独立 context 的检查）
+async function openRegisterFormIn(target) {
+    await target.goto(`${BASE_URL}/settings`, { waitUntil: 'domcontentloaded' });
+    const accept = target.locator('.fm-consent-accept');
+    const shown = await accept.waitFor({ state: 'visible', timeout: 4000 }).then(() => true).catch(() => false);
+    if (shown) await accept.click();
+    const dialog = dialogOf(target);
+    await dialog.waitFor({ timeout: 20000 });
+    await target.evaluate(() => {
+        try { sessionStorage.removeItem('foodmap.registerDraft'); } catch (error) { /* ignore */ }
+        try { localStorage.removeItem('foodmap.registerDraft'); localStorage.removeItem('token'); } catch (error) { /* ignore */ }
+    }).catch(() => { });
+    await target.getByRole('radio', { name: '初入幻想乡' }).click();
+    await target.getByRole('button', { name: '已入群，登记名册' }).click();
+    await target.locator('#auth-register-qq').waitFor();
+    return dialog;
+}
+
 function check(name, run) {
     return { name, run };
 }
@@ -285,12 +375,22 @@ const checks = [
         assert.equal(await page.locator('#auth-register-code').count(), 0, '等待时也没有验证码输入框');
 
         await commandPanel('auth-register').getByRole('button', { name: '复制指令', exact: true }).click();
-        await page.locator('#auth-notice').waitFor();
-        assert.equal(await page.locator('#auth-notice').innerText(), '已复制，去群里 @超级饭桶 粘贴发送');
+        const copiedToast = page.locator('.fm-toast-layer [role="status"]');
+        await copiedToast.getByText('已复制，去群里 @超级饭桶 粘贴发送', { exact: true }).waitFor();
+        assert.equal(await page.locator('#auth-notice').count(), 0, '复制指令成功不再留一行绿字');
         const clipboard = await page.evaluate(() => navigator.clipboard.readText());
         assert.equal(clipboard, '/验证 123456');
+
+        // 复制失败仍然是面板里的行内红字
+        await page.evaluate(() => { window.__originalExecCommand = document.execCommand; document.execCommand = () => false; });
+        try {
+            await commandPanel('auth-register').getByRole('button', { name: '复制指令', exact: true }).click();
+            await page.locator('#auth-notice').getByText('复制失败，请手动输入这条指令', { exact: true }).waitFor();
+        } finally {
+            await page.evaluate(() => { document.execCommand = window.__originalExecCommand; });
+        }
         const screenshotFile = await screenshot('auth-qq-02-waiting');
-        return `群名、指令、复制、waiting 正确，无验证码框；${screenshotFile}`;
+        return `群名、指令、复制 toast、复制失败行内红字、waiting 正确，无验证码框；${screenshotFile}`;
     }),
 
     check('轮询 waiting → pending_admin → verified，状态行依次更新，通过后停止轮询', async () => {
@@ -526,6 +626,255 @@ const checks = [
             assert.match(await statusOf('auth-reset').innerText(), new RegExp(COPY.none));
             const screenshotFile = await screenshot('auth-qq-16-narrow-reset');
             return `窄屏找回密码是底部面板表单，无验证码框；${screenshotFile}`;
+        } finally {
+            await page.setViewportSize({ width: 1280, height: 1000 });
+        }
+    }),
+
+    check('宽屏登记表单：没勾协议红字在勾选上一行、勾选行抖动、勾上后消失', async () => {
+        resetState();
+        await page.setViewportSize({ width: 1100, height: 760 });
+        try {
+            const dialog = await openRegisterForm();
+            const submit = footerSubmit();
+            const row = agreeRow();
+            const notice = dialog.locator('#auth-notice');
+            await submit.click();
+            await notice.waitFor();
+            assert.equal(await notice.innerText(), '请先阅读并勾选同意用户协议和隐私权政策');
+            const noticeBox = await notice.boundingBox();
+            const rowBox = await row.boundingBox();
+            assert.ok(noticeBox.y + noticeBox.height <= rowBox.y + 1, `红字在勾选上一行：${noticeBox.y}+${noticeBox.height} vs ${rowBox.y}`);
+            assert.ok(noticeBox.y >= 0 && rowBox.y + rowBox.height <= 760, '红字和勾选都在 1100×760 的可见区域内');
+
+            const first = await sampleShake(page, '.fm-auth-page__footer button[type="submit"]');
+            const firstPeak = Math.max(...first.map(Math.abs));
+            assert.ok(firstPeak > 4, `勾选那一行左右抖动（峰值 ${firstPeak}px）`);
+            assert.ok(Math.abs(first.at(-1)) < 0.6, `抖动最后停在原位（最后 ${first.at(-1)}px）`);
+            const second = await sampleShake(page, '.fm-auth-page__footer button[type="submit"]');
+            const secondPeak = Math.max(...second.map(Math.abs));
+            assert.ok(secondPeak > 4, '每点一次抖一次');
+            await row.getByRole('checkbox').check();
+            await page.waitForFunction(() => !document.querySelector('.fm-auth-page__footer #auth-notice'));
+            const shot = await screenshot('auth-qq-17-wide-terms-shake');
+            return `红字在勾选上方，两次抖动峰值 ${firstPeak.toFixed(1)} / ${secondPeak.toFixed(1)}px 且归位，勾上后红字消失；${shot}`;
+        } finally {
+            await page.setViewportSize({ width: 1280, height: 1000 });
+        }
+    }),
+
+    check('宽屏登记表单：prefers-reduced-motion 时不抖，红字照常', async () => {
+        resetState();
+        const reduced = await browser.newContext({ viewport: { width: 1100, height: 760 }, locale: 'zh-CN', reducedMotion: 'reduce' });
+        await installRoutes(reduced);
+        const reducedPage = await reduced.newPage();
+        reducedPage.setDefaultTimeout(15000);
+        reducedPage.on('console', (message) => {
+            if (message.type() === 'error') consoleErrors.add(message.text());
+        });
+        reducedPage.on('pageerror', (error) => consoleErrors.add(`pageerror: ${error.message}`));
+        try {
+            const dialog = await openRegisterFormIn(reducedPage);
+            const notice = dialog.locator('#auth-notice');
+            await footerSubmit(reducedPage).click();
+            await notice.waitFor();
+            assert.equal(await notice.innerText(), '请先阅读并勾选同意用户协议和隐私权政策');
+            const samples = await sampleShake(reducedPage, null);
+            const peak = Math.max(...samples.map(Math.abs));
+            assert.ok(peak < 0.6, `减少动态效果时不抖（峰值 ${peak}px）`);
+            assert.equal(await reducedPage.evaluate(() => document.documentElement.dataset.motion), 'reduced');
+            const shot = await screenshot('auth-qq-18-wide-terms-reduced', reducedPage);
+            return `减少动态效果时红字照常、勾选行不抖；${shot}`;
+        } finally {
+            await reduced.close();
+        }
+    }),
+
+    check('宽屏登记表单：底栏固定、输入框 44 / bg-overlay、主按钮 50，560 高仍可见且中间滚动', async () => {
+        resetState();
+        await page.setViewportSize({ width: 1100, height: 760 });
+        try {
+            const dialog = await openRegisterForm();
+            const footer = dialog.locator('.fm-auth-page__footer');
+            const header = dialog.locator('.fm-panel__header');
+            const body = dialog.locator('.fm-auth-page__body');
+            const submit = footerSubmit();
+            const submitBox = await submit.boundingBox();
+            assert.ok(Math.abs(submitBox.height - 50) <= 0.6, `宽屏主按钮 50 高：${submitBox.height}`);
+            const footerBox = await footer.boundingBox();
+            const footerPadding = await footer.evaluate((element) => parseFloat(getComputedStyle(element).paddingLeft));
+            assert.ok(Math.abs(submitBox.width - (footerBox.width - footerPadding * 2)) <= 1.5, '主按钮整宽');
+            assert.equal(await dialog.locator('.fm-button--primary').count(), 1, '一个界面只有一个主色按钮');
+            const qqSend = dialog.getByRole('button', { name: '在群里验证', exact: true });
+            assert.ok((await qqSend.getAttribute('class')).includes('fm-button--secondary'), '「在群里验证」是次要按钮');
+            const phoneSend = dialog.getByRole('button', { name: '获取验证码', exact: true });
+            assert.ok((await phoneSend.getAttribute('class')).includes('fm-button--secondary'), '「获取验证码」是次要按钮');
+            for (const selector of ['#auth-username-register', '#auth-register-qq', '#auth-register-phone', '#auth-register-phone-code', '#auth-register-phone-region']) {
+                const metrics = await inspectField(page, selector);
+                assert.ok(Math.abs(metrics.height - 44) <= 0.6, `${selector} 高 44：${metrics.height}`);
+                assert.equal(metrics.background, metrics.colors.overlay, `${selector} 底色 --color-bg-overlay`);
+            }
+            assert.equal(await footer.locator('.fm-auth-agree').count(), 1, '协议勾选在底栏');
+            assert.equal(await footer.locator('button[type="submit"]').count(), 1, '主按钮在底栏');
+            assert.equal(await body.locator('.fm-auth-agree').count(), 0, '勾选不在滚动区');
+            const headerBox = await header.boundingBox();
+            assert.ok(headerBox.y >= 0 && headerBox.y + headerBox.height <= 760, '标题栏可见');
+            assert.ok(footerBox.y + footerBox.height <= 760, '底栏可见');
+            const before = { header: headerBox.y, footer: footerBox.y };
+            await body.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+            await page.waitForTimeout(100);
+            const afterHeader = await header.boundingBox();
+            const afterFooter = await footer.boundingBox();
+            assert.ok(Math.abs(afterHeader.y - before.header) < 0.6 && Math.abs(afterFooter.y - before.footer) < 0.6, '滚动时标题栏和底栏固定');
+
+            await page.setViewportSize({ width: 1100, height: 560 });
+            await page.waitForTimeout(200);
+            const shortHeader = await header.boundingBox();
+            const shortFooter = await footer.boundingBox();
+            const shortSubmit = await submit.boundingBox();
+            const shortBody = await body.evaluate((element) => ({ scrollHeight: element.scrollHeight, clientHeight: element.clientHeight }));
+            assert.ok(shortHeader && shortHeader.y >= 0 && shortHeader.y + shortHeader.height <= 561, `560 高标题栏可见：${JSON.stringify(shortHeader)}`);
+            assert.ok(shortSubmit && shortSubmit.y >= 0 && shortSubmit.y + shortSubmit.height <= 561, `560 高主按钮可见：${JSON.stringify(shortSubmit)}`);
+            assert.ok(shortFooter.y >= 0 && shortFooter.y + shortFooter.height <= 561, '560 高底栏可见');
+            assert.ok(shortBody.scrollHeight > shortBody.clientHeight + 1, `560 高时表单中间可滚动：${shortBody.scrollHeight}/${shortBody.clientHeight}`);
+            const shot = await screenshot('auth-qq-19-wide-footer-560');
+            return `主按钮 50、输入 44 / bg-overlay、底栏固定，560 高仍可见且中间滚动（${shortBody.scrollHeight}/${shortBody.clientHeight}）；${shot}`;
+        } finally {
+            await page.setViewportSize({ width: 1280, height: 1000 });
+        }
+    }),
+
+    check('宽屏登录面板：主按钮 50；请求编号只在 5xx；App 外观聚焦主色描边、出错红色描边', async () => {
+        resetState({
+            loginPlan: [
+                { status: 401, body: { error: '住民名或通行密码错误', requestId: 'srv-request-login-1' } },
+                { status: 429, body: { error: '请求过于频繁', retry_after: 30, requestId: 'srv-request-login-2' } },
+                { status: 503, body: { error: '服务暂不可用', requestId: 'srv-request-login-3' } },
+                { status: 502, html: '<html><body>502 Bad Gateway</body></html>' }
+            ]
+        });
+        await page.setViewportSize({ width: 1100, height: 760 });
+        try {
+            await openAuthPage();
+            const dialog = dialogOf();
+            const submit = dialog.locator('button[type="submit"]');
+            const submitBox = await submit.boundingBox();
+            assert.ok(Math.abs(submitBox.height - 50) <= 0.6, `登录主按钮 50 高：${submitBox.height}`);
+
+            // App 外观：聚焦是主色描边加外圈，出错是红色描边（以前被 App 样式盖掉）
+            await page.evaluate(() => {
+                document.documentElement.dataset.platform = 'android';
+                document.querySelector('#auth-username').focus();
+            });
+            await page.waitForTimeout(300);
+            const focused = await inspectField(page, '#auth-username');
+            assert.equal(focused.border, focused.colors.primary, `聚焦是主色描边：${focused.border} vs ${focused.colors.primary}`);
+            assert.match(focused.boxShadow, /3px/, `聚焦有 3px 外圈：${focused.boxShadow}`);
+
+            await page.locator('#auth-username').fill('网页住民');
+            await page.locator('#auth-password-login').fill('wrong-password');
+            const notice = dialog.locator('#auth-notice');
+            await submit.click();
+            await notice.getByText('住民名或通行密码错误', { exact: true }).waitFor();
+            assert.equal(await page.locator('#auth-username').getAttribute('aria-invalid'), 'true');
+            // field.css 的边框颜色有 150ms 过渡，等过渡结束再量
+            await page.waitForTimeout(300);
+            const invalid = await inspectField(page, '#auth-username');
+            assert.equal(invalid.border, invalid.colors.danger, `出错是红色描边：${invalid.border} vs ${invalid.colors.danger}`);
+            assert.ok(!(await notice.innerText()).includes('srv-request-login-1') && !(await notice.innerText()).includes('请求编号'), '401 即使带 requestId 也不显示');
+
+            await submit.click();
+            await notice.getByText('请求过于频繁', { exact: true }).waitFor();
+            assert.ok(!(await notice.innerText()).includes('请求编号'), '429 不带请求编号');
+
+            await submit.click();
+            await notice.getByText('服务暂不可用（请求编号：srv-request-login-3）', { exact: true }).waitFor();
+
+            await submit.click();
+            const clientId = state.loginRequestIds.at(-1);
+            assert.ok(clientId && clientId.length >= 8, '客户端请求编号随请求上报');
+            await page.waitForFunction((expected) => (document.querySelector('#auth-notice')?.textContent || '').includes(expected), clientId);
+            assert.match(await notice.innerText(), /请求编号/);
+
+            const shot = await screenshot('auth-qq-21-appfield-requestid');
+            return `主按钮 50，4xx 不带请求编号、5xx 用响应体或本次请求编号，App 外观焦点 / 错误描边正确；${shot}`;
+        } finally {
+            await page.evaluate(() => { delete document.documentElement.dataset.platform; }).catch(() => { });
+            await page.setViewportSize({ width: 1280, height: 1000 });
+        }
+    }),
+
+    check('宽屏密码框：两个都有按住显示按钮，只显示自己，松开 / 滑出 / 失焦归位，回车不提交', async () => {
+        resetState();
+        await page.setViewportSize({ width: 1100, height: 760 });
+        try {
+            const dialog = await openRegisterForm();
+            const password = page.locator('#auth-register-password');
+            const confirm = page.locator('#auth-register-confirm-password');
+            const reveals = dialog.locator('.fm-auth-reveal');
+            assert.equal(await reveals.count(), 2, '两个密码框各有一个按住显示的按钮');
+            assert.equal(await reveals.first().getAttribute('aria-label'), '按住显示密码');
+            await password.fill('secret-1');
+            await confirm.fill('secret-2');
+            await password.click();
+            assert.equal(await page.evaluate(() => document.activeElement.id), 'auth-register-password');
+
+            await reveals.first().hover();
+            await page.mouse.down();
+            await page.waitForTimeout(80);
+            assert.equal(await password.getAttribute('type'), 'text', '按住只显示这一个框');
+            assert.equal(await confirm.getAttribute('type'), 'password', '另一个仍是密文');
+            assert.equal(await page.evaluate(() => document.activeElement.id), 'auth-register-password', '按住时输入框不丢焦点');
+            await page.mouse.up();
+            await page.waitForTimeout(80);
+            assert.equal(await password.getAttribute('type'), 'password', '松开变回密文');
+
+            await reveals.first().hover();
+            await page.mouse.down();
+            await page.waitForTimeout(50);
+            await page.mouse.move(10, 10);
+            await page.mouse.up();
+            await page.waitForTimeout(80);
+            assert.equal(await password.getAttribute('type'), 'password', '滑出按钮后松开也变回密文');
+
+            await reveals.first().click();
+            await page.waitForTimeout(150);
+            assert.equal(await password.getAttribute('type'), 'password', '轻点一下不会留在明文');
+
+            await reveals.nth(1).focus();
+            await page.keyboard.down('Space');
+            await page.waitForTimeout(50);
+            assert.equal(await confirm.getAttribute('type'), 'text', '空格按住只显示自己那个框');
+            assert.equal(await password.getAttribute('type'), 'password');
+            await page.keyboard.up('Space');
+            await page.keyboard.down('Enter');
+            await page.waitForTimeout(50);
+            assert.equal(await confirm.getAttribute('type'), 'text', '回车按住显示');
+            await page.keyboard.up('Enter');
+            await page.waitForTimeout(80);
+            assert.equal(await confirm.getAttribute('type'), 'password');
+            assert.equal(state.registerBodies.length, 0, '回车不会提交注册');
+
+            await reveals.nth(1).focus();
+            await page.keyboard.down('Space');
+            await page.waitForTimeout(50);
+            assert.equal(await confirm.getAttribute('type'), 'text');
+            await page.evaluate(() => document.activeElement.blur());
+            await page.waitForTimeout(80);
+            assert.equal(await confirm.getAttribute('type'), 'password', '失去焦点变回密文');
+
+            await openResetForm();
+            const resetDialog = dialogOf();
+            assert.equal(await resetDialog.locator('.fm-auth-reveal').count(), 2, '找回密码两个框都有按钮');
+            await page.locator('#auth-reset-password').fill('new-secret');
+            await page.locator('#auth-reset-password').locator('xpath=..').locator('.fm-auth-reveal').hover();
+            await page.mouse.down();
+            await page.waitForTimeout(50);
+            assert.equal(await page.locator('#auth-reset-password').getAttribute('type'), 'text');
+            assert.equal(await page.locator('#auth-reset-confirm-password').getAttribute('type'), 'password');
+            await page.mouse.up();
+            const shot = await screenshot('auth-qq-20-password-reveal');
+            return `两个框按住显示、松开 / 滑出 / 失焦归位、回车不提交均正确；${shot}`;
         } finally {
             await page.setViewportSize({ width: 1280, height: 1000 });
         }

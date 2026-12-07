@@ -88,8 +88,8 @@
 ### ACC-C09 注册双验证与旧客户端
 
 - 前置：白名单 QQ 与已发出的 QQ 码；假短信发送端。
-- 操作：手机号格式错 / 缺 QQ 码 / QQ 码错时请求短信码；正确后发码、冷却内重发；`REGISTRATION_PHONE_REQUIRED` 关闭时不带手机号注册，带手机号缺短信码注册；打开后不带手机号注册；短信码错、用别的 QQ 申请的短信码、正确码注册。
-- 预期：QQ 码错计次且不发短信；已被绑定的号码发码照常成功，注册提交时 409 且两个码都不消耗；只存哈希；旧客户端在开关关闭时注册成功且手机号为空，打开后提示更新且不消耗 QQ 码；短信码错返回 `field: phoneCode` 且 QQ 码仍可用；成功后两个码都标记 used，`User.phone` 为规范形式，`/users/me` 只回打码号码。
+- 操作：手机号格式错 / 缺 QQ 码 / QQ 码错时请求短信码；申请已绑定号码，再换一个可用号码；发码后在冷却内重发；`REGISTRATION_PHONE_REQUIRED` 关闭时不带手机号注册，带手机号缺短信码注册；打开后不带手机号注册；短信码错、用别的 QQ 申请的短信码、正确码注册。
+- 预期：QQ 码错计次，不查号码占用也不发短信。已绑定的号码返回 409 `{ error: '该手机号已绑定现有账号', code: 'phone_already_bound', field: 'phone' }`，预留标记为 `failed`，不发短信。配额允许时可以立即给另一个可用号码发码，冷却内重发返回 429。验证码只存哈希。旧客户端在开关关闭时注册成功且手机号为空，打开后提示更新且不消耗 QQ 码。短信码错返回 `field: phoneCode` 且 QQ 码仍可用。成功后两个码都标记为 `used`，`User.phone` 为规范形式，`/users/me` 只回打码号码。
 - 自动化：test:phone-verification、test:qq-verification、test:transactions。
 
 ### ACC-C10 换绑手机号、唯一性与境外号码
@@ -102,9 +102,9 @@
 ### ACC-C11 短信配额
 
 - 前置：固定时钟。
-- 操作：同申请人、同号码连续预留到上限；分散到多个小时累计到全站 24 小时上限。
-- 预期：分别返回 subject_hourly_limit、phone_hourly_limit、global_daily_limit（429，带 Retry-After 秒数）。
-- 自动化：test:phone-verification；额度读取 LIMITS，不复制常量。
+- 操作：同申请人、同号码连续预留到上限。用同一 QQ 依次申请不同的已绑定号码。分散到多个小时累计到全站 24 小时上限。
+- 预期：服务分别触发 `subject_hourly_limit`、`phone_hourly_limit`、`global_daily_limit`。已绑定号码的 `failed` 记录占用小时配额。注册发码遇到冷却或额度用尽时返回 429，带 `Retry-After`，不透露号码是否已绑定。
+- 自动化：test:phone-verification、test:register-steps。额度读取 `LIMITS`。
 
 ### ACC-C13 住民名格式与内容检查
 
@@ -117,7 +117,7 @@
 
 - 住民名预检接受 JSON 和表单，成功返回规范化名字，格式、重名、内容和请求限流错误带 `field: 'username'` 与对应 `code`。请求超限返回 429 和 `Retry-After`，不受防爬开关影响。
 - 住民名预检与注册共享模型结果缓存，预检与注册、改名的调用额度独立。模型没配置、超时、出错或达到预检模型配额时预检放行，未完成检查的结果不缓存。
-- 短信码预检与注册共用 QQ 和短信码错误次数。QQ 码错时短信码次数不变；不同 QQ 申请的短信码不可用；手机号已绑定只在短信码正确后返回 409 `field: 'phone'`。预检成功或手机号冲突时两个码的状态和有效期不变。两个预检响应均为 `no-store`。
+- 短信码预检与注册共用 QQ 和短信码错误次数。QQ 码错时短信码次数不变，不同 QQ 申请的短信码不可用。发码后号码被别人绑定时，预检和注册在短信码正确后返回与发码相同的 409 `phone_already_bound`，两个码的状态和有效期不变。预检成功也保留两个码。两个预检响应均为 `no-store`。
 - 注册密码少于 6 位或超过 128 位时返回 400 `field: 'password'`，不核对验证码。密码重置的短密码错误也带该字段。
-- 基础覆盖由 `test:name-moderation` 和 `test:phone-verification` 提供。
+- 自动化：test:register-steps、test:name-moderation、test:phone-verification。
 

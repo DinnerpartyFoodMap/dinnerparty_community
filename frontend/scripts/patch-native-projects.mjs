@@ -228,10 +228,14 @@ function patchIos() {
         console.log('跳过 iOS：尚未生成 ios/ 工程（需在 macOS 上执行 npm run cap:add:ios，或由 CI 生成）');
         return;
     }
-    patchFile(plist, 'iOS 权限用途说明', (text) => {
+    patchFile(plist, 'iOS 权限用途说明、可查询的 App', (text) => {
         let block = '';
         for (const [key, value] of IOS_PLIST_ENTRIES) {
             if (!text.includes(`<key>${key}</key>`)) block += `\t<key>${key}</key>\n\t<string>${value}</string>\n`;
+        }
+        if (!text.includes('<key>LSApplicationQueriesSchemes</key>')) {
+            // 注册页「一键加群」先问系统装没装 QQ（NativeAuthPlugin.swift 的 openGroup）
+            block += '\t<key>LSApplicationQueriesSchemes</key>\n\t<array>\n\t\t<string>mqqapi</string>\n\t</array>\n';
         }
         if (!text.includes('<key>ITSAppUsesNonExemptEncryption</key>')) {
             // 仅使用系统 HTTPS，无自定义加密：免去每次上传 TestFlight 时的出口合规问询

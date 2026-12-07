@@ -103,7 +103,7 @@
 
 | 令牌 | 字号 / 行高 | 字重 | iOS 样式 | 用途 |
 |---|---|---|---|---|
-| `--text-title1` | 28 / 34 | 700 | `.title.bold()` | 主页大标题、空状态大字 |
+| `--text-title1` | 28 / 34 | 700 | `.title.bold()` | 主页大标题、空状态大字、分步注册的页面标题 |
 | `--text-title2` | 22 / 28 | 700 | `.title2.bold()` | 个人主页名字、评价档位大字 |
 | `--text-title3` | 20 / 25 | 700 | `.title3.bold()` | 半屏面板 / 弹窗标题 |
 | `--text-headline` | 17 / 22 | 600 | `.headline` | 整页标题栏、店名、列表行主文字（强调） |
@@ -208,7 +208,7 @@ iOS 一律 `RoundedRectangle(cornerRadius:style: .continuous)`。
 - 网页主地图的新增地点、日记、定位、列表、搜索和筛选圆钮，在默认粉底上使用白色图标。自定义主题、选点地图和 App 沿用各自的前景色。`npm run test:web-layout-browser` 检查这六个圆钮的图标和背景色。
 
 44 × 44 圆形；默认透明底；需要底时用 `color-mix(text-primary 8%)`（原生 `Color.primary.opacity(0.08)`）。关闭按钮图标 `close` / `xmark`，17 号 semibold。iOS 地点卡标题栏左右圆钮统一为 `NativeCloseButton.diameter`（52pt），使用同种 regular interactive glass；不能只把 44pt 按钮外面的占位扩大成 52pt。
-网页实现：`components/primitives/IconButton.jsx`（`.fm-icon-button`，与面板关闭钮同一样式；`spinning` 时图标转圈，用于刷新进行中）。所有关闭 X 固定在所属容器右上角（分步注册例外，见 11.3）；iOS 用 `NativeCloseButton` 复用搜索收键盘按钮的外观：52 × 52 圆形、18pt semibold `xmark`、primary 前景、regular interactive glass（旧系统回退 regular material）。X 不使用皮肤自定义图案。清空输入、删除图片等非关闭动作不受此规则影响。
+网页实现：`components/primitives/IconButton.jsx`（`.fm-icon-button`，与面板关闭钮同一样式；`spinning` 时图标转圈，用于刷新进行中）。所有关闭 X 固定在所属容器右上角（分步注册和 iOS 登录例外，见 11.3）；iOS 用 `NativeCloseButton` 复用搜索收键盘按钮的外观：52 × 52 圆形、18pt semibold `xmark`、primary 前景、regular interactive glass（旧系统回退 regular material）。X 不使用皮肤自定义图案。清空输入、删除图片等非关闭动作不受此规则影响。
 
 iOS 添加地点选点阶段的搜索栏保留左侧取消入口，与右侧收键盘入口都直接复用 `NativeCloseButton`，保留各自的玻璃形变 ID。这里取消的是选点模式，不是关闭表单面板；不使用工具栏传入的 `xmark.circle.fill` 或皮肤图案，也不重复叠加玻璃底。
 
@@ -216,6 +216,7 @@ iOS 添加地点选点阶段的搜索栏保留左侧取消入口，与右侧收�
 
 - 高 44，圆角 md 12，底 `bg-overlay`，1px `border`；聚焦描边换 `theme-primary` 并加 3px `--theme-primary-0-25` 外圈；错误用 danger。
 - 多行同一圆角，最小高 96。搜索框例外：胶囊。
+- 密码框右侧的显示按钮（44 × 44，`visibility` / `eye`）按住才显示这一个框的内容，松开变回圆点；每个密码框各有一个。
 - 原生用 `nativeFieldBackground()`（12 圆角、`Color.primary.opacity(0.07)`），在玻璃上可以保留系统填充。
 
 ### 7.4 芯片 / 标签 / 徽章
@@ -266,7 +267,7 @@ iOS 原生：半屏面板用 `NativeSheetHeader`；地图玻璃面板、店卡�
 
 ## 8. 动效
 
-沿用 `src/motion/` 与 `docs/map-motion-implementation.md`：页面切换 220ms `cubic-bezier(.05,.7,.1,1)`，控件过渡 150–160ms ease，按压 120ms；`prefers-reduced-motion` 与 `data-motion='reduced'` 降级为淡入淡出。原生用系统动画，不额外定义；例外是 iOS 原生底图的标记合并 / 拆分，与网页 `MARKER_TIMING` 同一组时长与缓动（`NativeMapNodeView`），两端看起来一样。
+沿用 `src/motion/` 与 `docs/map-motion-implementation.md`：页面切换 220ms `cubic-bezier(.05,.7,.1,1)`，控件过渡 150–160ms ease，按压 120ms；`prefers-reduced-motion` 与 `data-motion='reduced'` 降级为淡入淡出。原生用系统动画，不额外定义；例外有两个，两端取值相同：iOS 原生底图的标记合并 / 拆分用网页 `MARKER_TIMING` 的时长与缓动（`NativeMapNodeView`）；必须勾选的一行没勾就提交时左右抖一下，`x = 12·e^(−4t)·sin(6πt)`，500ms（网页 `AuthFields.jsx` 的 `SHAKE`，iOS `AuthShake`），原因写在这一行的上面，减少动态效果时只显示文字。
 
 ## 9. 令牌的来源与生成
 
@@ -302,7 +303,7 @@ frontend/src/styles/tokens.json       ← 唯一来源（字体、颜色含 ligh
 | 类型 | 宽屏浏览器 | 窄屏 / App 内网页 | iOS 原生 |
 |---|---|---|---|
 | 地图工具：筛选、收藏、某人的地点、已选地点、展会、顺路吃、随机、列表 | 地图一侧的侧面板（非模态，地图仍可操作，改动立即反映在地图上） | 底部面板，可停半高 | 玻璃面板 / 半屏 sheet |
-| 编辑与提交：添加 / 修改地点、反馈、评价、评论、登录 | 居中弹窗（模态） | 底部面板，长表单拉满 | sheet |
+| 编辑与提交：添加 / 修改地点、反馈、评价、评论、登录 | 居中弹窗（模态） | 底部面板，长表单拉满；注册是全屏分步页 | sheet；登录、注册、找回密码是全屏的同一个页面栈 |
 | 快速选择：分享、导航方式、更多、账号菜单 | 锚定菜单或居中小弹窗 | 底部面板 | 系统菜单 / 抽屉 |
 | 确认：不可撤销或有后果的操作 | 居中对话框 | 居中对话框 | 系统 alert |
 | 内容页：设置、后台、个人主页、饭局、日记内页 | 整页 | 整页 | NavigationStack 整页 |
@@ -325,7 +326,7 @@ frontend/src/styles/tokens.json       ← 唯一来源（字体、颜色含 ligh
 
 ### 11.3 关闭与返回
 
-- 面板与弹窗：右上圆形关闭钮（网页 44，iOS 52，见 7.2/7.6）。整页：左上圆形返回钮。从底部升起的用关闭（×），从右侧推入的用返回（‹）。例外：移动端的分步注册（网页 `RegisterSteps.jsx`、iOS `NativeAuthPlugin.swift`）只有左上角一个无边框按钮，第一页是关闭，后面几页是返回。
+- 面板与弹窗：右上圆形关闭钮（网页 44，iOS 52，见 7.2/7.6）。整页：左上圆形返回钮。从底部升起的用关闭（×），从右侧推入的用返回（‹）。例外：移动端的分步注册（网页 `RegisterSteps.jsx`、iOS `NativeAuthPlugin.swift`）和 iOS 的登录、找回密码只有左上角一个无边框按钮，登录和注册第一页是关闭，其余是返回（`chevron_left` / `chevron.backward`）。
 - Esc、安卓返回键、iOS 左边缘右滑：先关最上层的浮层，没有浮层时返回上一页（`overlayStack`）。
 - 点遮罩、下滑面板：关闭非表单面板。表单有未保存内容时，先确认「放弃编辑？」，或像添加地点那样自动存草稿；提交中不能关闭。
 - 关闭钮就是取消：表单底部不再另放「取消」按钮。
@@ -365,7 +366,7 @@ frontend/src/styles/tokens.json       ← 唯一来源（字体、颜色含 ligh
 ### 11.7 提示（toast）
 
 - 屏幕底部居中的胶囊，e3；窄屏在底部工具栏之上。4 秒后自动消失，可手动关闭。iOS 原生页面同样在底部。
-- 只用于操作结果（已保存、已复制）；需要用户处理的错误用行内提示或对话框。
+- 只用于操作结果（已保存、已复制）；需要用户处理的错误用行内提示或对话框。toast 会盖住底部勾选时（注册第一页复制群号），结果写在按钮上，2 秒后复原。
 
 ### 11.8 加载与空状态
 

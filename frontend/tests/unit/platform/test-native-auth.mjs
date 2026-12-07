@@ -68,6 +68,62 @@ assert.ok(patch.includes("'NativeAuthPlugin.swift'"), 'NativeAuthPlugin.swift �
 // open 关闭时返回本次 id 和 cancel 动作
 assert.ok(swift.includes('"action": "cancel"'), 'open 关闭时返回 cancel 动作');
 
+// ---- 源码比对：Swift 每个 request("类型", …) 的键 = nativeAuth.js 的白名单 ----
+const phoneValuesBlock = swift.match(/private var phoneValues: \[String: Any\] \{\s*\[([^\]]+)\]/);
+assert.ok(phoneValuesBlock, 'Swift 有 phoneValues');
+const phoneValueKeys = [...phoneValuesBlock[1].matchAll(/"([A-Za-z][A-Za-z0-9]*)"/g)].map((match) => match[1]);
+const registerValuesBlock = swift.match(/let values = phoneValues\.merging\(\[([\s\S]*?)\]\) \{ \$1 \}/);
+assert.ok(registerValuesBlock, 'Swift 注册提交把 phoneValues 和其余字段合并');
+const literalKeys = (text) => [...text.matchAll(/"([A-Za-z][A-Za-z0-9]*)"\s*:/g)].map((match) => match[1]);
+const swiftRequestKeys = {};
+for (const type of NATIVE_AUTH_REQUESTS) {
+    const call = swift.match(new RegExp(`request\\("${type}"\\s*,\\s*([^\\n]+)`));
+    assert.ok(call, `Swift 发出 request("${type}")`);
+    const argument = call[1];
+    let keys;
+    if (/\bphoneValues\b/.test(argument)) keys = [...phoneValueKeys, ...literalKeys(argument)];
+    else if (/^values\b/.test(argument.trim())) keys = [...phoneValueKeys, ...literalKeys(registerValuesBlock[1])];
+    else keys = literalKeys(argument);
+    assert.ok(keys.length, `${type} 的键可从 Swift 源码读出`);
+    swiftRequestKeys[type] = [...new Set(keys)].sort();
+}
+const nativeSource = readFileSync(new URL('../../../src/platform/nativeAuth.js', import.meta.url), 'utf8');
+const phoneLine = nativeSource.match(/const PHONE = \{([^}]+)\}/);
+assert.ok(phoneLine, 'nativeAuth.js 有 PHONE 白名单');
+const phoneKeys = [...phoneLine[1].matchAll(/(\w+):\s*\d+/g)].map((match) => match[1]);
+const requestsBlock = nativeSource.slice(nativeSource.indexOf('const REQUESTS'), nativeSource.indexOf('export const NATIVE_AUTH_REQUESTS'));
+const whitelist = {};
+for (const line of requestsBlock.split('\n')) {
+    const entry = line.match(/^\s*(\w+):\s*(.+?),?\s*$/);
+    if (!entry || !NATIVE_AUTH_REQUESTS.includes(entry[1])) continue;
+    const keys = [...(entry[2].includes('PHONE') ? phoneKeys : []), ...[...entry[2].matchAll(/(\w+):\s*\d+/g)].map((match) => match[1])];
+    whitelist[entry[1]] = [...new Set(keys)].sort();
+}
+assert.deepEqual(swiftRequestKeys, whitelist, 'Swift 每个 request 的键与 nativeAuth.js 白名单一致');
+
+// ---- 源码比对：加群先开 QQ 群资料卡（Info.plist / patch 登记 mqqapi），摇动公式与网页相同 ----
+const plist = readFileSync(new URL('../../../ios/App/App/Info.plist', import.meta.url), 'utf8');
+assert.match(plist, /<key>LSApplicationQueriesSchemes<\/key>\s*<array>[\s\S]*?<string>mqqapi<\/string>[\s\S]*?<\/array>/, 'Info.plist 登记 mqqapi');
+assert.ok(patch.includes('mqqapi'), 'patch-native-projects.mjs 登记 mqqapi');
+assert.ok(swift.includes('mqqapi://card/show_pslcard'), 'Swift 用 mqqapi 打开群资料卡');
+const canOpen = swift.indexOf('canOpenURL(card)');
+const joinURL = swift.indexOf('community.joinURL');
+assert.ok(canOpen > 0 && joinURL > 0, 'Swift 先 canOpenURL 群资料卡，再退回 joinURL');
+assert.ok(canOpen < joinURL, 'Swift 先试群资料卡，不行才开 joinURL');
+
+const useNativeSource = readFileSync(new URL('../../../src/auth/useNativeAuth.js', import.meta.url), 'utf8');
+const authFields = readFileSync(new URL('../../../src/auth/components/AuthFields.jsx', import.meta.url), 'utf8');
+assert.equal(useNativeSource.includes("t('auth:page.field.hidePassword')"), false, 'buildLabels() 不再下发 hidePassword');
+assert.equal(swift.includes('text("hidePassword"'), false, 'Swift 不再使用 hidePassword 文案键');
+assert.match(plist, /<key>LSApplicationQueriesSchemes<\/key>/, 'Info.plist 有可查询的 App 列表');
+const webShake = authFields.match(/12\s*\*\s*Math\.exp\(\s*-4\s*\*\s*time\s*\)\s*\*\s*Math\.sin\(\s*6\s*\*\s*Math\.PI\s*\*\s*time\s*\)/);
+const swiftShake = swift.match(/12\s*\*\s*exp\(\s*-4\s*\*\s*time\s*\)\s*\*\s*sin\(\s*6\s*\*\s*CGFloat\.pi\s*\*\s*time\s*\)/);
+assert.ok(webShake, 'AuthFields.jsx 的 SHAKE 公式');
+assert.ok(swiftShake, 'Swift AuthShake 的公式');
+assert.ok(/duration:\s*500/.test(authFields), 'AuthFields.jsx 抖动 500ms');
+assert.ok(/withAnimation\(\.linear\(duration:\s*0\.5\)\)/.test(swift), 'Swift 抖动 0.5 秒');
+assert.ok(swift.includes('AuthShake(progress: shake)'), 'Swift 勾选那一行套用 AuthShake');
+
 // ---- 假插件 ----
 function harness(openImpl, onRequest = async () => ({ ok: true })) {
     const snapshots = [], responses = [], updates = [], closed = [], finished = [], errors = [], requests = [];
@@ -344,6 +400,183 @@ for (const response of [
     await h.session.start();
     assert.equal(h.errors.length, 1);
     assert.equal(h.finished.length, 0);
+}
+
+// ---- 桥接 → 真 session：Swift 实际发的 values（键从 NativeAuthPlugin.swift 抄）走完 web 请求 ----
+{
+    const makeStorage = () => {
+        const map = new Map();
+        return {
+            getItem: (key) => (map.has(key) ? map.get(key) : null),
+            setItem: (key, value) => { map.set(key, String(value)); },
+            removeItem: (key) => { map.delete(key); },
+            clear: () => map.clear()
+        };
+    };
+    globalThis.window = {
+        setTimeout: (fn, ms) => setTimeout(fn, ms),
+        clearTimeout: (id) => clearTimeout(id),
+        setInterval: (fn, ms) => setInterval(fn, ms),
+        clearInterval: (id) => clearInterval(id),
+        sessionStorage: makeStorage(),
+        localStorage: makeStorage(),
+        dispatchEvent() { }
+    };
+    globalThis.document = {
+        visibilityState: 'visible',
+        addEventListener() { },
+        removeEventListener() { }
+    };
+    const calls = [];
+    const polls = { code: '777777' };
+    globalThis.fetch = async (input, options = {}) => {
+        const url = String(input);
+        const headers = options.headers || {};
+        const call = { url, method: String(options.method || 'GET').toUpperCase(), headers, body: null };
+        const raw = options.body;
+        if (typeof raw === 'string' && raw) {
+            const type = String(headers['Content-Type'] || headers['content-type'] || '');
+            call.body = type.includes('json') ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw));
+        }
+        calls.push(call);
+        const path = new URL(url).pathname;
+        let status = 200;
+        let body = {};
+        if (path === '/diagnostics/client-auth') {
+            status = 204;
+            body = '';
+        } else if (path === '/users/login') {
+            body = { user: { id: 'u-native', username: '原生住民' }, token: 'native-jwt' };
+        } else if (path === '/users/username-check') {
+            body = { ok: true, username: 'YUYUKO' };
+        } else if (path === '/users/qq-challenge' && call.method === 'POST') {
+            const seq = calls.filter((item) => new URL(item.url).pathname === '/users/qq-challenge').length;
+            body = {
+                challengeId: `native-challenge-${seq}`, pollToken: 'native-poll-token',
+                command: call.body.purpose === 'reset_password' ? '/找回密码 123456' : '/验证 123456',
+                expiresIn: 600, groupLabel: '饭联测试群'
+            };
+        } else if (path.startsWith('/users/qq-challenge/')) {
+            body = { status: 'verified', expiresIn: 1800, verificationCode: polls.code };
+        } else if (path === '/users/phone-code') {
+            body = { success: true, phone: '139****0000', expires_in: 300, resend_after: 60 };
+        } else if (path === '/users/phone-code/verify') {
+            body = { ok: true };
+        } else if (path === '/users/register') {
+            body = { user: { id: 'u-native', username: 'YUYUKO' }, token: 'native-jwt' };
+        } else if (path === '/users/password-reset') {
+            body = { user: { id: 'u-native', username: '原生住民' }, token: 'native-jwt' };
+        }
+        const text = typeof body === 'string' ? body : JSON.stringify(body);
+        return {
+            ok: status >= 200 && status < 300,
+            status,
+            headers: { get: () => null },
+            text: async () => text
+        };
+    };
+
+    const { createAuthSession } = await import('../../../src/auth/services/authSession.js');
+    const real = createAuthSession({ backendUrl: 'http://api.test', onChange: () => { } });
+    const seen = [];
+    const h = harness(() => new Promise(() => { }), async (type, values) => {
+        seen.push([type, values]);
+        // useNativeAuth.js 的桥接就是这一行：原生交回的 values 直接给 session 的同名方法
+        return real[type](values);
+    });
+    h.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const id = h.snapshots[0].id;
+    const send = async (type, values, requestId) => {
+        await h.emit({ id, type, requestId, values });
+        for (let attempt = 0; attempt < 200; attempt += 1) {
+            const reply = h.responses.find((response) => response.requestId === requestId);
+            if (reply) return reply;
+            await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        assert.fail(`没有等到 ${type} 的回执`);
+    };
+    const backendCalls = (path) => calls.filter((call) => new URL(call.url).pathname === path);
+
+    // 七种请求各发一次；键和值按 Swift 源码（swiftRequestKeys）构造
+    const samples = {
+        login: { username: '原生住民', password: 'secret-1' },
+        checkUsername: { username: 'ＹＵＹＵＫＯ' },
+        startQQ: { qq: '123456789', purpose: 'register', username: 'YUYUKO' },
+        sendPhoneCode: { qq: '123456789', code: '', countryCode: '86', phone: '13900000000' },
+        verifyPhone: { qq: '123456789', code: '', countryCode: '86', phone: '13900000000', phoneCode: '123456' },
+        register: {
+            qq: '123456789', code: '', countryCode: '86', phone: '13900000000', phoneCode: '123456',
+            username: 'YUYUKO', password: 'secret-1', confirmPassword: 'secret-1'
+        },
+        resetPassword: { qq: '123456789', code: '', password: 'new-secret', confirmPassword: 'new-secret' }
+    };
+    const valuesOf = (type) => Object.fromEntries(swiftRequestKeys[type].map((key) => [key, samples[type][key]]));
+
+    let reply = await send('login', valuesOf('login'), 'r-login');
+    assert.equal(reply.ok, true);
+    assert.equal(reply.token, undefined, '登录凭证不回到原生');
+    const loginBody = backendCalls('/users/login').at(-1).body;
+    assert.equal(loginBody.username, '原生住民');
+    assert.equal(loginBody.password, 'secret-1');
+
+    // checkUsername：Swift 传对象 { username }，web session 必须把它当成名字而不是空
+    reply = await send('checkUsername', valuesOf('checkUsername'), 'r-name');
+    assert.equal(reply.ok, true, '桥接的 checkUsername 成功');
+    assert.equal(reply.username, 'YUYUKO', '回执带规范化后的住民名');
+    const nameBody = backendCalls('/users/username-check').at(-1).body;
+    assert.deepEqual(nameBody, { username: 'YUYUKO' }, '住民名真的发到了后端（旧 bug 会发空或直接失败）');
+
+    reply = await send('startQQ', valuesOf('startQQ'), 'r-qq');
+    assert.equal(reply.ok, true);
+    assert.deepEqual(backendCalls('/users/qq-challenge').at(-1).body, { qq: '123456789', purpose: 'register' });
+    // 群内验证每 2 秒轮询一次；等它把 challenge 标成 verified 后再发短信
+    await new Promise((resolve) => setTimeout(resolve, 2100));
+
+    reply = await send('sendPhoneCode', valuesOf('sendPhoneCode'), 'r-sms');
+    assert.equal(reply.ok, true);
+    assert.deepEqual(reply.sent, { minutes: 5, resendAfter: 60 }, '回执带私信 / 短信两个数字');
+    assert.deepEqual(backendCalls('/users/phone-code').at(-1).body, {
+        qq: '123456789', verificationCode: '777777', countryCode: '86', phone: '13900000000'
+    });
+
+    polls.code = '888888';
+    reply = await send('verifyPhone', valuesOf('verifyPhone'), 'r-verify');
+    assert.equal(reply.ok, true);
+    assert.equal(backendCalls('/users/phone-code/verify').at(-1).body.verificationCode, '888888', '核对用刚轮询到的最新码');
+    assert.equal(backendCalls('/users/phone-code/verify').at(-1).body.phoneCode, '123456');
+
+    polls.code = '999999';
+    reply = await send('register', valuesOf('register'), 'r-register');
+    assert.equal(reply.ok, true);
+    assert.equal(reply.token, undefined, '通行凭证不回到原生');
+    assert.equal(Object.hasOwn(reply, 'user'), false, '用户对象不回到原生');
+    const registerBody = backendCalls('/users/register').at(-1).body;
+    assert.equal(registerBody.username, 'YUYUKO');
+    assert.equal(registerBody.verificationCode, '999999');
+    assert.equal(registerBody.phoneCode, '123456');
+    assert.equal(registerBody.password, 'secret-1');
+
+    // 找回密码：Swift 在 resetQQ 页传 purpose=reset_password 和空住民名
+    reply = await send('startQQ', { ...valuesOf('startQQ'), purpose: 'reset_password', username: '' }, 'r-qq-reset');
+    assert.equal(reply.ok, true);
+    await new Promise((resolve) => setTimeout(resolve, 2100));
+    polls.code = '444444';
+    reply = await send('resetPassword', valuesOf('resetPassword'), 'r-reset');
+    assert.equal(reply.ok, true);
+    assert.equal(reply.token, undefined);
+    assert.equal(backendCalls('/users/password-reset').at(-1).body.verificationCode, '444444');
+    assert.equal(backendCalls('/users/password-reset').at(-1).body.newPassword, 'new-secret');
+
+    // 原生交回的 values 被白名单过滤后，键正好是 Swift 发的那些
+    for (const [type, keys] of Object.entries(swiftRequestKeys)) {
+        const entry = seen.find(([seenType]) => seenType === type);
+        assert.ok(entry, `桥接处理了 ${type}`);
+        assert.deepEqual(Object.keys(entry[1]).sort(), keys, `${type} 交给 session 的键与 Swift 一致`);
+    }
+
+    await h.session.stop();
+    real.dispose();
 }
 
 console.log(`native auth bridge tests passed: ${NATIVE_AUTH_REQUESTS.length} request types, ${labelKeys.length} labels, ${swiftPages.length} pages.`);

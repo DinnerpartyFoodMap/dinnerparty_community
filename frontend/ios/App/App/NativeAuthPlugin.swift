@@ -8,7 +8,7 @@ import WebKit
 ///
 /// open(快照，含 update 的字段) -> { id, action: "cancel" }；登录成功由网页调用 close 收起。
 /// respond({ id, requestId, ok, cancelled, message, fields, retryAfter, username?, sent? }) -> {}
-/// update({ id, challenge?, groupUnavailable?, slow?, dark?, group? }) -> {}   challenge 为空对象表示没有进行中的群内验证
+/// update({ id, challenge?, groupUnavailable?, slow?, dark? 和主题色, group? }) -> {}   challenge 为空对象表示没有进行中的群内验证
 /// 事件 authEvent：{ id, type, requestId?, values }，type 见 NativeAuthModel.request；dropQQ、cancel 没有回执
 ///
 /// 请求、QQ 验证状态、草稿和通行凭证都在网页层，这里只收集输入、显示结果。文案由网页下发（i18n）。
@@ -210,11 +210,12 @@ final class NativeAuthModel: ObservableObject {
         let groupLabel: String
     }
 
-    /// 出错原因只显示在它所属的那一页；fields 是标红的输入框
+    /// 出错原因只显示在它所属的那一页；fields 是标红的输入框。inputs 是当时填的内容，改动以后不再显示
     struct Notice: Equatable {
         let page: Page
         let text: String
         let fields: [String]
+        let inputs: [String]
     }
 
     private struct Cooldown {
@@ -241,14 +242,15 @@ final class NativeAuthModel: ObservableObject {
     @Published private(set) var slow = false
     /// 进行中的请求类型（与 authEvent 的 type 相同）
     @Published private(set) var pending: String?
-    @Published private(set) var notice: Notice?
+    @Published private var lastNotice: Notice?
     /// 私信验证码发到了哪个 QQ、短信发到了哪个号码；换了号码就要重新获取
     @Published private var directSentTo = ""
     @Published private var phoneSentTo = ""
     @Published private var tick = Date()
 
+    @Published private(set) var colors: NativeThemeColors
+
     let dark: Bool
-    let colors: NativeThemeColors
     let regions: [Region]
     let terms: Link?
     let privacy: Link?
@@ -262,9 +264,10 @@ final class NativeAuthModel: ObservableObject {
     private let labels: [String: String]
     private let send: ([String: Any]) -> Void
     private var active: (id: String, timeout: DispatchWorkItem, completion: (NativeAuthReply) -> Void)?
-    /// 已通过检查的住民名、已核对过的短信码
+    /// 已通过检查的住民名、已核对过的短信码、最近提交核对的短信码
     private var checkedName = ""
     private var phoneProof = ""
+    private var triedPhoneCode = ""
     private var qqCooldown = Cooldown()
     private var phoneCooldown = Cooldown()
     private var ticker: Timer?
@@ -272,8 +275,7 @@ final class NativeAuthModel: ObservableObject {
     init(call: CAPPluginCall, send: @escaping ([String: Any]) -> Void) {
         self.send = send
         dark = call.getBool("dark", false)
-        colors = NativeThemeColors(primary: call.getString("primary"), secondary: call.getString("secondary"),
-                                   onPrimary: call.getString("onPrimary"), primaryText: call.getString("primaryText"))
+        colors = NativeAuthModel.themeColors(call)
         regions = (call.getArray("regions", JSObject.self) ?? []).compactMap { item in
             guard let id = item["id"] as? String, let code = item["code"] as? String, !code.isEmpty else { return nil }
             return Region(id: id, code: code, label: item["label"] as? String ?? id)
@@ -309,6 +311,11 @@ final class NativeAuthModel: ObservableObject {
         apply(call)
     }
 
+    private static func themeColors(_ call: CAPPluginCall) -> NativeThemeColors {
+        NativeThemeColors(primary: call.getString("primary"), secondary: call.getString("secondary"),
+                          onPrimary: call.getString("onPrimary"), primaryText: call.getString("primaryText"))
+    }
+
     private static func qrCode(_ value: Any?) -> QRCode? {
         guard let text = value as? String, !text.isEmpty else { return nil }
         if text.hasPrefix("https://") { return URL(string: text).map { QRCode.remote($0) } }
@@ -332,10 +339,15 @@ final class NativeAuthModel: ObservableObject {
     var currentChallenge: Challenge? { challenge?.qq == qqNumber ? challenge : nil }
     var qqVerified: Bool { currentChallenge?.status == "verified" }
     var directSent: Bool { !directSentTo.isEmpty && directSentTo == qqNumber }
-    private var phoneKey: String { "\(countryCode) \(phone.filter(\.isNumber))" }
+    private var phoneKey: String { "\(countryCode) \(phone.asciiDigits)" }
     var phoneSent: Bool { !phoneSentTo.isEmpty && phoneSentTo == phoneKey }
     var qqWait: Int { remaining(qqCooldown, key: qqNumber) }
     var phoneWait: Int { remaining(phoneCooldown, key: phoneKey) }
+
+    private var inputs: [String] {
+        [username, password, confirmPassword, qq, directCode, countryCode, phone, phoneCode, agreed ? "agreed" : ""]
+    }
+    var notice: Notice? { lastNotice?.inputs == inputs ? lastNotice : nil }
 
     func isInvalid(_ field: String, on page: Page) -> Bool {
         notice?.page == page && notice?.fields.contains(field) == true
@@ -357,6 +369,7 @@ final class NativeAuthModel: ObservableObject {
                                   qrLight: Self.qrCode(value["qrLight"]), qrDark: Self.qrCode(value["qrDark"]))
         }
         if let value = call.getBool("slow") { slow = value }
+        if call.getString("primary") != nil { colors = Self.themeColors(call) }
     }
 
     /// 同一时间只有一个请求。各动作的超时由网页负责（最长 25 秒），这里只兜底网页没有回应的情况
@@ -369,7 +382,7 @@ final class NativeAuthModel: ObservableObject {
         }
         active = (id, timeout, completion)
         pending = type
-        notice = nil
+        lastNotice = nil
         send(["type": type, "requestId": id, "values": values])
         DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: timeout)
     }
@@ -397,8 +410,16 @@ final class NativeAuthModel: ObservableObject {
         ticker?.invalidate()
     }
 
+    private func show(_ text: String, fields: [String], on page: Page) {
+        lastNotice = Notice(page: page, text: text, fields: fields, inputs: inputs)
+    }
+
+    /// 被拒的那一项不再算通过：住民名、短信码重新检查；私信验证码清空，主按钮换回「重新获取」
     private func fail(_ reply: NativeAuthReply, on page: Page) {
-        notice = Notice(page: page, text: reply.message, fields: reply.fields)
+        if reply.fields.contains("username") { checkedName = "" }
+        if reply.fields.contains("phone") || reply.fields.contains("phoneCode") { phoneProof = "" }
+        if reply.fields.contains("code") { directCode = "" }
+        show(reply.message, fields: reply.fields, on: page)
     }
 
     // MARK: 翻页
@@ -429,19 +450,19 @@ final class NativeAuthModel: ObservableObject {
         countryCode = defaultCountryCode
         customCountry = false
         resetPhoneCode()
-        notice = nil
+        lastNotice = nil
     }
 
     func startRegister() {
         password = ""
         username = ""
-        notice = nil
+        lastNotice = nil
         path = [.group]
     }
 
     func startReset() {
         password = ""
-        notice = nil
+        lastNotice = nil
         path = [.resetQQ]
     }
 
@@ -471,7 +492,7 @@ final class NativeAuthModel: ObservableObject {
     func phoneChanged() {
         let typed = phone.trimmingCharacters(in: .whitespaces)
         if typed.hasPrefix("+") || typed.hasPrefix("00") {
-            let digits = typed.drop(while: { $0 == "+" || $0 == "0" }).filter(\.isNumber)
+            let digits = String(typed.drop(while: { $0 == "+" || $0 == "0" })).asciiDigits
             let matches = regions.filter { digits.hasPrefix($0.code) && digits.count > $0.code.count }
             if let region = matches.max(by: { $0.code.count < $1.code.count }) {
                 customCountry = false
@@ -487,13 +508,14 @@ final class NativeAuthModel: ObservableObject {
         phoneSentTo = ""
         phoneCode = ""
         phoneProof = ""
+        triedPhoneCode = ""
     }
 
-    /// 只留数字；刚填满时返回 true
-    func phoneCodeChanged(from old: String) -> Bool {
-        let digits = String(phoneCode.filter(\.isNumber).prefix(codeLength))
+    /// 只留数字；刚填满一个没提交过的码时返回 true，同一个错码不会自动提交第二次
+    func phoneCodeChanged() -> Bool {
+        let digits = String(phoneCode.asciiDigits.prefix(codeLength))
         if digits != phoneCode { phoneCode = digits; return false }
-        return digits.count == codeLength && digits != old && digits != phoneProof
+        return digits.count == codeLength && digits != triedPhoneCode
     }
 
     // MARK: 动作
@@ -504,13 +526,14 @@ final class NativeAuthModel: ObservableObject {
         }
     }
 
-    func submitGroup() {
+    /// 没勾选协议时留在这一页，返回 false
+    func submitGroup() -> Bool {
         guard agreed else {
-            notice = Notice(page: .group, text: text("agreeRequired", "请先阅读并勾选同意用户协议和隐私权政策"), fields: ["terms"])
-            return
+            show(text("agreeRequired", "请先阅读并勾选同意用户协议和隐私权政策"), fields: ["terms"], on: .group)
+            return false
         }
-        notice = nil
         path.append(.name)
+        return true
     }
 
     func submitName() {
@@ -546,9 +569,17 @@ final class NativeAuthModel: ObservableObject {
         openGroup()
     }
 
-    /// 交给系统打开才能唤起 QQ（不能用 App 内的 Safari 视图）
+    /// 直接打开 QQ 里的群资料卡。加群链接（qm.qq.com）会被 QQ 当作二维码来识别，只在没装 QQ 时用；
+    /// canOpenURL 要在 Info.plist 的 LSApplicationQueriesSchemes 里登记 mqqapi
     func openGroup() {
-        if let url = community.joinURL { UIApplication.shared.open(url) }
+        let number = community.number.asciiDigits
+        if !number.isEmpty,
+           let card = URL(string: "mqqapi://card/show_pslcard?src_type=app&version=1&uin=\(number)&card_type=group&wSourceSubID=1027"),
+           UIApplication.shared.canOpenURL(card) {
+            UIApplication.shared.open(card)
+        } else if let url = community.joinURL {
+            UIApplication.shared.open(url)
+        }
     }
 
     private var phoneValues: [String: Any] {
@@ -561,8 +592,7 @@ final class NativeAuthModel: ObservableObject {
             guard let self else { return }
             if reply.retryAfter > 0 { self.phoneCooldown = self.startCooldown(key, seconds: reply.retryAfter) }
             guard reply.ok else { self.showRegisterFailure(reply, from: .phone); return }
-            self.phoneCode = ""
-            self.phoneProof = ""
+            self.resetPhoneCode()
             self.phoneSentTo = key
             self.phoneCooldown = self.startCooldown(key, seconds: reply.resendAfter)
         }
@@ -571,11 +601,13 @@ final class NativeAuthModel: ObservableObject {
     func submitPhone() {
         let code = phoneCode
         if !phoneProof.isEmpty, phoneProof == code { path.append(.password); return }
+        triedPhoneCode = code
         request("verifyPhone", phoneValues.merging(["phoneCode": code]) { $1 }) { [weak self] reply in
             guard let self else { return }
             guard reply.ok else { self.showRegisterFailure(reply, from: .phone); return }
             self.phoneProof = code
-            self.path.append(.password)
+            // 核对途中又改了验证码：留在这一页
+            if self.phoneCode == code { self.path.append(.password) }
         }
     }
 
@@ -585,8 +617,6 @@ final class NativeAuthModel: ObservableObject {
         ]) { $1 }
         request("register", values) { [weak self] reply in
             guard let self, !reply.ok else { return }
-            // 短信码被拒（多半是过了 5 分钟）：回到手机那一页时不能再当作核对过
-            if reply.fields.contains("phoneCode") { self.phoneProof = "" }
             self.showRegisterFailure(reply, from: .password)
         }
     }
@@ -656,6 +686,11 @@ private struct AuthAction {
     let run: () -> Void
 }
 
+extension String {
+    /// 只留 0–9（isNumber 还包括全角和中文数字）
+    fileprivate var asciiDigits: String { filter { $0.isASCII && $0.isNumber } }
+}
+
 /// 每一页的骨架：左上角无边框按钮、进度条（只有注册有）、标题、内容、底部主按钮（键盘弹出时在键盘上方）
 private struct AuthPageLayout<Content: View, Footer: View>: View {
     @ObservedObject var model: NativeAuthModel
@@ -686,14 +721,14 @@ private struct AuthPageLayout<Content: View, Footer: View>: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(title)
                         .font(.title.weight(.bold))
-                        .foregroundStyle(FM.textPrimary)
-                        .padding(.bottom, 8)
+                        .padding(.top, 8)
+                        .padding(.bottom, 4)
                         .accessibilityAddTraits(.isHeader)
                     content
                     status
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
+                .padding(16)
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
@@ -707,18 +742,20 @@ private struct AuthPageLayout<Content: View, Footer: View>: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             Button { model.back() } label: {
-                Image(systemName: closes ? "xmark" : "arrow.backward")
+                Image(systemName: closes ? "xmark" : "chevron.backward")
                     .font(.system(size: 18, weight: .semibold))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(FM.textPrimary)
             .disabled(submitting)
             .accessibilityLabel(Text(closes ? model.text("close", "关闭") : model.text("back", "返回")))
-            .padding(.leading, 8)
+            // 44 的按钮里图标约 18 宽，这样图标与下面的内容左对齐
+            .padding(.leading, 3)
             if let step { progress(step) }
         }
+        // 没有进度条的页（登录、找回密码）也要占满整行，否则按钮会跑到中间
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 4)
     }
 
@@ -734,29 +771,25 @@ private struct AuthPageLayout<Content: View, Footer: View>: View {
                         .frame(width: proxy.size.width * CGFloat(step) / CGFloat(total))
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 16)
             .accessibilityElement()
             .accessibilityLabel(Text(model.text("progress", "登记进度")))
             .accessibilityValue(Text("\(step) / \(total)"))
     }
 
     @ViewBuilder private var status: some View {
-        if let notice = model.notice, notice.page == page, !notice.text.isEmpty {
-            Text(notice.text)
-                .font(.footnote)
-                .foregroundStyle(FM.dangerText)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        // 没勾选协议的提示在勾选那一行的上面（AuthGroupPage）
+        if page != .group { AuthNoticeText(model: model, page: page) }
         if model.slow, model.pending != nil {
             HStack(spacing: 8) {
                 Text(model.text("slow", "连接较慢，你可以取消后重试。"))
-                    .font(.footnote)
-                    .foregroundStyle(FM.textSecondary)
+                    .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 Button(model.text("cancelRequest", "取消请求")) { model.cancelRequest() }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(model.colors.primaryText)
+                    .fontWeight(.semibold)
+                    .buttonStyle(AuthTextButtonStyle(color: model.colors.primaryText))
             }
+            .font(.footnote)
         }
     }
 
@@ -772,9 +805,9 @@ private struct AuthPageLayout<Content: View, Footer: View>: View {
             .buttonStyle(AuthPrimaryButtonStyle(colors: model.colors))
             .disabled(!action.enabled || model.pending != nil)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 16)
         .padding(.top, 8)
-        .padding(.bottom, 12)
+        .padding(.bottom, 16)
         .background(FM.bgBase)
     }
 }
@@ -783,6 +816,21 @@ extension AuthPageLayout where Footer == EmptyView {
     init(model: NativeAuthModel, page: NativeAuthModel.Page, title: String, action: AuthAction,
          @ViewBuilder content: () -> Content) {
         self.init(model: model, page: page, title: title, action: action, content: content, footer: { EmptyView() })
+    }
+}
+
+private struct AuthNoticeText: View {
+    @ObservedObject var model: NativeAuthModel
+    let page: NativeAuthModel.Page
+
+    var body: some View {
+        if let notice = model.notice, notice.page == page, !notice.text.isEmpty {
+            Text(notice.text)
+                .font(.footnote)
+                .foregroundStyle(FM.dangerText)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -802,15 +850,47 @@ private struct AuthPrimaryButtonStyle: ButtonStyle {
 }
 
 private struct AuthSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.body.weight(.medium))
-            .foregroundStyle(FM.textPrimary)
-            .frame(maxWidth: .infinity, minHeight: 50)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .background(FM.bgOverlay, in: Capsule())
             .overlay(Capsule().strokeBorder(FM.border, lineWidth: 1))
-            .opacity(configuration.isPressed ? 0.85 : 1)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.45)
             .contentShape(Capsule())
+    }
+}
+
+/// 文字按钮：字再小也有 44 高的可点区域
+private struct AuthTextButtonStyle: ButtonStyle {
+    let color: Color
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(color)
+            .frame(minHeight: 44)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.45)
+            .contentShape(Rectangle())
+    }
+}
+
+/// 左右抖一下：阻尼振动，来回三次，幅度从 12 衰减到 0。progress 每加 1 抖一次；网页 AuthFields.jsx 的 SHAKE 用同一个公式
+private struct AuthShake: GeometryEffect {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let time = progress - progress.rounded(.down)
+        let offset = 12 * exp(-4 * time) * sin(6 * CGFloat.pi * time)
+        return ProjectionTransform(CGAffineTransform(translationX: offset, y: 0))
     }
 }
 
@@ -842,14 +922,16 @@ private struct AuthBackSwipe: UIViewControllerRepresentable {
 }
 
 extension View {
-    /// 输入框：50 高、圆角 md；聚焦时主色描边，出错时红色描边
-    fileprivate func authField(focused: Bool, invalid: Bool, tint: Color) -> some View {
+    /// 输入框：44 高、圆角 md、bgOverlay 底；聚焦时主色描边加 3pt 淡色外圈，出错时换成红色
+    fileprivate func authField(focused: Bool, invalid: Bool, tint: Color, expands: Bool = true) -> some View {
         let shape = RoundedRectangle(cornerRadius: FM.Radius.md, style: .continuous)
+        let accent = invalid ? FM.danger : tint
         return self
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-            .background(FM.bgSurface, in: shape)
-            .overlay(shape.strokeBorder(invalid ? FM.danger : (focused ? tint : FM.border), lineWidth: focused || invalid ? 1.5 : 1))
+            .padding(.horizontal, 12)
+            .frame(maxWidth: expands ? CGFloat.infinity : nil, minHeight: 44, alignment: .leading)
+            .background(FM.bgOverlay, in: shape)
+            .overlay(shape.strokeBorder(focused || invalid ? accent : FM.border, lineWidth: 1))
+            .overlay(shape.inset(by: -1.5).stroke(accent.opacity(focused ? 0.25 : 0), lineWidth: 3))
             .contentShape(shape)
     }
 
@@ -863,60 +945,54 @@ extension View {
     }
 }
 
-/// 密码框。显示 / 隐藏切换的是两个输入框，切换后把焦点交给另一个，键盘不收起
+/// 密码框。按住右侧按钮时在密文上盖一层明文，松开（或被系统打断）就收起。
+/// 不换成 TextField：换了会丢焦点，而且 iOS 在密码框重新聚焦后的下一次输入会清空原来的内容
 private struct AuthPasswordField: View {
     @ObservedObject var model: NativeAuthModel
     let placeholder: String
     let label: String
     @Binding var text: String
-    @Binding var visible: Bool
     let invalid: Bool
     let contentType: UITextContentType
-    var showsToggle = true
-    var autoFocus = false
+    @FocusState.Binding var focused: Bool
+    var submitLabel: SubmitLabel = .done
     let onSubmit: () -> Void
-    @FocusState private var focus: Kind?
-
-    private enum Kind { case secure, plain }
+    @GestureState private var revealed = false
 
     var body: some View {
         HStack(spacing: 8) {
-            Group {
-                if visible {
-                    TextField(placeholder, text: $text).focused($focus, equals: .plain)
-                } else {
-                    SecureField(placeholder, text: $text).focused($focus, equals: .secure)
+            SecureField(placeholder, text: $text)
+                .textContentType(contentType)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(submitLabel)
+                .onSubmit(onSubmit)
+                .focused($focused)
+                .accessibilityLabel(Text(label))
+                .opacity(revealed && !text.isEmpty ? 0.01 : 1)
+                .overlay(alignment: .leading) {
+                    if revealed {
+                        Text(text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 }
-            }
-            .textContentType(contentType)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .submitLabel(.done)
-            .onSubmit(onSubmit)
-            .accessibilityLabel(Text(label))
-            if showsToggle {
-                Button {
-                    let focused = focus != nil
-                    visible.toggle()
-                    guard focused else { return }
-                    let next: Kind = visible ? .plain : .secure
-                    DispatchQueue.main.async { focus = next }
-                } label: {
-                    Image(systemName: visible ? "eye.slash" : "eye")
-                        .foregroundStyle(FM.textSecondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(visible ? model.text("hidePassword", "隐藏密码") : model.text("showPassword", "显示密码")))
+            Image(systemName: "eye")
+                .foregroundStyle(revealed ? model.colors.primaryText : Color.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).updating($revealed) { _, state, _ in state = true })
+                .accessibilityElement()
+                .accessibilityLabel(Text(model.text("showPassword", "按住显示密码")))
+                .accessibilityAddTraits(.isButton)
                 .padding(.trailing, -10)
-            }
         }
-        .authField(focused: focus != nil, invalid: invalid, tint: model.colors.primary)
+        .authField(focused: focused, invalid: invalid, tint: model.colors.primary)
         .onChange(of: text) { _, value in
             if value.count > model.passwordLength { text = String(value.prefix(model.passwordLength)) }
         }
-        .focusAfterPush(autoFocus) { focus = visible ? .plain : .secure }
     }
 }
 
@@ -924,8 +1000,8 @@ private struct AuthPasswordField: View {
 
 private struct AuthLoginPage: View {
     @ObservedObject var model: NativeAuthModel
-    @State private var visible = false
     @FocusState private var nameFocused: Bool
+    @FocusState private var passwordFocused: Bool
 
     private var ready: Bool {
         !model.username.trimmingCharacters(in: .whitespaces).isEmpty && !model.password.isEmpty
@@ -940,16 +1016,17 @@ private struct AuthLoginPage: View {
                 .autocorrectionDisabled()
                 .focused($nameFocused)
                 .submitLabel(.next)
+                .onSubmit { passwordFocused = true }
                 .authField(focused: nameFocused, invalid: model.isInvalid("username", on: .login), tint: model.colors.primary)
             AuthPasswordField(model: model, placeholder: model.text("password", "通行密码"), label: model.text("password", "通行密码"),
-                              text: $model.password, visible: $visible, invalid: model.isInvalid("password", on: .login),
-                              contentType: .password) {
+                              text: $model.password, invalid: model.isInvalid("password", on: .login),
+                              contentType: .password, focused: $passwordFocused) {
                 if ready { model.login() }
             }
             Button(model.text("forgot", "忘记通行密码？")) { model.startReset() }
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(model.colors.primaryText)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                .buttonStyle(AuthTextButtonStyle(color: model.colors.primaryText))
+                .frame(maxWidth: .infinity, alignment: .trailing)
                 .disabled(model.pending != nil)
             Button(model.text("registerEntry", "登记幻想乡名册")) { model.startRegister() }
                 .buttonStyle(AuthSecondaryButtonStyle())
@@ -963,12 +1040,11 @@ private struct AuthLoginPage: View {
         if let terms = model.terms, let privacy = model.privacy {
             HStack(spacing: 6) {
                 Button(terms.title) { model.onOpenLink?(terms.url) }
-                Text("·").accessibilityHidden(true)
+                Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
                 Button(privacy.title) { model.onOpenLink?(privacy.url) }
             }
             .font(.footnote)
-            .buttonStyle(.plain)
-            .foregroundStyle(FM.textSecondary)
+            .buttonStyle(AuthTextButtonStyle(color: .secondary))
         }
     }
 }
@@ -978,24 +1054,39 @@ private struct AuthLoginPage: View {
 private struct AuthGroupPage: View {
     @ObservedObject var model: NativeAuthModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copied = false
+    @State private var refusals = 0
+    @State private var shake: CGFloat = 0
+
+    private func submit() {
+        guard !model.submitGroup() else { return }
+        refusals += 1
+        if !reduceMotion { withAnimation(.linear(duration: 0.5)) { shake += 1 } }
+    }
 
     var body: some View {
         AuthPageLayout(model: model, page: .group, title: model.text("stepGroup", "加入饭联"),
-                       action: AuthAction(title: model.text("joined", "已入群，下一步")) { model.submitGroup() }) {
-            VStack(spacing: 12) {
+                       action: AuthAction(title: model.text("joined", "已入群，下一步"), run: submit)) {
+            VStack(spacing: 8) {
                 Text(model.community.name).font(.headline)
                 HStack(spacing: 8) {
                     Text(model.text("groupNumber", "群号 {{number}}").replacingOccurrences(of: "{{number}}", with: model.community.number))
-                        .foregroundStyle(FM.textSecondary)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                     Button(copied ? model.text("groupCopied", "群号已复制") : model.text("groupCopy", "复制")) {
                         UIPasteboard.general.string = model.community.number
                         copied = true
                     }
-                    .fontWeight(.semibold)
-                    .foregroundStyle(model.colors.primaryText)
+                    .fontWeight(.medium)
+                    .buttonStyle(AuthTextButtonStyle(color: model.colors.primaryText))
                 }
                 .font(.footnote)
+                .task(id: copied) {
+                    guard copied else { return }
+                    try? await Task.sleep(for: .seconds(2))
+                    copied = false
+                }
                 if let code = colorScheme == .dark ? model.community.qrDark : model.community.qrLight {
                     qrImage(code)
                         .frame(width: 200, height: 200)
@@ -1012,8 +1103,12 @@ private struct AuthGroupPage: View {
             .background(FM.bgSurface, in: RoundedRectangle(cornerRadius: FM.Radius.lg, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: FM.Radius.lg, style: .continuous).strokeBorder(FM.border, lineWidth: 1))
         } footer: {
-            agreement
+            VStack(alignment: .leading, spacing: 4) {
+                AuthNoticeText(model: model, page: .group)
+                agreement.modifier(AuthShake(progress: shake))
+            }
         }
+        .sensoryFeedback(.error, trigger: refusals)
     }
 
     @ViewBuilder private func qrImage(_ code: NativeAuthModel.QRCode) -> some View {
@@ -1034,7 +1129,7 @@ private struct AuthGroupPage: View {
             Button { model.agreed.toggle() } label: {
                 Image(systemName: model.agreed ? "checkmark.square.fill" : "square")
                     .font(.system(size: 20))
-                    .foregroundStyle(model.agreed ? model.colors.primary : (model.isInvalid("terms", on: .group) ? FM.danger : FM.textSecondary))
+                    .foregroundStyle(model.agreed ? model.colors.primary : (model.isInvalid("terms", on: .group) ? FM.danger : Color.secondary))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -1043,7 +1138,7 @@ private struct AuthGroupPage: View {
             .accessibilityAddTraits(model.agreed ? .isSelected : [])
             Text(agreementText)
                 .font(.footnote)
-                .foregroundStyle(FM.textSecondary)
+                .foregroundStyle(.secondary)
                 .tint(model.colors.primaryText)
                 .environment(\.openURL, OpenURLAction { url in
                     model.onOpenLink?(url)
@@ -1145,10 +1240,11 @@ private struct AuthQQPage: View {
         AuthPageLayout(model: model, page: page, title: title, action: action) {
             TextField(model.text("qq", "QQ号"), text: $model.qq)
                 .keyboardType(.numberPad)
+                .monospacedDigit()
                 .focused($focus, equals: .qq)
                 .authField(focused: focus == .qq, invalid: model.isInvalid("qq", on: page), tint: model.colors.primary)
                 .onChange(of: model.qq) { _, value in
-                    let digits = String(value.filter(\.isNumber).prefix(model.qqLength))
+                    let digits = String(value.asciiDigits.prefix(model.qqLength))
                     if digits != value { model.qq = digits } else { model.qqChanged() }
                 }
                 .focusAfterPush(model.qqNumber.isEmpty) { focus = .qq }
@@ -1167,10 +1263,11 @@ private struct AuthQQPage: View {
     private var directCodeField: some View {
         TextField(model.text("directCode", "验证码"), text: $model.directCode)
             .keyboardType(.numberPad)
+            .monospacedDigit()
             .focused($focus, equals: .code)
             .authField(focused: focus == .code, invalid: model.isInvalid("code", on: page), tint: model.colors.primary)
             .onChange(of: model.directCode) { _, value in
-                let digits = String(value.filter(\.isNumber).prefix(model.codeLength))
+                let digits = String(value.asciiDigits.prefix(model.codeLength))
                 if digits != value { model.directCode = digits }
             }
     }
@@ -1185,10 +1282,10 @@ private struct AuthQQPage: View {
             if page == .resetQQ {
                 Text(model.text("qqResetWarning", "只在你本人找回密码时发送。别人让你帮忙发的，不要发。"))
                     .font(.footnote)
-                    .foregroundStyle(FM.textSecondary)
+                    .foregroundStyle(.secondary)
             }
         }
-        .foregroundStyle(FM.textPrimary)
+        .font(.subheadline)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(FM.bgSurface, in: RoundedRectangle(cornerRadius: FM.Radius.lg, style: .continuous))
@@ -1211,19 +1308,19 @@ private struct AuthQQStatus: View {
     private var style: Style {
         switch status {
         case nil:
-            return Style(text: model.text("qqStatusNone", "还没验证"), symbol: "circle.dashed", color: FM.textSecondary, fill: FM.bgOverlay)
+            return Style(text: model.text("qqStatusNone", "还没验证"), symbol: "circle.dashed", color: .secondary, fill: FM.bgOverlay)
         case "waiting":
-            return Style(text: model.text("qqStatusWaiting", "等你在群里发送"), symbol: "hourglass", color: FM.warningText, fill: FM.warning.opacity(0.12))
+            return Style(text: model.text("qqStatusWaiting", "等你在群里发送"), symbol: "hourglass", color: FM.warningText, fill: FM.warning.opacity(0.1))
         case "pending_admin":
-            return Style(text: model.text("qqStatusPending", "等群管理员核对 QQ 号"), symbol: "hourglass", color: FM.warningText, fill: FM.warning.opacity(0.12))
+            return Style(text: model.text("qqStatusPending", "等群管理员核对 QQ 号"), symbol: "hourglass", color: FM.warningText, fill: FM.warning.opacity(0.1))
         case "verified":
-            return Style(text: model.text("qqStatusVerified", "QQ 已验证"), symbol: "checkmark.circle.fill", color: FM.successText, fill: FM.success.opacity(0.12))
+            return Style(text: model.text("qqStatusVerified", "QQ 已验证"), symbol: "checkmark.circle.fill", color: FM.successText, fill: FM.success.opacity(0.1))
         case "rejected":
-            return Style(text: model.text("qqStatusRejected", "没有通过核对，请检查 QQ 号"), symbol: "exclamationmark.circle.fill", color: FM.dangerText, fill: FM.danger.opacity(0.12))
+            return Style(text: model.text("qqStatusRejected", "没有通过核对，请检查 QQ 号"), symbol: "exclamationmark.circle.fill", color: FM.dangerText, fill: FM.danger.opacity(0.1))
         case "expired":
-            return Style(text: model.text("qqStatusExpired", "指令已过期，请重新获取"), symbol: "exclamationmark.circle.fill", color: FM.dangerText, fill: FM.danger.opacity(0.12))
+            return Style(text: model.text("qqStatusExpired", "指令已过期，请重新获取"), symbol: "exclamationmark.circle.fill", color: FM.dangerText, fill: FM.danger.opacity(0.1))
         default:
-            return Style(text: model.text("qqStatusEnded", "这次验证已结束，请重新获取"), symbol: "exclamationmark.circle.fill", color: FM.dangerText, fill: FM.danger.opacity(0.12))
+            return Style(text: model.text("qqStatusEnded", "这次验证已结束，请重新获取"), symbol: "exclamationmark.circle.fill", color: FM.dangerText, fill: FM.danger.opacity(0.1))
         }
     }
 
@@ -1238,9 +1335,10 @@ private struct AuthQQStatus: View {
             Text(style.text)
             Spacer(minLength: 0)
         }
-        .font(.body.weight(.semibold))
+        .font(.subheadline)
         .foregroundStyle(style.color)
         .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: 44)
         .background(style.fill, in: RoundedRectangle(cornerRadius: FM.Radius.md, style: .continuous))
         .accessibilityElement(children: .combine)
@@ -1280,7 +1378,8 @@ private struct AuthPhonePage: View {
             if model.phoneSent { codeField }
         }
         .onChange(of: model.phoneSent) { _, sent in
-            if sent { focus = .code }
+            // 验证码框这时才出现，等它上屏再聚焦
+            if sent { DispatchQueue.main.async { focus = .code } }
         }
     }
 
@@ -1305,11 +1404,8 @@ private struct AuthPhonePage: View {
                     .monospacedDigit()
                 Image(systemName: "chevron.down").font(.caption.weight(.semibold))
             }
-            .foregroundStyle(FM.textPrimary)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 50)
-            .background(FM.bgSurface, in: RoundedRectangle(cornerRadius: FM.Radius.md, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: FM.Radius.md, style: .continuous).strokeBorder(FM.border, lineWidth: 1))
+            .foregroundStyle(.primary)
+            .authField(focused: false, invalid: false, tint: model.colors.primary, expands: false)
         }
         .accessibilityLabel(Text(model.text("region", "国家或地区")))
     }
@@ -1322,7 +1418,7 @@ private struct AuthPhonePage: View {
             .authField(focused: focus == .country, invalid: model.isInvalid("phone", on: .phone), tint: model.colors.primary)
             .frame(width: 72)
             .onChange(of: model.countryCode) { _, value in
-                let digits = String(value.filter(\.isNumber).prefix(3))
+                let digits = String(value.asciiDigits.prefix(3))
                 if digits != value { model.countryCode = digits } else { model.phoneChanged() }
             }
     }
@@ -1330,6 +1426,7 @@ private struct AuthPhonePage: View {
     private var phoneField: some View {
         TextField(model.text("phone", "手机号"), text: $model.phone)
             .keyboardType(.phonePad)
+            .monospacedDigit()
             .textContentType(.telephoneNumber)
             .focused($focus, equals: .phone)
             .authField(focused: focus == .phone, invalid: model.isInvalid("phone", on: .phone), tint: model.colors.primary)
@@ -1344,15 +1441,14 @@ private struct AuthPhonePage: View {
                 .textContentType(.oneTimeCode)
                 .monospacedDigit()
                 .focused($focus, equals: .code)
-                .onChange(of: model.phoneCode) { old, _ in
+                .onChange(of: model.phoneCode) {
                     // 刚填满就核对；填错后要改动才会再核对，不会同一个码连扣两次机会
-                    if model.phoneCodeChanged(from: old), model.pending == nil { model.submitPhone() }
+                    if model.phoneCodeChanged(), model.pending == nil { model.submitPhone() }
                 }
             Button(resendLabel) { model.sendPhoneCode() }
                 .font(.footnote.weight(.medium))
                 .monospacedDigit()
-                .foregroundStyle(model.phoneWait > 0 ? FM.textSecondary : model.colors.primaryText)
-                .frame(minHeight: 44)
+                .buttonStyle(AuthTextButtonStyle(color: model.colors.primaryText))
                 .disabled(model.phoneWait > 0 || model.pending != nil)
         }
         .authField(focused: focus == .code, invalid: model.isInvalid("phoneCode", on: .phone), tint: model.colors.primary)
@@ -1364,7 +1460,8 @@ private struct AuthPhonePage: View {
 private struct AuthPasswordPage: View {
     @ObservedObject var model: NativeAuthModel
     let page: NativeAuthModel.Page
-    @State private var visible = false
+    @FocusState private var passwordFocused: Bool
+    @FocusState private var confirmFocused: Bool
 
     private var registering: Bool { page == .password }
     private var ready: Bool { !model.password.isEmpty && !model.confirmPassword.isEmpty }
@@ -1390,12 +1487,15 @@ private struct AuthPasswordPage: View {
                     .accessibilityHidden(true)
             }
             AuthPasswordField(model: model, placeholder: model.text("passwordPlaceholder", "至少 6 位"), label: title,
-                              text: $model.password, visible: $visible, invalid: model.isInvalid("password", on: page),
-                              contentType: .newPassword, autoFocus: true, onSubmit: submit)
+                              text: $model.password, invalid: model.isInvalid("password", on: page),
+                              contentType: .newPassword, focused: $passwordFocused, submitLabel: .next) {
+                confirmFocused = true
+            }
+            .focusAfterPush { passwordFocused = true }
             AuthPasswordField(model: model, placeholder: model.text("confirmPlaceholder", "再输入一次"),
                               label: model.text("confirmPassword", "确认通行密码"),
-                              text: $model.confirmPassword, visible: $visible, invalid: model.isInvalid("confirmPassword", on: page),
-                              contentType: .newPassword, showsToggle: false, onSubmit: submit)
+                              text: $model.confirmPassword, invalid: model.isInvalid("confirmPassword", on: page),
+                              contentType: .newPassword, focused: $confirmFocused, onSubmit: submit)
         }
     }
 }

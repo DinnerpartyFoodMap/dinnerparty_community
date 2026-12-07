@@ -74,8 +74,8 @@ function PhoneStep({ auth }) {
             placeholder={t('auth:page.phone.label')}
             invalidProps={auth.fieldError('phone')}
         />
-        {phoneSent && <div className="fm-auth-field">
-            <TextInput
+        {phoneSent && <div className="fm-field fm-field--group fm-auth-code">
+            <input
                 ref={codeRef}
                 id="register-phone-code"
                 {...auth.fieldError('phoneCode')}
@@ -87,13 +87,10 @@ function PhoneStep({ auth }) {
                 value={auth.form.phoneCode}
                 readOnly={auth.busy}
                 onChange={enterCode}
-                style={{ paddingRight: 124 }}
             />
-            <span className="fm-auth-field__end">
-                <Button variant="plain" size="sm" disabled={auth.busy || auth.phoneCooldown > 0} onClick={auth.sendPhoneCode}>
-                    {auth.phoneCooldown > 0 ? t('auth:page.code.resendIn', { seconds: auth.phoneCooldown }) : t('auth:page.code.resend')}
-                </Button>
-            </span>
+            <Button variant="plain" disabled={auth.busy || auth.phoneCooldown > 0} onClick={auth.sendPhoneCode}>
+                {auth.phoneCooldown > 0 ? t('auth:page.code.resendIn', { seconds: auth.phoneCooldown }) : t('auth:page.code.resend')}
+            </Button>
         </div>}
     </>;
 }
@@ -103,7 +100,7 @@ function PasswordStep({ auth }) {
         {/* 密码管理器要靠同一张表单里的用户名，才能把新密码存到这个住民名下 */}
         <input type="text" name="username" autoComplete="username" value={auth.form.username} readOnly tabIndex={-1} aria-hidden="true" className="fm-visually-hidden" />
         <PasswordField auth={auth} id="register-password" field="password" label={t('auth:page.field.password')} placeholder={t('auth:steps.passwordPlaceholder', { min: PASSWORD_MIN_LENGTH })} autoFocus />
-        <PasswordField auth={auth} id="register-confirm" field="confirmPassword" label={t('auth:page.field.confirmPassword')} placeholder={t('auth:steps.confirmPlaceholder')} toggle={false} />
+        <PasswordField auth={auth} id="register-confirm" field="confirmPassword" label={t('auth:page.field.confirmPassword')} placeholder={t('auth:steps.confirmPlaceholder')} />
     </>;
 }
 
@@ -158,7 +155,7 @@ export default function RegisterSteps({ auth }) {
         <form className="fm-register__page" onSubmit={submit} noValidate>
             <button type="button" className="fm-register__nav fm-pressable" disabled={auth.pending === 'submit'} onClick={auth.back}
                 aria-label={index === 0 ? t('common:action.close') : t('common:action.back')}>
-                <span className="material-symbols-outlined" aria-hidden="true">{index === 0 ? 'close' : 'arrow_back'}</span>
+                <span className="material-symbols-outlined" aria-hidden="true">{index === 0 ? 'close' : 'chevron_left'}</span>
             </button>
             <div className="fm-register__progress" role="progressbar" aria-label={t('auth:steps.progress')} aria-valuemin={1} aria-valuemax={REGISTER_STEPS.length} aria-valuenow={index + 1}>
                 <span style={{ width: `${((index + 1) / REGISTER_STEPS.length) * 100}%` }} />
@@ -167,11 +164,11 @@ export default function RegisterSteps({ auth }) {
                 <h1 id="register-title">{TITLES[auth.step]}</h1>
                 <div key={auth.step} className="fm-register__fields" data-enter="">
                     <Step auth={auth} />
-                    {auth.step !== 'group' && <AuthNotice auth={auth} />}
+                    <AuthNotice auth={auth} />
                 </div>
             </div>
             <div className="fm-register__footer">
-                {auth.step === 'group' && <><AgreeTerms auth={auth} /><AuthNotice auth={auth} /></>}
+                {auth.step === 'group' && <AgreeTerms auth={auth} />}
                 <Button type="submit" size="lg" full disabled={auth.busy || primary.disabled}>{primary.label}</Button>
             </div>
         </form>

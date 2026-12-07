@@ -45,7 +45,6 @@ export default function useAuthForm({ open, backendUrl, onLoginSuccess, onClose 
     const [phoneProof, setPhoneProof] = useState(''); // 分步注册里核对过的短信码
     const [qqCooldown, setQqCooldown] = useCooldown();
     const [phoneCooldown, setPhoneCooldown] = useCooldown();
-    const [showPassword, setShowPassword] = useState(false);
     // 提示是成功还是错误由设置的地方说明；fields 是出错的输入框（标红并关联到提示）
     const [notice, setNotice] = useState(NO_NOTICE);
     const latest = useRef({});
@@ -68,7 +67,6 @@ export default function useAuthForm({ open, backendUrl, onLoginSuccess, onClose 
         setPhoneProof('');
         setQqCooldown(NO_COOLDOWN);
         setPhoneCooldown(NO_COOLDOWN);
-        setShowPassword(false);
         setNotice(NO_NOTICE);
         // 关闭时立即取消请求；表单内容留到退出动画结束，下次打开再清空
         return () => {
@@ -92,6 +90,10 @@ export default function useAuthForm({ open, backendUrl, onLoginSuccess, onClose 
     const showFailure = (result) => {
         if (!sessionRef.current || result.cancelled) return false;
         say(result.message, 'error', result.fields);
+        // 被拒的那一项不再算通过：住民名、短信码重新检查；私信验证码清空，主按钮换回「重新获取」
+        if (result.fields.includes('username')) setCheckedName('');
+        if (result.fields.includes('phone') || result.fields.includes('phoneCode')) setPhoneProof('');
+        if (result.fields.includes('code')) patch({ code: '' });
         if (mode === 'register') setStep((current) => (current === 'group' ? current : stepForFields(result.fields, current)));
         return false;
     };
@@ -178,7 +180,7 @@ export default function useAuthForm({ open, backendUrl, onLoginSuccess, onClose 
     const submitName = async () => {
         clearNotice();
         if (checkedName && form.username.trim() === checkedName) return goStep('qq');
-        const result = await sessionRef.current.checkUsername(form.username);
+        const result = await sessionRef.current.checkUsername(form);
         if (!result.ok) return showFailure(result);
         patch({ username: result.username });
         setCheckedName(result.username);
@@ -201,7 +203,7 @@ export default function useAuthForm({ open, backendUrl, onLoginSuccess, onClose 
 
     const copyCommand = () => {
         const copied = copyTextNow(challenge.command);
-        say(copied ? t('auth:qq.copied') : t('auth:qq.copyFailed'), copied ? 'success' : 'error');
+        if (copied) { clearNotice(); showTip(t('auth:qq.copied')); } else say(t('auth:qq.copyFailed'));
         return copied;
     };
 
@@ -242,11 +244,7 @@ export default function useAuthForm({ open, backendUrl, onLoginSuccess, onClose 
         clearNotice();
         if (!agreed) return say(t('auth:page.register.agreeRequired'), 'error', ['terms']);
         const result = await sessionRef.current.register(form);
-        if (!result.ok) {
-            // 短信码被拒（多半是过了 5 分钟）：回到手机那一页时不能再当作核对过
-            if (result.fields.includes('phoneCode')) setPhoneProof('');
-            return showFailure(result);
-        }
+        if (!result.ok) return showFailure(result);
         if (!result.user || !result.token) {
             switchMode('login');
             say(t('auth:page.register.successReturn'), 'success');
@@ -275,9 +273,8 @@ export default function useAuthForm({ open, backendUrl, onLoginSuccess, onClose 
         : {});
 
     return {
-        mode, switchMode, form, change, agreed, showPassword,
+        mode, switchMode, form, change, agreed,
         setAgreed: (value) => { clearNotice(); setAgreed(value); },
-        toggleShowPassword: () => setShowPassword((prev) => !prev),
         notice, fieldError,
         busy, pending: status.pending, slow: status.slow, cancelRequest,
         close: () => latest.current.onClose?.(),

@@ -298,17 +298,25 @@ async function main() {
         assert.equal(res.body.user.phone_masked, '138****0001');
         assert.equal(res.body.user.phone, undefined, 'the full number is never sent');
 
-        // --- one account per phone, revealed only after the SMS code is verified (no probing by sending)
-        skipCooldown('+86 13800000001');
+        // --- registration checks the cooldown before checking whether the phone is taken
+        const sentBeforeConflict = smsSent.length;
         res = await phoneCode('400002', otherQQCode, '13800000001');
-        assert.equal(res.status, 200, 'sending does not reveal that the number is taken');
-        res = await verifyPhoneCode({ qq: '400002', verificationCode: otherQQCode, phone: '13800000001', phoneCode: lastSms().code });
-        assert.equal(res.status, 409);
+        assert.equal(res.status, 429);
         assert.equal(res.body.field, 'phone');
-        res = await register({ username: '抢号码', qq: '400002', verificationCode: otherQQCode, phone: '13800000001', phoneCode: lastSms().code });
-        assert.equal(res.status, 409);
-        assert.match(res.body.error, /已绑定其他住民/);
-        assert.equal(sql.prepare("SELECT status FROM QQVerificationCode WHERE qq = '400002' ORDER BY id DESC").get().status, 'sent', 'nothing consumed');
+        assert.equal(res.body.code, undefined);
+        assert.ok(Number(res.headers.get('retry-after')) > 0);
+        assert.deepEqual(phoneRows('+86 13800000001').map((row) => row.status), ['used']);
+        skipCooldown('+86 13800000001');
+        for (let i = 0; i < 2; i += 1) {
+            res = await phoneCode('400002', otherQQCode, '13800000001');
+            assert.equal(res.status, 409, 'a failed reservation does not start a cooldown');
+            assert.deepEqual(res.body, { error: '该手机号已绑定现有账号', code: 'phone_already_bound', field: 'phone' });
+        }
+        assert.equal(smsSent.length, sentBeforeConflict);
+        assert.deepEqual(phoneRows('+86 13800000001').map(({ subject, status }) => [subject, status]), [
+            ['400001', 'used'], ['400002', 'failed'], ['400002', 'failed']
+        ]);
+        assert.equal(sql.prepare("SELECT status FROM QQVerificationCode WHERE qq = '400002' ORDER BY id DESC").get().status, 'sent');
 
         // --- provider failures: a clear rejection allows an immediate retry, an unknown outcome keeps the code
         fakeSms.failure = new sms.SmsError('invalid_phone', 'rejected', { providerCode: 'MOBILE_NUMBER_ILLEGAL' });
@@ -336,8 +344,15 @@ async function main() {
         skipCooldown('+86 13800000001');
         res = await call('POST', '/users/me/phone/code', { token: legacyToken, body: { phone: '13800000001' } });
         assert.equal(res.status, 200);
-        res = await call('PUT', '/users/me/phone', { token: legacyToken, body: { phone: '13800000001', code: lastSms().code } });
+        const boundPhoneCode = lastSms().code;
+        res = await call('PUT', '/users/me/phone', {
+            token: legacyToken, body: { phone: '13800000001', code: boundPhoneCode === '000000' ? '000001' : '000000' }
+        });
+        assert.equal(res.status, 400);
+        assert.match(res.body.error, /验证码错误/);
+        res = await call('PUT', '/users/me/phone', { token: legacyToken, body: { phone: '13800000001', code: boundPhoneCode } });
         assert.equal(res.status, 409, 'another resident\'s number');
+        assert.deepEqual(res.body, { error: '该手机号已绑定其他住民' });
         assert.equal(sql.prepare('SELECT phone FROM User WHERE id = ?').get(legacyId).phone, null);
         res = await call('POST', '/users/me/phone/code', { token: legacyToken, body: { phone: '13800000003' } });
         assert.equal(res.status, 200, JSON.stringify(res.body));

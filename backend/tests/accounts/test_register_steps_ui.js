@@ -53,6 +53,13 @@ function json(route, status, body) {
         body: JSON.stringify(body)
     });
 }
+function html(route, status, body) {
+    return route.fulfill({
+        status,
+        headers: corsHeaders({ 'content-type': 'text/html; charset=utf-8' }),
+        body
+    });
+}
 function formBody(request) {
     return Object.fromEntries(new URLSearchParams(request.postData() || ''));
 }
@@ -67,12 +74,16 @@ function requestBody(request) {
 function take(plan) {
     return plan.length > 1 ? plan.shift() : plan[0];
 }
+function take(plan) {
+    return plan.length > 1 ? plan.shift() : plan[0];
+}
 
 function resetState(overrides = {}) {
     state = {
         // GET /users/register-group 的假响应；group: null = 用网页内置的群
         registerGroup: { status: 200, body: { group: null } },
         usernameCheckPlan: [{ status: 200, body: { ok: true, username: '测试住民' } }],
+        qqChallengePlan: [{ status: 200 }],
         challengeSeq: 0,
         postBodies: [],
         polls: [],
@@ -84,9 +95,13 @@ function resetState(overrides = {}) {
         registerPlan: [{ status: 201, body: { user: { id: 'ui-user', username: '测试住民', admin_level: 0, map_settings: {} }, token: 'ui-token' } }],
         resetPlan: [{ status: 200, body: { user: { id: 'ui-user', username: '测试住民', admin_level: 0, map_settings: {} }, token: 'ui-token' } }],
         usernameCheckBodies: [],
+        usernameCheckRequestIds: [],
         phoneCodeBodies: [],
+        phoneCodeRequestIds: [],
         phoneVerifyBodies: [],
         registerBodies: [],
+        registerRequestIds: [],
+        verificationCodeBodies: [],
         pendingRoutes: [],
         meUser: { id: 'ui-user', username: '测试住民', admin_level: 0, map_settings: {} },
         ...overrides
@@ -117,12 +132,16 @@ async function installRoutes(context) {
         }
         if (path === '/users/username-check' && method === 'POST') {
             state.usernameCheckBodies.push(formBody(request));
+            state.usernameCheckRequestIds.push(url.searchParams.get('request_id'));
             const reply = take(state.usernameCheckPlan);
+            if (reply.html !== undefined) return html(route, reply.status, reply.html);
             return json(route, reply.status, reply.body);
         }
         if (path === '/users/qq-challenge' && method === 'POST') {
             const body = requestBody(request);
             state.postBodies.push(body);
+            const plan = take(state.qqChallengePlan);
+            if (plan.status !== 200) return json(route, plan.status, plan.body);
             const seq = ++state.challengeSeq;
             const reset = body.purpose === 'reset_password';
             return json(route, 200, {
@@ -149,7 +168,9 @@ async function installRoutes(context) {
         }
         if (path === '/users/phone-code' && method === 'POST') {
             state.phoneCodeBodies.push(formBody(request));
+            state.phoneCodeRequestIds.push(url.searchParams.get('request_id'));
             const reply = take(state.phoneCodePlan);
+            if (reply.html !== undefined) return html(route, reply.status, reply.html);
             return json(route, reply.status, reply.body);
         }
         if (path === '/users/phone-code/verify' && method === 'POST') {
@@ -159,7 +180,9 @@ async function installRoutes(context) {
         }
         if (path === '/users/register' && method === 'POST') {
             state.registerBodies.push(formBody(request));
+            state.registerRequestIds.push(url.searchParams.get('request_id'));
             const reply = take(state.registerPlan);
+            if (reply.html !== undefined) return html(route, reply.status, reply.html);
             if (reply.pending) {
                 state.pendingRoutes.push(route);
                 return undefined;
@@ -171,6 +194,7 @@ async function installRoutes(context) {
             return json(route, reply.status, reply.body);
         }
         if (path === '/users/verification-code' && method === 'POST') {
+            state.verificationCodeBodies.push(formBody(request));
             return json(route, 200, { success: true, expires_in: 300, resend_after: 60 });
         }
         if (path === '/users/me' && method === 'GET') {
@@ -266,6 +290,72 @@ async function clickPrimary(page) {
     await primary(page).click();
 }
 
+// 用 requestAnimationFrame 采样勾选那一行的 translateX：不能只看有没有动画
+async function sampleShake(page, triggerSelector = null, duration = 750) {
+    return page.evaluate(async ({ triggerSelector, duration }) => {
+        const row = document.querySelector('.fm-auth-agree');
+        if (!row) throw new Error('没有协议勾选那一行');
+        const samples = [];
+        const start = performance.now();
+        if (triggerSelector) {
+            const trigger = document.querySelector(triggerSelector);
+            if (!trigger) throw new Error(`找不到触发按钮 ${triggerSelector}`);
+            trigger.click();
+        }
+        await new Promise((resolve) => {
+            const tick = (now) => {
+                const transform = getComputedStyle(row).transform;
+                const match = /^matrix\(([^)]+)\)$/.exec(transform);
+                samples.push(match ? Number(match[1].split(',')[4]) : 0);
+                if (now - start < duration) requestAnimationFrame(tick);
+                else resolve();
+            };
+            requestAnimationFrame(tick);
+        });
+        return samples;
+    }, { triggerSelector, duration });
+}
+
+async function inspectField(page, selector) {
+    return page.evaluate((selector) => {
+        const probe = document.createElement('span');
+        document.body.appendChild(probe);
+        const read = (name) => {
+            probe.style.color = `var(${name})`;
+            return getComputedStyle(probe).color;
+        };
+        const colors = { primary: read('--theme-primary'), danger: read('--color-danger'), overlay: read('--color-bg-overlay') };
+        probe.remove();
+        const element = document.querySelector(selector);
+        if (!element) throw new Error(`找不到 ${selector}`);
+        const style = getComputedStyle(element);
+        const box = element.getBoundingClientRect();
+        return {
+            height: box.height, width: box.width, left: box.left,
+            border: style.borderTopColor, background: style.backgroundColor, boxShadow: style.boxShadow,
+            colors
+        };
+    }, selector);
+}
+
+async function openRegisterIn(target, language = 'zh') {
+    await target.goto(`${BASE_URL}/settings`, { waitUntil: 'domcontentloaded' });
+    const accept = target.locator('.fm-consent-accept');
+    const shown = await accept.waitFor({ state: 'visible', timeout: 4000 }).then(() => true).catch(() => false);
+    if (shown) await accept.click();
+    const dialog = loginPanel(target);
+    await dialog.waitFor({ timeout: 20000 });
+    await target.locator('.fm-auth-tabs [role="radio"]').nth(1).click();
+    await target.locator('.fm-register__page').waitFor({ timeout: 10000 });
+    await expectTitle(target, TITLES[language].group);
+    await target.waitForFunction(() => {
+        const element = document.querySelector('.fm-register__nav');
+        return !!element && element.getBoundingClientRect().top < 40;
+    }, null, { timeout: 5000 }).catch(() => { });
+    await target.waitForTimeout(150);
+    return panel(target);
+}
+
 async function clickExternal(context, locator) {
     const openedPromise = context.waitForEvent('page', { timeout: 5000 }).catch(() => null);
     await locator.click();
@@ -285,36 +375,37 @@ async function selectRegion(page, value) {
 }
 
 // 从群页面（已经打开）走到指定页；途中用假接口通过每一步
-async function advanceTo(page, target) {
+async function advanceTo(page, target, language = 'zh') {
+    const titles = TITLES[language];
     if (target === 'group') return;
     await page.getByRole('checkbox').check();
     await clickPrimary(page);
-    await expectTitle(page, TITLES.zh.name);
+    await expectTitle(page, titles.name);
     if (target === 'name') return;
-    await page.locator('#register-name').fill('测试住民');
+    await page.locator('#register-name').fill(language === 'ja' ? 'テスト住民' : '测试住民');
     await clickPrimary(page);
-    await expectTitle(page, TITLES.zh.qq);
+    await expectTitle(page, titles.qq);
     if (target === 'qq') return;
     await page.locator('#register-qq').fill('123456789');
     state.pollPlan = ['verified'];
     await clickPrimary(page);
     await page.locator('#register-command').waitFor();
-    await waitStatus(page, 'QQ 已验证');
+    await waitStatus(page, language === 'ja' ? 'QQ を認証しました' : 'QQ 已验证');
     await clickPrimary(page);
-    await expectTitle(page, TITLES.zh.phone);
+    await expectTitle(page, titles.phone);
     if (target === 'phone') return;
     await page.locator('#register-phone').fill('13900000000');
     await clickPrimary(page);
     await page.locator('#register-phone-code').waitFor();
     await page.locator('#register-phone-code').fill('123456');
-    await expectTitle(page, TITLES.zh.password);
+    await expectTitle(page, titles.password);
     if (target === 'password') return;
     throw new Error(`未知目标页 ${target}`);
 }
 
-async function openAt(page, target) {
-    await openRegister(page);
-    await advanceTo(page, target);
+async function openAt(page, target, language = 'zh') {
+    await openRegister(page, language);
+    await advanceTo(page, target, language);
     return panel(page);
 }
 
@@ -343,6 +434,7 @@ const checks = [
         assert.equal(navStyle.border, '0px', '无边框按钮');
         assert.equal(navStyle.background, 'rgba(0, 0, 0, 0)', '无边框按钮');
         assert.ok(navStyle.left < 60 && navStyle.top < 60, `左上角 ${navStyle.left},${navStyle.top}`);
+        assert.equal(await nav(page).locator('.material-symbols-outlined').innerText(), 'close', '第一页是关闭图标');
 
         // 标题上方只有一条进度条，标题下面没有副标题 / 说明文字
         const structure = await page.evaluate(() => {
@@ -370,9 +462,14 @@ const checks = [
         assert.equal(await groupCard.locator('strong').innerText(), '东方project饭联2群');
         assert.match(await groupCard.innerText(), /群号 1053910367/);
         assert.equal(await groupCard.locator('img[alt="QQ群二维码"]').count(), 1, '内置群显示内置二维码');
-        await groupCard.getByRole('button', { name: '复制', exact: true }).click();
+        const copyButton = groupCard.getByRole('button', { name: '复制', exact: true });
+        await copyButton.click();
         assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '1053910367');
-        await page.getByText('群号已复制').waitFor();
+        await groupCard.getByRole('button', { name: '群号已复制', exact: true }).waitFor();
+        const toastText = await page.locator('.fm-toast-layer').innerText().catch(() => '');
+        assert.equal(/群号|复制/.test(toastText), false, `复制群号不弹 toast：${toastText}`);
+        await page.waitForTimeout(2200);
+        assert.equal(await groupCard.getByRole('button', { name: '复制', exact: true }).count(), 1, '2 秒后按钮复原');
 
         // 不勾协议点主按钮：停在第一页并提示
         await clickPrimary(page);
@@ -444,8 +541,9 @@ const checks = [
 
         const input = page.locator('#register-name');
         const message = page.locator('#auth-notice');
+        assert.equal(await nav(page).locator('.material-symbols-outlined').innerText(), 'chevron_left', '后面几页是返回图标');
         const cases = [
-            { plan: { status: 409, body: { error: '住民名已被使用', code: 'username_exists', field: 'username' } }, text: '住民名已被使用' },
+            { plan: { status: 409, body: { error: '住民名已被使用', code: 'username_exists', field: 'username', requestId: 'srv-request-name-4' } }, text: '住民名已被使用' },
             { plan: { status: 400, body: { error: '这个名字不合适，请换一个', code: 'username_rejected', field: 'username' } }, text: '这个名字不合适' },
             { plan: { status: 400, body: { error: '住民名里有看不见或无法显示的字符，请删掉后再试', code: 'username_invalid', field: 'username' } }, text: '看不见' }
         ];
@@ -458,6 +556,7 @@ const checks = [
             expected += 1;
             assert.equal(await page.locator('#register-title').innerText(), TITLES.zh.name, '出错停在名字页');
             assert.equal(await input.getAttribute('aria-invalid'), 'true', '输入框标红');
+            assert.ok(!(await message.innerText()).includes('请求编号') && !(await message.innerText()).includes('srv-request-name-4'), '4xx 即使带 requestId 也不显示');
             const noticeBox = await message.boundingBox();
             const inputBox = await input.boundingBox();
             assert.ok(noticeBox.y > inputBox.y + inputBox.height, '原因在输入框下面');
@@ -506,6 +605,17 @@ const checks = [
         const external = await clickExternal(mainContext, primary(page));
         assert.equal(external, 'https://qm.qq.com/q/JOuaMrJ6Q8', '复制并打开 QQ 群');
         assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '/验证 123456');
+        await page.locator('.fm-toast-layer [role="status"]').getByText('已复制，去群里 @超级饭桶 粘贴发送', { exact: true }).waitFor();
+        assert.equal(await page.locator('#auth-notice').count(), 0, '复制指令成功只弹 toast，不再留一行绿字');
+
+        // 复制失败仍然是行内红字
+        await page.evaluate(() => { window.__originalExecCommand = document.execCommand; document.execCommand = () => false; });
+        try {
+            await clickExternal(mainContext, primary(page));
+            await page.locator('#auth-notice').getByText('复制失败，请手动输入这条指令', { exact: true }).waitFor();
+        } finally {
+            await page.evaluate(() => { document.execCommand = window.__originalExecCommand; });
+        }
         await waitStatus(page, 'QQ 已验证');
         assert.equal(await page.locator('#register-title').innerText(), TITLES.zh.qq, '通过后不自动翻页');
         assert.equal(await primary(page).innerText(), '下一步');
@@ -657,14 +767,18 @@ const checks = [
         // 回到密码页提交：住民名错误跳回名字页
         await clickPrimary(page); // 手机页：已核对过，下一步
         await expectTitle(page, TITLES.zh.password);
-        state.registerPlan = [{ status: 409, body: { error: '住民名已被使用', field: 'username' } }];
+        state.registerPlan = [{ status: 409, body: { error: '住民名已被使用', field: 'username', requestId: 'srv-request-reg-name' } }];
         await clickPrimary(page);
         await expectTitle(page, TITLES.zh.name);
         await page.getByText('住民名已被使用').waitFor();
+        assert.ok(!(await page.locator('#auth-notice').innerText()).includes('请求编号'), '4xx 不带请求编号');
 
-        // 再走回密码页：密码字段错误留在密码页
-        await clickPrimary(page); // 名字没改，跳过检查
+        // 再走回密码页：被拒的住民名不再算通过，名字没改也要重新请求 /users/username-check
+        state.usernameCheckPlan = [{ status: 200, body: { ok: true, username: '测试住民' } }];
+        const nameChecksBefore = state.usernameCheckBodies.length;
+        await clickPrimary(page);
         await expectTitle(page, TITLES.zh.qq);
+        assert.equal(state.usernameCheckBodies.length, nameChecksBefore + 1, '因重名跳回后不改名字，点「下一步」要重新检查');
         await clickPrimary(page); // 已验证
         await expectTitle(page, TITLES.zh.phone);
         await clickPrimary(page); // 已核对过短信码
@@ -705,11 +819,22 @@ const checks = [
         await page.getByRole('dialog', { name: '登记幻想乡名册' }).waitFor();
         await advanceTo(page, 'password');
         for (const expected of [TITLES.zh.phone, TITLES.zh.qq, TITLES.zh.name, TITLES.zh.group]) {
+            assert.equal(await nav(page).locator('.material-symbols-outlined').innerText(), 'chevron_left', '后面几页是 chevron_left');
             await nav(page).click();
             await expectTitle(page, expected);
             const text = await panel(page).innerText();
             assert.equal(/第\s*[0-9一二三四五]+\s*步|共\s*[0-9一二三四五]+\s*步/.test(text), false);
+            const navStyle = await nav(page).evaluate((element) => {
+                const style = getComputedStyle(element);
+                return { border: style.borderTopWidth, background: style.backgroundColor };
+            });
+            assert.equal(navStyle.border, '0px', `${expected} 的返回键无边框`);
+            assert.equal(navStyle.background, 'rgba(0, 0, 0, 0)', `${expected} 的返回键无底色`);
+            const bodyChildren = await page.evaluate(() => [...document.querySelector('.fm-register__body').children]
+                .map((element) => element.tagName + (element.id ? `#${element.id}` : '')));
+            assert.deepEqual(bodyChildren, ['H1#register-title', 'DIV'], `${expected} 只有标题和一项内容，没有说明文字`);
         }
+        assert.equal(await nav(page).locator('.material-symbols-outlined').innerText(), 'close', '第一页是 close');
         assert.equal(await nav(page).getAttribute('aria-label'), '关闭');
         await nav(page).click();
         await page.getByRole('dialog', { name: '博丽大结界通行' }).waitFor();
@@ -859,6 +984,280 @@ const checks = [
         assert.equal(await page.locator('#register-title').count(), 0, '登录状态不弹注册');
         const shot = await screenshot(page, 'register-steps-12-draft-cleared');
         return `过期 / 关闭 / 注册成功都删草稿，登录状态不弹注册；${shot}`;
+    }),
+
+    check('协议校验：红字在勾选上一行、勾选行抖动并归位、每点一次抖一次、减少动态效果不抖', async () => {
+        resetState();
+        const page = mainPage;
+        await openRegister(page);
+        const trigger = '.fm-register__footer button[type="submit"]';
+        await clickPrimary(page);
+        const notice = page.locator('#auth-notice');
+        await notice.waitFor();
+        assert.equal(await notice.innerText(), '请先阅读并勾选同意用户协议和隐私权政策');
+        const noticeBox = await notice.boundingBox();
+        const rowBox = await page.locator('.fm-auth-agree').boundingBox();
+        assert.ok(noticeBox.y + noticeBox.height <= rowBox.y + 1, `红字在勾选上一行：${noticeBox.y}+${noticeBox.height} vs ${rowBox.y}`);
+        assert.ok(noticeBox.y >= 0 && rowBox.y + rowBox.height <= 780, '红字和勾选都在 390×780 的可见区域内');
+        assert.equal(await page.getByRole('checkbox').getAttribute('aria-invalid'), 'true');
+
+        const first = await sampleShake(page, trigger);
+        const firstPeak = Math.max(...first.map(Math.abs));
+        assert.ok(firstPeak > 4, `勾选那一行左右抖动（峰值 ${firstPeak}px）`);
+        assert.ok(Math.abs(first.at(-1)) < 0.6, `抖动最后停在原位（最后 ${first.at(-1)}px）`);
+        const second = await sampleShake(page, trigger);
+        const secondPeak = Math.max(...second.map(Math.abs));
+        assert.ok(secondPeak > 4, '每点一次抖一次');
+
+        await page.getByRole('checkbox').check();
+        await page.waitForFunction(() => !document.querySelector('.fm-register__footer #auth-notice'));
+        const shot = await screenshot(page, 'register-steps-13-terms-shake');
+
+        // 减少动态效果：不抖，红字照常
+        const reduced = await browser.newContext({ viewport: { width: 390, height: 780 }, locale: 'zh-CN', reducedMotion: 'reduce' });
+        await installRoutes(reduced);
+        const reducedPage = await reduced.newPage();
+        reducedPage.setDefaultTimeout(15000);
+        reducedPage.on('console', (message) => {
+            if (message.type() === 'error') consoleErrors.add(message.text());
+        });
+        reducedPage.on('pageerror', (error) => consoleErrors.add(`pageerror: ${error.message}`));
+        try {
+            await openRegisterIn(reducedPage);
+            await reducedPage.locator('.fm-register__footer button[type="submit"]').click();
+            const reducedNotice = reducedPage.locator('#auth-notice');
+            await reducedNotice.waitFor();
+            assert.equal(await reducedNotice.innerText(), '请先阅读并勾选同意用户协议和隐私权政策');
+            const samples = await sampleShake(reducedPage, null);
+            const peak = Math.max(...samples.map(Math.abs));
+            assert.ok(peak < 0.6, `减少动态效果时不抖（峰值 ${peak}px）`);
+            assert.equal(await reducedPage.evaluate(() => document.documentElement.dataset.motion), 'reduced');
+            const reducedShot = await screenshot(reducedPage, 'register-steps-14-terms-reduced');
+            return `红字在勾选上方、两次抖动峰值 ${firstPeak.toFixed(1)} / ${secondPeak.toFixed(1)}px 且归位；减少动态效果不抖、红字照常；${shot}、${reducedShot}`;
+        } finally {
+            await reduced.close();
+        }
+    }),
+
+    check('手机号已绑定：留在手机页、号码标红、中文 / 日文固定红字、没有验证码框和倒计时，换号立刻重发', async () => {
+        resetState({ pollPlan: ['verified'] });
+        const page = mainPage;
+        await openAt(page, 'phone');
+        await page.locator('#register-phone').fill('13900000000');
+        state.phoneCodePlan = [{ status: 409, body: { error: '该手机号已绑定现有账号', code: 'phone_already_bound', field: 'phone', requestId: 'srv-request-bind-1' } }];
+        await clickPrimary(page);
+        const notice = page.locator('#auth-notice');
+        await notice.getByText('该手机号已绑定现有账号', { exact: true }).waitFor();
+        assert.equal(await page.locator('#register-title').innerText(), TITLES.zh.phone, '留在手机页');
+        assert.equal(await page.locator('#register-phone-code').count(), 0, '不出现短信码框');
+        assert.equal(await page.locator('#register-phone').getAttribute('aria-invalid'), 'true', '号码框标红');
+        assert.ok(!(await notice.innerText()).includes('请求编号') && !(await notice.innerText()).includes('srv-request-bind-1'), '409 不带请求编号');
+        assert.equal(await primary(page).innerText(), '获取验证码', '没有倒计时');
+        assert.equal(await primary(page).isEnabled(), true);
+        await page.waitForTimeout(300);
+        const invalid = await inspectField(page, '#register-phone');
+        assert.equal(invalid.border, invalid.colors.danger, `号码框红色描边：${invalid.border} vs ${invalid.colors.danger}`);
+        const bodiesBefore = state.phoneCodeBodies.length;
+        state.phoneCodePlan = [{ status: 200, body: { success: true, phone: '139****0001', expires_in: 300, resend_after: 60 } }];
+        await page.locator('#register-phone').fill('13900000001');
+        await clickPrimary(page);
+        await page.locator('#register-phone-code').waitFor();
+        assert.equal(state.phoneCodeBodies.length, bodiesBefore + 1, '换号码可以立刻再发');
+        assert.equal(state.phoneCodeBodies.at(-1).phone, '13900000001');
+        const shot = await screenshot(page, 'register-steps-15-phone-bound');
+
+        // 日文：同一接口返回 code=phone_already_bound 时用日文固定文案
+        resetState({ pollPlan: ['verified'] });
+        const ja = await browser.newContext({ viewport: { width: 390, height: 780 }, locale: 'ja-JP' });
+        await installRoutes(ja);
+        const jaPage = await ja.newPage();
+        jaPage.setDefaultTimeout(15000);
+        try {
+            await openAt(jaPage, 'phone', 'ja');
+            await jaPage.locator('#register-phone').fill('13900000000');
+            state.phoneCodePlan = [{ status: 409, body: { error: '该手机号已绑定现有账号', code: 'phone_already_bound', field: 'phone' } }];
+            await jaPage.locator('.fm-register__footer button[type="submit"]').click();
+            await jaPage.locator('#auth-notice').getByText('この電話番号はすでに登録されています', { exact: true }).waitFor();
+            assert.equal(await jaPage.locator('#register-title').innerText(), TITLES.ja.phone);
+            assert.equal(await jaPage.locator('#register-phone-code').count(), 0);
+            const jaShot = await screenshot(jaPage, 'register-steps-16-phone-bound-ja');
+            return `中文红字无编号无倒计时、换号立刻重发；日文固定文案正确；${shot}、${jaShot}`;
+        } finally {
+            await ja.close();
+        }
+    }),
+
+    check('私信验证码被拒：回到 QQ 页，验证码清空，主按钮变回重新获取或倒计时', async () => {
+        resetState({ qqChallengePlan: [{ status: 503, body: { code: 'group_verify_unavailable', error: '群内验证暂不可用' } }] });
+        const page = mainPage;
+        await openRegister(page);
+        await page.getByRole('checkbox').check();
+        await clickPrimary(page);
+        await expectTitle(page, TITLES.zh.name);
+        await page.locator('#register-name').fill('私信住民');
+        await clickPrimary(page);
+        await expectTitle(page, TITLES.zh.qq);
+
+        await page.locator('#register-qq').fill('123456789');
+        await clickPrimary(page);
+        await page.getByText('群里验证暂时用不了，改由机器人私信验证码。').waitFor();
+        assert.equal(await page.locator('#register-code').count(), 0, '先点获取验证码才出现输入框');
+        assert.equal(await primary(page).innerText(), '获取验证码');
+        await clickPrimary(page);
+        await page.locator('#register-code').waitFor();
+        assert.equal(state.verificationCodeBodies.length, 1);
+        assert.match(await primary(page).innerText(), /秒后重发|重新获取/);
+        await page.locator('#register-code').fill('123456');
+        await page.waitForFunction(() => document.querySelector('.fm-register__footer button[type="submit"]')?.textContent === '下一步');
+        await clickPrimary(page);
+        await expectTitle(page, TITLES.zh.phone);
+
+        await page.locator('#register-phone').fill('13900000000');
+        await clickPrimary(page);
+        await page.locator('#register-phone-code').waitFor();
+        await page.locator('#register-phone-code').fill('123456');
+        await expectTitle(page, TITLES.zh.password);
+        await page.locator('#register-password').fill('secret-1');
+        await page.locator('#register-confirm').fill('secret-1');
+
+        state.registerPlan = [{ status: 400, body: { error: '验证码错误', field: 'code', requestId: 'srv-request-code-1' } }];
+        await clickPrimary(page);
+        await expectTitle(page, TITLES.zh.qq);
+        assert.equal(await page.locator('#register-code').inputValue(), '', '被拒的私信验证码清空');
+        const label = await primary(page).innerText();
+        assert.match(label, /秒后重发|重新获取/, `主按钮变回重新获取或倒计时：${label}`);
+        assert.notEqual(label, '下一步');
+        const notice = await page.locator('#auth-notice').innerText();
+        assert.match(notice, /验证码错误/);
+        assert.ok(!notice.includes('请求编号') && !notice.includes('srv-request-code-1'), '4xx 不带请求编号');
+        assert.equal(state.registerBodies.length, 1);
+        const shot = await screenshot(page, 'register-steps-17-private-code-rejected');
+        return `私信验证码被拒后回到 QQ 页、输入框清空、主按钮「${label}」且不带请求编号；${shot}`;
+    }),
+
+    check('密码框按住显示：两个框都有按钮，只显示自己，松开 / 滑出 / 失焦归位，回车不提交', async () => {
+        resetState({ pollPlan: ['verified'] });
+        const page = mainPage;
+        await openAt(page, 'password');
+        const password = page.locator('#register-password');
+        const confirm = page.locator('#register-confirm');
+        const reveals = panel(page).locator('.fm-auth-reveal');
+        assert.equal(await reveals.count(), 2, '两个密码框各有一个按住显示的按钮');
+        assert.equal(await reveals.first().getAttribute('aria-label'), '按住显示密码');
+        await password.fill('secret-1');
+        await confirm.fill('secret-2');
+        await password.click();
+        assert.equal(await page.evaluate(() => document.activeElement.id), 'register-password');
+
+        await reveals.first().hover();
+        await page.mouse.down();
+        await page.waitForTimeout(80);
+        assert.equal(await password.getAttribute('type'), 'text', '按住只显示这一个框');
+        assert.equal(await confirm.getAttribute('type'), 'password', '另一个仍是密文');
+        assert.equal(await page.evaluate(() => document.activeElement.id), 'register-password', '按住时输入框不丢焦点');
+        await page.mouse.up();
+        await page.waitForTimeout(80);
+        assert.equal(await password.getAttribute('type'), 'password', '松开变回密文');
+
+        await reveals.first().hover();
+        await page.mouse.down();
+        await page.waitForTimeout(50);
+        await page.mouse.move(10, 10);
+        await page.mouse.up();
+        await page.waitForTimeout(80);
+        assert.equal(await password.getAttribute('type'), 'password', '滑出按钮后松开也变回密文');
+
+        await reveals.first().click();
+        await page.waitForTimeout(150);
+        assert.equal(await password.getAttribute('type'), 'password', '轻点一下不会留在明文');
+
+        await reveals.nth(1).focus();
+        await page.keyboard.down('Space');
+        await page.waitForTimeout(50);
+        assert.equal(await confirm.getAttribute('type'), 'text', '空格按住只显示自己那个框');
+        assert.equal(await password.getAttribute('type'), 'password');
+        await page.keyboard.up('Space');
+        await page.keyboard.down('Enter');
+        await page.waitForTimeout(50);
+        assert.equal(await confirm.getAttribute('type'), 'text', '回车按住显示');
+        await page.keyboard.up('Enter');
+        await page.waitForTimeout(80);
+        assert.equal(await confirm.getAttribute('type'), 'password');
+        assert.equal(state.registerBodies.length, 0, '回车不会提交表单');
+
+        await reveals.nth(1).focus();
+        await page.keyboard.down('Space');
+        await page.waitForTimeout(50);
+        assert.equal(await confirm.getAttribute('type'), 'text');
+        await page.evaluate(() => document.activeElement.blur());
+        await page.waitForTimeout(80);
+        assert.equal(await confirm.getAttribute('type'), 'password', '失去焦点变回密文');
+        const shot = await screenshot(page, 'register-steps-18-password-reveal');
+        return `两个框按住显示、松开 / 滑出 / 失焦归位、回车不提交均正确；${shot}`;
+    }),
+
+    check('设计规范：分步页左右边距 16、输入框 / 区号下拉 44 高 bg-overlay、整宽主按钮 50', async () => {
+        resetState({ pollPlan: ['verified'] });
+        const page = mainPage;
+        await openRegister(page);
+        const paddings = await page.evaluate(() => {
+            const body = getComputedStyle(document.querySelector('.fm-register__body'));
+            const footer = getComputedStyle(document.querySelector('.fm-register__footer'));
+            return {
+                bodyLeft: body.paddingLeft, bodyRight: body.paddingRight,
+                footerLeft: footer.paddingLeft, footerRight: footer.paddingRight
+            };
+        });
+        assert.deepEqual(paddings, { bodyLeft: '16px', bodyRight: '16px', footerLeft: '16px', footerRight: '16px' }, '分步页左右边距 16');
+        const pageBox = await panel(page).boundingBox();
+        const buttonBox = await primary(page).boundingBox();
+        assert.ok(Math.abs(buttonBox.height - 50) <= 0.6, `主按钮 50 高：${buttonBox.height}`);
+        assert.ok(Math.abs(buttonBox.width - (pageBox.width - 32)) <= 1.5, `主按钮整宽：${buttonBox.width} vs ${pageBox.width - 32}`);
+
+        await page.getByRole('checkbox').check();
+        await clickPrimary(page);
+        await expectTitle(page, TITLES.zh.name);
+        let metrics = await inspectField(page, '#register-name');
+        assert.ok(Math.abs(metrics.height - 44) <= 0.6, `住民名输入框 44 高：${metrics.height}`);
+        assert.equal(metrics.background, metrics.colors.overlay, '住民名输入框底色 bg-overlay');
+        await page.locator('#register-name').fill('测试住民');
+        await clickPrimary(page);
+        await expectTitle(page, TITLES.zh.qq);
+        await page.locator('#register-qq').fill('123456789');
+        await clickPrimary(page);
+        await page.locator('#register-command').waitFor();
+        await waitStatus(page, 'QQ 已验证');
+        await clickPrimary(page);
+        await expectTitle(page, TITLES.zh.phone);
+        for (const selector of ['#register-phone-region', '#register-phone']) {
+            metrics = await inspectField(page, selector);
+            assert.ok(Math.abs(metrics.height - 44) <= 0.6, `${selector} 44 高：${metrics.height}`);
+            assert.equal(metrics.background, metrics.colors.overlay, `${selector} 底色 bg-overlay`);
+        }
+        const shot = await screenshot(page, 'register-steps-19-design-metrics');
+        return `左右边距 16、主按钮 50 / 整宽、输入框与区号下拉 44 / bg-overlay；${shot}`;
+    }),
+
+    check('请求编号：5xx 用响应体里的编号，响应体没有（反向代理 HTML）时用本次请求自己的编号', async () => {
+        resetState();
+        const page = mainPage;
+        await openAt(page, 'name');
+        const input = page.locator('#register-name');
+        state.usernameCheckPlan = [{ status: 503, body: { error: '服务暂不可用', requestId: 'srv-request-name-5' } }];
+        await input.fill('编号住民');
+        await clickPrimary(page);
+        await page.waitForFunction(() => (document.querySelector('#auth-notice')?.textContent || '').includes('srv-request-name-5'));
+        assert.match(await page.locator('#auth-notice').innerText(), /请求编号/);
+
+        state.usernameCheckPlan = [{ status: 502, html: '<html><body>502 Bad Gateway</body></html>' }];
+        await input.fill('编号住民二');
+        await clickPrimary(page);
+        const clientId = state.usernameCheckRequestIds.at(-1);
+        assert.ok(clientId && clientId.length >= 8, '客户端请求编号随请求上报');
+        await page.waitForFunction((id) => (document.querySelector('#auth-notice')?.textContent || '').includes(id), clientId);
+        assert.match(await page.locator('#auth-notice').innerText(), /请求编号/);
+        const shot = await screenshot(page, 'register-steps-20-request-id-5xx');
+        return `503 用响应体编号、502 HTML 用本次请求编号 ${clientId}；${shot}`;
     })
 ];
 

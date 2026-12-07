@@ -31,6 +31,12 @@ const DEFAULT_RESEND_SECONDS = 60;
 // 超过这个等待时间（小时级限流）只提示，不在按钮上倒计时
 const MAX_COUNTDOWN_SECONDS = 120;
 
+// 这两种原因有前端文案，其余用接口返回的中文
+const REJECTED_MESSAGES = Object.freeze({
+    username_exists: () => t('auth:page.error.usernameTaken'),
+    phone_already_bound: () => t('auth:page.error.phoneTaken')
+});
+
 const fail = (message, ...fields) => ({ ok: false, message, fields });
 const CANCELLED = Object.freeze({ ok: false, cancelled: true, message: '', fields: [] });
 
@@ -122,18 +128,19 @@ export function createAuthSession({ backendUrl, onChange = () => {} }) {
             headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
             body: formBody(fields)
         }, request, timeoutMs);
-        return { ok: response.ok, status: response.status, data };
+        return { ok: response.ok, status: response.status, data, requestId: request.requestId };
     }
 
-    function rejected({ status, data }, action, ...fallbackFields) {
-        const message = data.code === 'username_exists' ? t('auth:page.error.usernameTaken') : getFriendlyErrorMessage(status, data.error, action);
+    function rejected({ status, data, requestId }, action, ...fallbackFields) {
+        const message = REJECTED_MESSAGES[data.code]?.() || getFriendlyErrorMessage(status, data.error, action);
         const fields = FIELDS.has(data.field) ? [data.field] : fallbackFields;
         // QQ 验证码被拒：这次群内验证已经用不了，回到「还没验证」
         if (fields.includes('code') && challenge) dropChallenge();
         const retryAfter = Number(data.retry_after);
         return {
             ok: false, status, fields,
-            message: appendRequestId(message, data.requestId),
+            // 请求编号只给服务器出错时排查用；重名、号码已绑定这类自己能改的不带
+            message: status >= 500 ? appendRequestId(message, data.requestId || requestId) : message,
             retryAfter: status === 429 && retryAfter > 0 && retryAfter <= MAX_COUNTDOWN_SECONDS ? retryAfter : 0
         };
     }
@@ -250,7 +257,7 @@ export function createAuthSession({ backendUrl, onChange = () => {} }) {
         },
 
         /** 分步注册的住民名：格式、查重、内容检查。返回的 username 是要保存的规范化结果 */
-        async checkUsername(username) {
+        async checkUsername({ username }) {
             const checked = normalizeName(username, { maxLength: USERNAME_MAX_LENGTH });
             if (!checked.ok) return fail(usernameProblemMessage(checked), 'username');
             return run('username', async (request) => {

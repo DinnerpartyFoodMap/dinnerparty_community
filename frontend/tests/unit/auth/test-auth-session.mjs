@@ -191,9 +191,15 @@ const pendingCall = async (path, index = -1) => {
     assert.deepEqual(result.fields, ['password']);
     assert.equal(result.message, '通行密码不能超过 128 个字符');
 
-    result = await h.session.checkUsername('😀');
+    result = await h.session.checkUsername({ username: '😀' });
     assert.deepEqual(result.fields, ['username']);
     assert.match(result.message, /无法显示|不能使用/);
+
+    // 只收 { username } 对象：iOS 以前传对象、方法却收字符串，名字永远被当成空的
+    result = await h.session.checkUsername('住民');
+    assert.deepEqual(result.fields, ['username']);
+    assert.equal(result.message, '请输入住民名');
+    assert.equal(callsTo('/users/username-check').length, 0, '字符串参数不会被当成空名字发给后端');
 
     for (const qq of ['', '1234', '0123456', '1234567890123456']) {
         result = await h.session.startQQ({ qq, purpose: PURPOSE.register });
@@ -282,6 +288,86 @@ const pendingCall = async (path, index = -1) => {
     h.settle();
 }
 
+// ---- B2. 请求编号只跟 5xx / 超时 / 断网：任何 4xx 都不带，即使响应里有合法的 requestId ----
+{
+    resetAll((call) => {
+        if (pathOf(call) === '/diagnostics/client-auth') return { status: 204, body: '' };
+        if (pathOf(call) !== '/users/login') return { status: 200, body: {} };
+        const attempt = callsTo('/users/login').length;
+        if (attempt === 1) return { status: 401, body: { error: '住民名或通行密码错误', requestId: 'srv-request-4010' } };
+        if (attempt === 2) return { status: 409, body: { error: '住民名已被使用', code: 'username_exists', field: 'username', requestId: 'srv-request-4090' } };
+        if (attempt === 3) return { status: 429, body: { error: '请求过于频繁', retry_after: 30, requestId: 'srv-request-4290' } };
+        if (attempt === 4) return { status: 409, body: { error: '这个QQ号已绑定其他住民', code: 'qq_already_bound', field: 'qq', requestId: 'srv-request-qq4090' } };
+        if (attempt === 5) return { status: 503, body: { error: '服务暂不可用', requestId: 'srv-request-5030' } };
+        return { status: 502, headers: { 'content-type': 'text/html' }, body: '<html><body>502 Bad Gateway</body></html>' };
+    });
+    const h = sessionHarness();
+    const login = () => h.session.login({ username: '住民', password: 'wrong' });
+
+    let result = await login();
+    assert.equal(result.message, '住民名或通行密码错误');
+    assert.ok(!result.message.includes('请求编号') && !result.message.includes('srv-request-4010'), '密码错 401 不带请求编号');
+
+    result = await login();
+    assert.equal(result.message, '住民名已被使用');
+    assert.ok(!result.message.includes('请求编号') && !result.message.includes('srv-request-4090'), '重名 409 不带请求编号');
+
+    result = await login();
+    assert.equal(result.message, '请求过于频繁');
+    assert.ok(!result.message.includes('请求编号') && !result.message.includes('srv-request-4290'), '限流 429 不带请求编号');
+
+    result = await login();
+    assert.equal(result.message, '这个QQ号已绑定其他住民');
+    assert.ok(!result.message.includes('请求编号') && !result.message.includes('srv-request-qq4090'), 'QQ 已绑定 409 不带请求编号');
+
+    result = await login();
+    assert.equal(result.message, '服务暂不可用（请求编号：srv-request-5030）', '5xx 用响应体里的请求编号');
+
+    result = await login();
+    const clientId = new URL(lastCallTo('/users/login').url).searchParams.get('request_id');
+    assert.ok(clientId && clientId.length >= 8, '客户端请求编号随请求上报');
+    assert.ok(result.message.includes('请求编号') && result.message.includes(clientId), '5xx 没有 requestId（反向代理 HTML）时用本次请求的编号');
+    h.settle();
+}
+
+// ---- B3. POST /users/phone-code 409 phone_already_bound：固定文案、号码框标红、不带请求编号、没有倒计时（中文 / 日文） ----
+{
+    resetAll((call) => {
+        const path = pathOf(call);
+        if (path === '/diagnostics/client-auth') return { status: 204, body: '' };
+        if (path === '/users/qq-challenge' && call.method === 'POST') return { status: 200, body: baseChallenge() };
+        if (path.startsWith('/users/qq-challenge/')) return { status: 200, body: verifiedPoll('123456') };
+        if (path === '/users/phone-code') {
+            return { status: 409, body: { error: '该手机号已绑定其他住民', code: 'phone_already_bound', field: 'phone', requestId: 'srv-request-bind-1' } };
+        }
+        return { status: 200, body: {} };
+    });
+    const h = sessionHarness();
+    await h.session.startQQ({ qq: '123456789', purpose: PURPOSE.register });
+    await clock.advance(2000);
+    assert.equal(h.last().challenge.status, 'verified');
+
+    let result = await h.session.sendPhoneCode({ qq: '123456789', code: '', countryCode: '86', phone: '13900000000' });
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.fields, ['phone'], '号码框标红');
+    assert.equal(result.message, '该手机号已绑定现有账号', '用前端固定文案，不显示服务端的旧文案');
+    assert.equal(result.retryAfter, 0, '没有倒计时，换号码可以立刻再发');
+    assert.ok(!result.message.includes('请求编号') && !result.message.includes('srv-request-bind-1'), '409 不带请求编号');
+    assert.equal(lastCallTo('/users/phone-code').body.verificationCode, '123456', 'QQ 验证码照常提交');
+
+    const i18n = (await import('../../../src/i18n/index.js')).default;
+    await i18n.changeLanguage('ja');
+    try {
+        result = await h.session.sendPhoneCode({ qq: '123456789', code: '', countryCode: '86', phone: '13900000000' });
+        assert.equal(result.message, 'この電話番号はすでに登録されています');
+        assert.deepEqual(result.fields, ['phone']);
+        assert.equal(result.retryAfter, 0);
+    } finally {
+        await i18n.changeLanguage('zh-CN');
+    }
+    h.settle();
+}
+
 // ---- C. 同一时间只有一个请求：重复点击、取消、迟到响应、关闭后不再回调 ----
 {
     resetAll((call) => {
@@ -350,6 +436,8 @@ const pendingCall = async (path, index = -1) => {
     const timedOut = await login;
     assert.equal(timedOut.ok, false);
     assert.match(timedOut.message, /^请求超时，请检查网络后重试（请求编号：/);
+    const timeoutClientId = new URL(lastCallTo('/users/login').url).searchParams.get('request_id');
+    assert.ok(timedOut.message.includes(timeoutClientId), '超时用本次请求的编号');
     assert.equal(h.last().slow, false);
     assert.equal(h.last().pending, null);
 
@@ -365,7 +453,7 @@ const pendingCall = async (path, index = -1) => {
         if (pathOf(call) === '/users/username-check') {
             const attempt = callsTo('/users/username-check').length;
             if (attempt === 1) return { status: 200, body: { ok: true, username: 'YUYUKO' } };
-            if (attempt === 2) return { status: 409, body: { error: '住民名已被使用', code: 'username_exists', field: 'username' } };
+            if (attempt === 2) return { status: 409, body: { error: '住民名已被使用', code: 'username_exists', field: 'username', requestId: 'srv-request-name-1' } };
             return { status: 400, body: { error: '住民名里有看不见或无法显示的字符，请删掉后再试', field: 'username' } };
         }
         if (pathOf(call) === '/users/qq-challenge') return { status: 200, body: baseChallenge() };
@@ -373,17 +461,18 @@ const pendingCall = async (path, index = -1) => {
         return { status: 200, body: {} };
     });
     const h = sessionHarness();
-    let result = await h.session.checkUsername('ＹＵＹＵＫＯ');
+    let result = await h.session.checkUsername({ username: 'ＹＵＹＵＫＯ' });
     assert.equal(result.ok, true);
     assert.equal(result.username, 'YUYUKO');
     assert.deepEqual(lastCallTo('/users/username-check').body, { username: 'YUYUKO' }, '提交规范化后的名字');
 
-    result = await h.session.checkUsername('重复住民');
+    result = await h.session.checkUsername({ username: '重复住民' });
     assert.equal(result.ok, false);
     assert.equal(result.message, '住民名已被使用');
     assert.deepEqual(result.fields, ['username']);
+    assert.ok(!result.message.includes('srv-request-name-1'), '4xx 即使响应里有合法 requestId 也不显示');
 
-    result = await h.session.checkUsername('怪名字');
+    result = await h.session.checkUsername({ username: '怪名字' });
     assert.equal(result.ok, false);
     assert.match(result.message, /看不见/);
     assert.deepEqual(result.fields, ['username']);
@@ -402,7 +491,7 @@ const pendingCall = async (path, index = -1) => {
     const restored = h.session.restoreDraft();
     assert.deepEqual(restored, { username: '旧名字', qq: '123456789' });
     await flush();
-    result = await h.session.checkUsername('新名字');
+    result = await h.session.checkUsername({ username: '新名字' });
     assert.equal(result.username, '新名字2');
     assert.equal(JSON.parse(store.get(DRAFT_KEY)).username, '新名字2', '改名后草稿同步');
     h.settle();

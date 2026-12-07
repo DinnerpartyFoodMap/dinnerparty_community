@@ -41,7 +41,6 @@ function buildLabels() {
         username: t('auth:page.field.username'),
         password: t('auth:page.field.password'),
         showPassword: t('auth:page.field.showPassword'),
-        hidePassword: t('auth:page.field.hidePassword'),
         login: t('auth:page.login.submit'),
         forgot: t('auth:page.reset.entry'),
         registerEntry: t('auth:page.register.mode'),
@@ -117,7 +116,7 @@ export default function useNativeAuth({ open, backendUrl, onLoginSuccess, onClos
     }, [open]);
 
     useEffect(() => {
-        if (active) nativeRef.current?.update({ dark });
+        if (active) nativeRef.current?.update({ dark, ...nativeThemeColors() });
     }, [active, dark]);
 
     useEffect(() => {

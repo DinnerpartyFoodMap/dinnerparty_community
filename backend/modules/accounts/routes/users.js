@@ -99,12 +99,13 @@ function logAuthRejected(req, action, reason, username, source) {
     });
 }
 
-function registrationFailure(status, reason, message, { field } = {}) {
+function registrationFailure(status, reason, message, { field, publicCode } = {}) {
     const error = new Error(message);
     error.status = status;
     error.reason = reason;
     error.publicMessage = message;
     if (field) error.field = field;
+    if (publicCode) error.publicCode = publicCode;
     return error;
 }
 
@@ -180,13 +181,16 @@ function resolveResetAccount(qq) {
     return users[0];
 }
 
-// One account per phone. `exceptUserId` lets a resident re-check their own number.
-// Only checked after the SMS code for that number was verified: checking before sending
-// would let anyone probe which numbers are registered without receiving the SMS.
+// 注册在 QQ 码通过且预留短信额度后查占用，预检和提交时核对短信码后再查。
+// 登录后绑定或换绑只在短信码通过后查占用，忽略当前住民自己的绑定。
 function assertPhoneAvailable(phone, exceptUserId = null) {
     const owner = phoneVerification.findUserByPhone(phone);
     if (owner && String(owner.id) !== String(exceptUserId)) {
-        throw registrationFailure(409, 'phone_already_bound', '该手机号已绑定其他住民', { field: 'phone' });
+        const reason = 'phone_already_bound';
+        if (exceptUserId === null) {
+            throw registrationFailure(409, reason, '该手机号已绑定现有账号', { field: 'phone', publicCode: reason });
+        }
+        throw registrationFailure(409, reason, '该手机号已绑定其他住民', { field: 'phone' });
     }
 }
 
@@ -252,6 +256,7 @@ function sendVerificationError(res, error, field = error.field) {
     return res.status(error.status || 400).json({
         error: error.publicMessage,
         field,
+        ...(error.publicCode ? { code: error.publicCode } : {}),
         ...(error.retryAfterSeconds ? { retry_after: error.retryAfterSeconds } : {})
     });
 }
@@ -346,10 +351,11 @@ const SMS_FAILURES = {
     failed: [502, '短信发送失败，请稍后重试']
 };
 
-// 预留验证码 → 阿里云短信下发 → 标记已发送。subject 是要验证码的人（注册时为 QQ，换绑时为住民 UUID）。
+// 预留验证码后，注册短信先查号码占用。subject 是申请人的 QQ 或住民 UUID。
 async function deliverPhoneCode(req, res, { purpose, phone, subject }) {
     const client = getSmsClient();
-    const field = purpose === phoneVerification.PURPOSES.register ? 'phone' : undefined;
+    const isRegistration = purpose === phoneVerification.PURPOSES.register;
+    const field = isRegistration ? 'phone' : undefined;
     if (!client.supports(phone)) {
         const reason = phoneVerification.isMainland(phone) ? 'not_configured' : 'intl_not_configured';
         logger.warn('SMS code not sent: SMS channel not configured', { event: `auth.sms.${reason}`, purpose, phone: phoneVerification.maskPhone(phone) });
@@ -359,8 +365,10 @@ async function deliverPhoneCode(req, res, { purpose, phone, subject }) {
     let reservation;
     try {
         reservation = phoneVerification.reserveCode({ purpose, phone, subject, ip: req.ip });
+        if (isRegistration) assertPhoneAvailable(phone);
     } catch (error) {
-        if (error instanceof phoneVerification.VerificationError) {
+        if (reservation) phoneVerification.markFailed(reservation.id);
+        if (error instanceof phoneVerification.VerificationError || error?.reason === 'phone_already_bound') {
             logAuthRejected(req, `sms.${purpose}`, error.reason);
             return sendVerificationError(res, error, field);
         }
@@ -804,9 +812,8 @@ router.get('/me', requireAuth, (req, res) => {
     res.json({ user });
 });
 
-// 换绑 / 绑定手机号：只验证新号码（不验证旧号码），一个手机号只能绑定一位住民。
-// 先发短信验证码，再凭验证码提交；验证码只对要它的这位住民有效。
-// 号码是否已被别人绑定只在验证码通过后才告诉住民（见 assertPhoneAvailable）。
+// 登录后绑定或换绑只验证新号码，短信码只对申请的住民有效。
+// 发码时拒绝当前号码，提交时先核对短信码，再查新号码是否已被别人绑定。
 function assertPhoneChanged(userId, phone) {
     if (phoneVerification.userPhone(userId) === phone) {
         throw registrationFailure(400, 'phone_unchanged', '这已经是你绑定的手机号');

@@ -1,5 +1,5 @@
 // 加群与 QQ 验证的界面零件：登录面板（宽屏注册、找回密码）和移动端分步注册共用。
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Button from '../../components/primitives/Button';
 import { useTips } from '../../components/feedback/Tips';
 import { copyText } from '../../platform/share';
@@ -16,8 +16,16 @@ import '../auth.css';
 export function QQGroupCard({ auth: { group } }) {
     const dark = useDarkMode();
     const showTip = useTips();
+    const [copied, setCopied] = useState(false);
+    useEffect(() => {
+        if (!copied) return undefined;
+        const timer = setTimeout(() => setCopied(false), 2000);
+        return () => clearTimeout(timer);
+    }, [copied]);
+    // 复制成功写在按钮上：底部的 toast 会盖住协议勾选
     const copyNumber = async () => {
-        showTip(await copyText(group.number) ? t('auth:group.copied') : t('auth:group.copyFailed'));
+        if (await copyText(group.number)) setCopied(true);
+        else showTip(t('auth:group.copyFailed'));
     };
     const image = (dark ? group.qrDark : group.qrLight) || (usesBuiltInQR(group) ? (dark ? qrDark : qrLight) : '');
     return (
@@ -25,7 +33,7 @@ export function QQGroupCard({ auth: { group } }) {
             <strong>{group.name}</strong>
             <span className="fm-auth-group__number">
                 {t('auth:group.number', { number: group.number })}
-                <Button variant="plain" size="sm" onClick={copyNumber}>{t('auth:group.copy')}</Button>
+                <Button variant="plain" onClick={copyNumber} aria-live="polite">{copied ? t('auth:group.copied') : t('auth:group.copy')}</Button>
             </span>
             {image && <img src={image} alt={t('auth:group.qrAlt')} />}
             <Button variant="secondary" full onClick={() => void openExternal(group.joinUrl)}>{t('auth:group.join')}</Button>

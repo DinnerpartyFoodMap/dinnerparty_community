@@ -513,42 +513,22 @@ button,
 }
 
 /* 登录 / 登记：内容直接铺在玻璃上，不再自带不透明底色；
-   输入框、分段控件改为玻璃上的半透明填充（与系统表单在玻璃面板上的样子一致），聚焦时主题色描边 */
+   输入框、分段控件改为玻璃上的半透明填充（与系统表单在玻璃面板上的样子一致），聚焦和出错的描边照 field.css */
 :root:is([data-platform='ios'], [data-platform='android']) .fm-surface .fm-auth-page {
-    background: transparent !important;
+    background: transparent;
 }
 
-:root:is([data-platform='ios'], [data-platform='android']) .fm-surface .fm-auth-page input:not([type='checkbox']):not([type='radio']) {
-    border: 1px solid transparent !important;
-    border-radius: var(--radius-md) !important;
-    background: color-mix(in srgb, var(--color-text-primary) 7%, transparent) !important;
-    box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.06) !important;
-    font-size: 16px;
+:root:is([data-platform='ios'], [data-platform='android']) .fm-surface .fm-auth-page :is(.fm-field, .fm-auth-tabs) {
+    background: color-mix(in srgb, var(--color-text-primary) 7%, transparent);
 }
 
-:root:is([data-platform='ios'], [data-platform='android']) .fm-surface .fm-auth-page input:not([type='checkbox']):not([type='radio']):focus {
-    border-color: var(--theme-primary) !important;
-    background: color-mix(in srgb, var(--color-text-primary) 4%, transparent) !important;
-}
-
-:root:is([data-platform='ios'], [data-platform='android']) .fm-surface .fm-auth-page .fm-auth-tabs {
-    border-color: transparent !important;
-    border-radius: 999px !important;
-    background: color-mix(in srgb, var(--color-text-primary) 7%, transparent) !important;
-}
-
-:root:is([data-platform='ios'], [data-platform='android']) .fm-surface .fm-auth-page .fm-auth-tabs > button {
-    border-radius: 999px !important;
+:root:is([data-platform='ios'], [data-platform='android']) .fm-surface .fm-auth-page :is(.fm-field:not(:focus, [aria-invalid='true']), .fm-auth-tabs) {
+    border-color: transparent;
 }
 
 :root:is([data-platform='ios'], [data-platform='android']) .fm-surface .fm-auth-page .fm-auth-tabs > button[aria-checked='true'] {
-    border-color: transparent !important;
-    background: var(--glass-sheen), color-mix(in srgb, var(--color-bg-surface) 70%, transparent) !important;
-    box-shadow: var(--glass-rim), 0 1px 4px rgba(15, 20, 32, 0.1) !important;
-}
-
-:root:is([data-platform='ios'], [data-platform='android']) .fm-surface .fm-auth-page button {
-    border-radius: 999px !important;
+    background: var(--glass-sheen), color-mix(in srgb, var(--color-bg-surface) 70%, transparent);
+    box-shadow: var(--glass-rim), 0 1px 4px rgba(15, 20, 32, 0.1);
 }
 
 :root:is([data-platform='ios'], [data-platform='android']) .fm-map-search__input {
