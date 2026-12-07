@@ -1,5 +1,6 @@
-const { db } = require('../../../infrastructure/database');
+const { client } = require('../../../infrastructure/database');
 const logger = require('../../../infrastructure/logger');
+const { insertAudit } = require('../stores/adminAuditStore');
 
 function auditTrace(overrides = {}) {
     const context = logger.getContext();
@@ -9,21 +10,24 @@ function auditTrace(overrides = {}) {
     };
 }
 
-function insertAdminAction(admin_id, action, target_user_id = null, details = null, traceOverrides = {}) {
-    const trace = auditTrace(traceOverrides);
-    return db._raw.prepare(
-        `INSERT INTO AdminAudit (admin_id, action, target_user_id, details, ip, request_id)
-         VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(
-        admin_id == null ? null : String(admin_id),
-        action || null,
-        target_user_id == null ? null : String(target_user_id),
-        details || null,
-        trace.ip,
-        trace.requestId
-    );
+function recordAdminAction(tx, adminId, action, targetUserId = null, details = null, traceOverrides = {}) {
+    const { ip, requestId } = auditTrace(traceOverrides);
+    insertAudit(tx, {
+        adminId: adminId == null ? null : String(adminId),
+        action: action || null,
+        targetUserId: targetUserId == null ? null : String(targetUserId),
+        details: details || null,
+        ip,
+        requestId
+    });
+}
+
+/** 给还在用 db._raw.transaction 的模块；client.write 里要用 recordAdminAction 并传 tx。 */
+function insertAdminAction(adminId, action, targetUserId, details, traceOverrides) {
+    recordAdminAction(client, adminId, action, targetUserId, details, traceOverrides);
 }
 
 module.exports = {
-    insertAdminAction
+    insertAdminAction,
+    recordAdminAction
 };

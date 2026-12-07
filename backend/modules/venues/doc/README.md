@@ -26,6 +26,8 @@ denpawave 的活动页有一个「展馆周边吃」入口，跳到饭联地图�
 
 `placed_by` / `placed_time` 记录是谁落的点、什么时候，与 `AdminAudit` 互为佐证。
 
+`stores/venueStore.js` 维护场馆 SQL。`services/venues.js` 读取时把 `client` 传给 store，写入时用 `client.write` 的 `tx`。落点和忽略在同一事务内更新场馆并写管理记录，审计写入失败时场馆状态与坐标一同回滚。
+
 ```mermaid
 flowchart TD
     Denpa[denpawave 推送] --> Auth{Bearer + IP 白名单}
@@ -86,6 +88,6 @@ VENUE_ALLOWED_IPS=
 
 ## 测试
 
-`npm run test:venues`（`npm test` 也会跑）：鉴权分支（缺 token / 错 token / 未配置 token / 未配置白名单 / 白名单不匹配）、限流第 7 次 429、幂等重复推送、`ignored` 保持、单条失败不影响整批、对端硬塞坐标被丢弃、落点的 400/409 与审计、解析四态、公开接口不泄露展示文字、**落点不创建 Place**、非管理员 403。
+`npm run test:venues`（`npm test` 也会跑）：鉴权分支（缺 token / 错 token / 未配置 token / 未配置白名单 / 白名单不匹配）、限流第 7 次 429、幂等重复推送、`ignored` 保持、单条失败不影响整批、对端硬塞坐标被丢弃、落点的 400/409、审计失败时落点与忽略回滚、解析四态、公开接口不泄露展示文字、**落点不创建 Place**、非管理员 403。
 
 iOS 原生后台的选点（网页一侧）在 `tests/venues/test_venues_native_admin_ui.js`。后台面板的浏览器回归在 `tests/venues/test_venues_ui.js`（`npm run test:ui` 也会跑，需要 `PLAYWRIGHT_MODULE`）：真实 `AdminVenues` + 临时库，覆盖待办列表、计数与刷新、忽略的确认、落点后离开待办、深色与 360px 不横向滚动；设 `VENUE_UI_SCREENSHOTS=<目录>` 时保存截图。选点器需要真实地图，落点直接走服务。

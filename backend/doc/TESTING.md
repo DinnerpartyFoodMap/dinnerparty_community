@@ -24,7 +24,8 @@
 
 | 范围 | 命令（backend 下） | 重点 |
 | --- | --- | --- |
-| 静态结构 | npm run test:structure | 导入、业务文档、文档链接、稳定数据根目录 |
+| 静态结构 | npm run test:structure | 导入、文档与资源路径、SQL 调用基线和 store 写法 |
+| 同步 SQL client | npm run test:sql-client | 参数绑定、语句缓存、逐行读取、事务回滚和 tx 边界 |
 | 全部非浏览器 | npm test | 自动发现 tests 各模块；每文件独立进程、串行、180 秒超时，失败汇总 |
 | 账号 | npm run test:session-store / test:sessions / test:qq-verification / test:phone-verification | 多设备、旧 token、QQ 与短信验证码、注册双验证、换绑手机号、重置撤销 |
 | 地点 | npm run test:transactions / test:place-share / test:place-markers / test:place-tiles / test:place-duplicates / test:creator-places | 申请事务、账号事务、分享与缩略图、旧标记快照与公共缓存头、分层瓦片与防爬路由、同位置同名、住民地点列表 |
@@ -46,3 +47,5 @@
 | 浏览器 | npm run test:ui | npm run test:place-location + test:journey-ui 对应两文件 |
 
 `npm test` 不包括浏览器用例；二者必须分别报告。旧有脚本会打印预期的模型不可用或 Redis 降级警告，应以断言和退出码判断。连接本机出现 EACCES 时记录执行环境限制，不修改业务绕过权限。新增测试应进入对应 tests/<模块>，不要重新放进 scripts 根目录。
+
+`test:structure` 从源码统计 `index.js`、`http/`、`infrastructure/` 和 `modules/` 的直接 SQL 调用。基础设施、模块的 `stores/` 和 `*Schema.js` 可直接执行 SQL。其余文件的调用数须与 `tests/infrastructure/sql_boundary_baseline.json` 逐文件一致。移除旧调用后运行 `node tests/infrastructure/test_structure.js --update-sql-baseline`，只有各文件计数均未增加时才会写回。检查规则本身由 `tests/infrastructure/test_structure_boundary_independent.js` 在源码副本上验证，约 20 秒，随 `npm test` 运行。

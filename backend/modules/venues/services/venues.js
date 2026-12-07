@@ -13,8 +13,9 @@
 // 场馆不是 Place：不建地点、不写评分、不进搜索与随机推荐。坐标只来自管理员在地图上的选点，
 // 不落任何高德搜索结果；对端给的文字原样保存，不做地理编码。
 
-const { db } = require('../../../infrastructure/database');
-const { insertAdminAction } = require('../../admin/services/adminAudit');
+const { client } = require('../../../infrastructure/database');
+const { recordAdminAction } = require('../../admin/services/adminAudit');
+const venueStore = require('../stores/venueStore');
 
 const STATUS = Object.freeze({ PENDING: 'pending', PLACED: 'placed', IGNORED: 'ignored' });
 const EXTERNAL_KEY = /^[A-Za-z0-9_-]{1,64}$/;
@@ -74,80 +75,83 @@ function normalizeCoordinates(latitude, longitude) {
  * 一批推送的 upsert。已是 placed 的场馆只更新展示文字，坐标不动；
  * ignored 的保持 ignored（对端换个 key 才是另一条记录）。
  */
-const upsertTransaction = db._raw.transaction((source, events) => {
-    const select = db._raw.prepare('SELECT id, status, label, address, city FROM Venue WHERE source = ? AND external_key = ?');
-    const update = db._raw.prepare(`UPDATE Venue SET label = ?, address = ?, city = ?, updated_time = ? WHERE id = ?`);
-    const insert = db._raw.prepare(`INSERT INTO Venue (source, external_key, label, address, city) VALUES (?, ?, ?, ?, ?)`);
+function upsertVenues(tx, source, events) {
     const now = new Date().toISOString();
     const results = [];
     for (const event of events) {
-        const existing = select.get(source, event.externalKey);
+        const existing = venueStore.findByExternalKey(tx, source, event.externalKey);
         if (!existing) {
-            insert.run(source, event.externalKey, event.label, event.address, event.city);
+            venueStore.insertVenue(tx, source, event);
             results.push({ key: event.externalKey, result: 'accepted' });
             continue;
         }
         const unchanged = existing.label === event.label
             && existing.address === event.address
             && existing.city === event.city;
-        if (!unchanged) update.run(event.label, event.address, event.city, now, existing.id);
+        if (!unchanged) {
+            venueStore.updateVenueDetails(tx, existing.id, event, now);
+        }
         results.push({
             key: event.externalKey,
             result: existing.status === STATUS.IGNORED ? 'ignored' : (unchanged ? 'accepted' : 'updated')
         });
     }
     return results;
-});
+}
 
 function receivePush({ source = 'denpawave', events }) {
     if (!Array.isArray(events) || !events.length) throw failure(400, 'EMPTY_BATCH', '至少要有一条场馆');
     if (events.length > MAX_BATCH) throw failure(400, 'BATCH_TOO_LARGE', `单次最多 ${MAX_BATCH} 条`);
-    return upsertTransaction(source, events);
+    return client.write(tx => upsertVenues(tx, source, events));
 }
 
 /** 待办：只有 pending 的场馆需要管理员动手 */
-function pendingVenues(sql = db._raw) {
-    return sql.prepare(`SELECT id, source, external_key, label, address, city, created_time
-        FROM Venue WHERE status = 'pending' ORDER BY id`).all();
+function pendingVenues() {
+    return venueStore.listPendingVenues(client);
 }
 
-function venueById(id, sql = db._raw) {
-    return sql.prepare('SELECT * FROM Venue WHERE id = ?').get(id) || null;
+function venueById(id) {
+    return venueStore.findVenue(client, id) || null;
 }
 
-const placeTransaction = db._raw.transaction(({ id, latitude, longitude, adminId }) => {
-    const row = db._raw.prepare('SELECT * FROM Venue WHERE id = ?').get(id);
+function requirePendingVenue(tx, id) {
+    const row = venueStore.findVenue(tx, id);
     if (!row) throw failure(404, 'VENUE_NOT_FOUND', '场馆不存在');
     if (row.status !== STATUS.PENDING) throw failure(409, 'VENUE_ALREADY_HANDLED', '这个场馆已经处理过');
-    const coordinates = normalizeCoordinates(latitude, longitude);
-    const now = new Date().toISOString();
-    db._raw.prepare(`UPDATE Venue SET latitude = ?, longitude = ?, status = ?, placed_by = ?, placed_time = ?
-        WHERE id = ? AND status = 'pending'`)
-        .run(coordinates.latitude, coordinates.longitude, STATUS.PLACED, String(adminId), now, id);
-    insertAdminAction(adminId, 'place-venue', null, JSON.stringify({
-        venue_id: id, external_key: row.external_key, latitude: coordinates.latitude, longitude: coordinates.longitude
-    }));
-    return { latitude: coordinates.latitude, longitude: coordinates.longitude };
-});
+    return row;
+}
 
-const ignoreTransaction = db._raw.transaction(({ id, note, adminId }) => {
-    const row = db._raw.prepare('SELECT * FROM Venue WHERE id = ?').get(id);
-    if (!row) throw failure(404, 'VENUE_NOT_FOUND', '场馆不存在');
-    if (row.status !== STATUS.PENDING) throw failure(409, 'VENUE_ALREADY_HANDLED', '这个场馆已经处理过');
-    const now = new Date().toISOString();
-    db._raw.prepare(`UPDATE Venue SET status = ?, note = ?, placed_by = ?, placed_time = ?
-        WHERE id = ? AND status = 'pending'`).run(STATUS.IGNORED, note || null, String(adminId), now, id);
-    insertAdminAction(adminId, 'ignore-venue', null, JSON.stringify({ venue_id: id, external_key: row.external_key, note: note || null }));
-    return { ignored: true };
-});
+function place({ id, latitude, longitude, adminId }) {
+    return client.write(tx => {
+        const row = requirePendingVenue(tx, id);
+        const coordinates = normalizeCoordinates(latitude, longitude);
+        const now = new Date().toISOString();
+        venueStore.placePendingVenue(tx, { id, ...coordinates, status: STATUS.PLACED, adminId: String(adminId), now });
+        recordAdminAction(tx, adminId, 'place-venue', null, JSON.stringify({
+            venue_id: id, external_key: row.external_key, ...coordinates
+        }));
+        return coordinates;
+    });
+}
+
+function ignore({ id, note, adminId }) {
+    return client.write(tx => {
+        const row = requirePendingVenue(tx, id);
+        const now = new Date().toISOString();
+        venueStore.ignorePendingVenue(tx, { id, status: STATUS.IGNORED, note: note || null, adminId: String(adminId), now });
+        recordAdminAction(tx, adminId, 'ignore-venue', null, JSON.stringify({
+            venue_id: id, external_key: row.external_key, note: note || null
+        }));
+        return { ignored: true };
+    });
+}
 
 /**
  * 跳转解析：只回状态和坐标，不泄露 label / address / city。
  * placed 才带坐标；pending / ignored / unknown 一律 null，前端据此提示「还没标记」。
  */
-function resolve(externalKey, { source = 'denpawave' } = {}, sql = db._raw) {
-    const row = sql.prepare('SELECT status, latitude, longitude FROM Venue WHERE source = ? AND external_key = ?')
-        .get(source, externalKey);
+function resolve(externalKey, { source = 'denpawave' } = {}) {
+    const row = venueStore.findVenueLocation(client, source, externalKey);
     if (!row) return { status: 'unknown', latitude: null, longitude: null };
     if (row.status === STATUS.PLACED && Number.isFinite(row.latitude) && Number.isFinite(row.longitude)) {
         return { status: STATUS.PLACED, latitude: row.latitude, longitude: row.longitude };
@@ -169,8 +173,7 @@ module.exports = {
     receivePush,
     pendingVenues,
     venueById,
-    place: (input) => placeTransaction(input),
-    ignore: (input) => ignoreTransaction(input),
-    resolve,
-    _internal: { upsertTransaction, placeTransaction, ignoreTransaction }
+    place,
+    ignore,
+    resolve
 };

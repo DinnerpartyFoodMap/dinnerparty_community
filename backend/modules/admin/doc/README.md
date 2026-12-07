@@ -4,6 +4,8 @@ adminExhibitions 提供 `/admin/exhibitions` 的 GET 列表、POST 新增，`/:i
 
 入口 routes 下 adminUsers、adminGeneralUsers、adminComments、adminAudit、adminQQWhitelist、adminQQBot、adminNotices、adminSkinCodes、adminFeedback；index.js 统一在 `/admin/*` 前挂 requireAuth，部分公告保留 `/api/admin/notices` 别名。middleware/adminAuth 是按权限名检查的工厂，services/adminPermissions 是唯一角色映射，adminAudit 写审计。
 
+`stores/adminAuditStore.js` 维护 `AdminAudit` 的写入 SQL。`recordAdminAction(tx, ...)` 用调用方传入的事务写管理记录，反馈和场馆的业务改动与记录一起提交或回滚。IP 和请求 ID 优先取显式传值，再取当前请求日志上下文。旧入口 `insertAdminAction(...)` 使用根 client，只给还在用 `db._raw.transaction` 的模块。
+
 ```mermaid
 flowchart TD
     Request[管理请求] --> Auth[accounts.requireAuth]

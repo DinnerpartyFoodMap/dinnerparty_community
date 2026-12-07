@@ -1,7 +1,5 @@
 const router = require('express').Router();
-const { db } = require('../../../infrastructure/database');
 const requireAdmin = require('../middleware/adminAuth');
-const { insertAdminAction } = require('../services/adminAudit');
 const feedback = require('../../feedback/services/feedbackService');
 
 router.use(requireAdmin('manage_feedback'));
@@ -27,23 +25,12 @@ router.get('/images/:imageId', (req, res) => {
     return res.type('webp').send(row.data);
 });
 
-const setStatus = db._raw.transaction(({ item, status, adminId }) => {
-    db._raw.prepare(`UPDATE UserFeedback SET status = ?, handled_by = ?, handled_time = ${status === 'resolved' ? 'CURRENT_TIMESTAMP' : 'NULL'} WHERE id = ?`)
-        .run(status, status === 'resolved' ? adminId : null, item.id);
-    insertAdminAction(adminId, status === 'resolved' ? 'resolve-feedback' : 'reopen-feedback', item.user_id, JSON.stringify({ feedback_id: item.id, type: item.type }));
-});
-const remove = db._raw.transaction(({ item, adminId }) => {
-    db._raw.prepare('DELETE FROM UserFeedback WHERE id = ?').run(item.id);
-    insertAdminAction(adminId, 'delete-feedback', item.user_id, JSON.stringify({ feedback_id: item.id, type: item.type }));
-});
-
 router.put('/:id/status', (req, res) => {
     const status = req.body && req.body.status;
     if (!feedback.FEEDBACK_STATUSES.includes(status)) return res.status(400).json({ error: '状态无效' });
-    const item = feedback.getFeedback(req.params.id);
-    if (!item) return res.status(404).json({ error: '反馈不存在' });
     try {
-        setStatus.immediate({ item, status, adminId: req.user.id });
+        const found = feedback.setFeedbackStatus({ id: req.params.id, status, adminId: req.user.id });
+        if (!found) return res.status(404).json({ error: '反馈不存在' });
         return res.json({ success: true, status });
     } catch (error) {
         res.locals.unhandledError = error;
@@ -52,10 +39,9 @@ router.put('/:id/status', (req, res) => {
 });
 
 router.delete('/:id', (req, res) => {
-    const item = feedback.getFeedback(req.params.id);
-    if (!item) return res.status(404).json({ error: '反馈不存在' });
     try {
-        remove.immediate({ item, adminId: req.user.id });
+        const found = feedback.removeFeedback({ id: req.params.id, adminId: req.user.id });
+        if (!found) return res.status(404).json({ error: '反馈不存在' });
         return res.json({ success: true });
     } catch (error) {
         res.locals.unhandledError = error;

@@ -21,6 +21,8 @@ logger.installConsoleBridge();
 logger.installProcessHandlers();
 
 const { db, init } = require("./infrastructure/database");
+const { warnOnTransactionMisuse } = require('./infrastructure/sqlClient');
+warnOnTransactionMisuse();
 
 const placesRouter = require("./modules/places/routes/places");
 const commentsRouter = require("./modules/community/routes/comments");

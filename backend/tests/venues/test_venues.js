@@ -25,6 +25,7 @@ const internal = require('../../modules/venues/routes/internal');
 const publicRoute = require('../../modules/venues/routes/public');
 const adminRoute = require('../../modules/venues/routes/admin');
 const { requireAuth } = require('../../modules/accounts/middleware/auth');
+const { requestLogger } = require('../../http/middleware/requestLogger');
 
 const sql = db._raw;
 
@@ -37,7 +38,7 @@ const sql = db._raw;
     }
 
     const app = express();
-    app.use((req, res, next) => { res.locals.requestId = 'test-request-id'; next(); });
+    app.use(requestLogger);
     app.use(express.json());
     app.use('/internal/venues', internal);
     app.use('/venues', publicRoute);
@@ -54,7 +55,11 @@ const sql = db._raw;
     const push = (body, options) => { internal.resetRateLimit(); return rawPush(body, options); };
     const adminCall = (method, url, user, body) => fetch(`${base}${url}`, {
         method,
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token(user)}` },
+        headers: {
+            'Content-Type': 'application/json',
+            'X-Request-ID': 'test-request-id',
+            Authorization: `Bearer ${token(user)}`
+        },
         ...(body ? { body: JSON.stringify(body) } : {})
     });
     const resolveKey = async (key) => (await fetch(`${base}/venues/${key}`)).json();
@@ -67,7 +72,7 @@ const sql = db._raw;
     });
     const rows = () => sql.prepare('SELECT * FROM Venue ORDER BY id').all();
     const placeCount = () => sql.prepare('SELECT COUNT(*) AS n FROM Place').get().n;
-    const audits = () => sql.prepare("SELECT action, details FROM AdminAudit WHERE action LIKE '%venue' ORDER BY id").all();
+    const audits = () => sql.prepare("SELECT action, details, ip, request_id FROM AdminAudit WHERE action LIKE '%venue' ORDER BY id").all();
 
     try {
         // --- 鉴权 ---
@@ -139,6 +144,19 @@ const sql = db._raw;
 
         // --- 落点 ---
         const id = data.pending[0].id;
+        sql.exec("CREATE TRIGGER fail_venue_audit BEFORE INSERT ON AdminAudit BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+        try {
+            const before = rows();
+            const failedPlace = await adminCall('POST', `/admin/venues/${id}/place`, admin, { latitude: 31, longitude: 121 });
+            assert.equal(failedPlace.status, 500);
+            assert.deepEqual(rows(), before);
+            const failedIgnore = await adminCall('POST', `/admin/venues/${id}/ignore`, admin, { note: '取消' });
+            assert.equal(failedIgnore.status, 500);
+            assert.deepEqual(rows(), before);
+            assert.equal(audits().length, 0);
+        } finally {
+            sql.exec('DROP TRIGGER fail_venue_audit');
+        }
         assert.equal((await adminCall('POST', `/admin/venues/${id}/place`, admin, { latitude: 0, longitude: 0 })).status, 400, '(0,0) 拒绝');
         assert.equal((await adminCall('POST', `/admin/venues/${id}/place`, admin, { latitude: 86, longitude: 121 })).status, 400, '超出 Web Mercator 拒绝');
         assert.equal((await adminCall('POST', `/admin/venues/${id}/place`, admin, {})).status, 400, '缺坐标 400');
@@ -153,6 +171,8 @@ const sql = db._raw;
         assert.equal(placeCount(), 0, '落点不得创建 Place');
         assert.equal(audits().length, 1);
         assert.equal(audits()[0].action, 'place-venue');
+        assert.equal(audits()[0].ip, '127.0.0.1');
+        assert.equal(audits()[0].request_id, 'test-request-id');
         assert.equal((await adminCall('POST', `/admin/venues/${id}/place`, admin, { latitude: 31, longitude: 121 })).status, 409, '重复落点 409');
 
         // --- 解析：只回状态与坐标 ---

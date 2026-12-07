@@ -2,6 +2,8 @@
 
 入口：`routes/feedback.js`（挂载 `/api/feedback`，需要登录；封禁中的住民只能读，不能提交）、管理端 `../admin/routes/adminFeedback.js`（挂载 `/admin/feedback`，权限 `manage_feedback`，三个管理员等级都有）。服务 `services/feedbackService.js`，建表 `services/feedbackSchema.js`。
 
+`stores/feedbackStore.js` 维护反馈及图片 SQL。服务在转码完成后开启提交事务。管理列表在同一读事务内查询分页、计数和图片元数据。store 接收一组反馈 id，按 id 读取和归集图片。修改状态和删除由服务开启写事务，更新与管理记录一同提交。
+
 一条反馈是类型 + 文字 + 最多 4 张截图。截图可能拍到个人信息，所以不走公开的 `/upload`（本地 / OSS 可下载），而是像日记私人图片一样转码后存 `UserFeedbackImage.data`（BLOB），只有管理员能读。账号删除时反馈与截图随 `User` 级联删除。
 
 ```mermaid

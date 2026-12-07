@@ -3,13 +3,14 @@ const path = require('path');
 const fs = require('fs');
 const logger = require('./logger');
 const { backendPath } = require('./paths');
+const { clientFor } = require('./sqlClient');
+const { queryFinished, queryFailed } = require('./sqlQueryLog');
 
 const configuredDbFile = String(process.env.DB_FILE || '').trim();
 const dbFile = configuredDbFile
     ? (path.isAbsolute(configuredDbFile) ? configuredDbFile : backendPath(configuredDbFile))
     : backendPath('data.sqlite');
 const SQLITE_UUID_EXPR = "lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', abs(random()) % 4 + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))";
-const DB_SLOW_QUERY_MS = Math.max(1, Math.min(600000, Number.parseInt(process.env.DB_SLOW_QUERY_MS || '100', 10) || 100));
 const DB_BUSY_TIMEOUT_MS = Math.max(100, Math.min(60000, Number.parseInt(process.env.DB_BUSY_TIMEOUT_MS || '5000', 10) || 5000));
 const LEGACY_USER_REFERENCE_COLUMNS = {
     Place: ['creator_id', 'updated_by'],
@@ -21,26 +22,6 @@ const LEGACY_USER_REFERENCE_COLUMNS = {
     Favorite: ['user_id'],
     Category: ['created_by']
 };
-
-function queryFinished(operation, sql, startedAt) {
-    const durationMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
-    if (durationMs < DB_SLOW_QUERY_MS) return;
-    logger.warn('Slow SQLite query', {
-        event: 'database.query.slow',
-        operation,
-        sql: String(sql || '').slice(0, 2000),
-        durationMs: Number(durationMs.toFixed(1))
-    });
-}
-
-function queryFailed(operation, sql, error) {
-    logger.error('SQLite query failed', {
-        event: 'database.query.failed',
-        operation,
-        sql: String(sql || '').slice(0, 2000),
-        error
-    });
-}
 
 function loadInitialCategories() {
     const seedPath = backendPath('seeds', 'categories.json');
@@ -778,6 +759,7 @@ function init() {
 
 module.exports = {
     db,
+    client: clientFor(rawDb),
     init,
     isVectorSearchAvailable: () => vectorSearchAvailable
 };

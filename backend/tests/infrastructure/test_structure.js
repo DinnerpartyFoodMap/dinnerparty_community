@@ -32,6 +32,55 @@ for (const file of ['database.js', 'logger.js']) {
 }
 const media = fs.readFileSync(path.join(root, 'modules/media/services/imageStorage.js'), 'utf8');
 assert.match(media, /backendPath\('uploads'\)/);
+
+const sqlSources = sources.map(relativePath).filter(file => /^(?:index\.js$|(?:http|infrastructure|modules)\/)/.test(file));
+const actualCounts = {};
+for (const relative of sqlSources.sort()) {
+    const source = fs.readFileSync(path.join(root, relative), 'utf8');
+    if (/^modules\/[^/]+\/stores\//.test(relative)) {
+        assert.doesNotMatch(source, /\brequire\s*\(\s*['"][^'"]*infrastructure\/database(?:\.js)?['"]/, `${relative} must receive tx from its caller`);
+        assert.doesNotMatch(source, /\basync\s+(?:function\b|\*?\s*[$\w]+\s*(?:=>|\())|\basync\s*\(/, `${relative} must use synchronous functions`);
+        continue;
+    }
+    if (relative.startsWith('infrastructure/') || relative.endsWith('Schema.js')) continue;
+    const count = countSqlCalls(source);
+    if (count) actualCounts[relative] = count;
+}
+
+function relativePath(file) {
+    return path.relative(root, file).split(path.sep).join('/');
+}
+
+function countSqlCalls(source) {
+    const calls = [
+        /\.\s*(?:prepare|transaction|pragma)\s*\(/g,
+        // RegExp and Redis also have exec methods.
+        /\b(?:db|database|rawDb|raw|sql|_raw)\s*\.\s*exec\s*\(/g,
+        /\bdb\s*\.\s*(?:run|get|all)\s*\(/g,
+        /\b(?:client|tx)\s*\.\s*(?:one|all|run|insert|each)\s*\(/g
+    ];
+    return calls.reduce((total, pattern) => total + (source.match(pattern)?.length ?? 0), 0);
+}
+
+const baselinePath = path.join(__dirname, 'sql_boundary_baseline.json');
+const baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8'));
+const updateBaseline = process.argv.includes('--update-sql-baseline');
+const increases = [];
+const decreases = [];
+for (const file of [...new Set([...Object.keys(baseline), ...Object.keys(actualCounts)])].sort()) {
+    const previous = baseline[file] ?? 0;
+    const actual = actualCounts[file] ?? 0;
+    if (previous === actual) continue;
+    const changes = actual > previous ? increases : decreases;
+    changes.push(`${file}: baseline ${previous}, actual ${actual}`);
+}
+if (increases.length || (decreases.length && !updateBaseline)) {
+    const guidance = increases.length
+        ? 'Move new SQL calls into a store.'
+        : 'Run node tests/infrastructure/test_structure.js --update-sql-baseline to record removals.';
+    assert.fail(['SQL boundary counts changed.', ...increases, ...decreases, guidance].join('\n'));
+}
+
 // Relative documentation links are part of the navigable module contract.
 for (const file of walk(root).filter(file => file.endsWith('.md'))) {
     for (const [, link] of fs.readFileSync(file, 'utf8').matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
@@ -40,4 +89,5 @@ for (const file of walk(root).filter(file => file.endsWith('.md'))) {
         assert.ok(fs.existsSync(path.resolve(path.dirname(file), target)), `${path.relative(root, file)} links to missing ${link}`);
     }
 }
-console.log(`Structure checks passed: ${sources.length} JS files, relative imports, module docs, resource roots and doc links.`);
+if (updateBaseline) fs.writeFileSync(baselinePath, JSON.stringify(actualCounts, null, 2) + '\n');
+console.log(`Structure checks passed: ${sources.length} JS files, relative imports, module docs, resource roots, doc links and SQL boundaries.`);
