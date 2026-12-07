@@ -32,6 +32,8 @@ const ICONS = Object.freeze({
     // 小伙伴时间线
     prevDay: ['chevron_left', 'chevron.left'],
     nextDay: ['chevron_right', 'chevron.right'],
+    prevQuestion: ['chevron_left', 'chevron.left'],
+    nextQuestion: ['chevron_right', 'chevron.right'],
     moments: ['star', 'star'],
     // 地点与店卡
     place: ['location_on', 'mappin.and.ellipse'],

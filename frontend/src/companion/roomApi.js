@@ -70,17 +70,3 @@ export function fetchRoomMoments(backendUrl, token, userId, before, options) {
     const query = before ? `?before=${encodeURIComponent(before)}` : '';
     return request(backendUrl, token, `/api/rooms/${encodeURIComponent(userId)}/moments${query}`, options);
 }
-
-/** 城市（公开的地区树 { regions: [{ name, children: [{ name, count }] }] }，与地图筛选同一份）：店多的在前 */
-export async function fetchRoomCities(backendUrl, options) {
-    const res = await fetch(`${backendUrl}/places/regions`, options);
-    if (!res.ok) return [];
-    const data = await res.json().catch(() => null);
-    const cities = new Map();
-    for (const province of Array.isArray(data?.regions) ? data.regions : []) {
-        for (const city of Array.isArray(province?.children) ? province.children : []) {
-            if (city?.name) cities.set(city.name, (cities.get(city.name) || 0) + (Number(city.count) || 0));
-        }
-    }
-    return [...cities.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN')).map(([name]) => name);
-}

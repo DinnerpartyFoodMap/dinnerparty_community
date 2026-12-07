@@ -11,7 +11,7 @@ const UNDER_NATIVE_PANEL = Object.freeze({ mobile: 'full', presetOptions: { redu
 export default function NativeProfileHost(props) {
     const { roomEditor, finishRoomEditor } = useNativeProfile(props);
     const editor = roomEditor || {};
-    const shared = { me: editor.me, cities: editor.cities || [], backendUrl: props.backendUrl, token: props.token, panel: UNDER_NATIVE_PANEL };
+    const shared = { me: editor.me, backendUrl: props.backendUrl, token: props.token, panel: UNDER_NATIVE_PANEL };
     return <>
         <RoomNameFlow {...shared} open={!!editor.open && editor.mode === 'name'}
             onClose={() => finishRoomEditor(null)} onNamed={() => finishRoomEditor('named')} />

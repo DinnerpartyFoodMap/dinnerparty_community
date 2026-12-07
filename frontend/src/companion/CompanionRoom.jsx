@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ResponsivePanel from '../components/overlay/ResponsivePanel';
 import Button from '../components/primitives/Button';
 import { t } from '../i18n';
-import { fetchRoomCities, fetchRoomDay, fetchRoomMe, fetchRoomMoments, fetchRoomNeighbors } from './roomApi';
+import { fetchRoomDay, fetchRoomMe, fetchRoomMoments, fetchRoomNeighbors } from './roomApi';
 import {
     roomBondKey, roomClock, roomDayNavigation, roomEventLines, roomFriends, roomNowEvent, roomRefreshDelay, roomTextProblems
 } from './roomViewModel';
@@ -70,7 +70,6 @@ export default function CompanionRoom({ backendUrl, token, userId, role, multiRo
     const [naming, setNaming] = useState(false);
     const [editing, setEditing] = useState(false);
     const [moments, setMoments] = useState(false);
-    const [cities, setCities] = useState([]);
     const [neighbors, setNeighbors] = useState([]);
     const timer = useRef(0);
     const latestMe = useRef(0);
@@ -121,9 +120,6 @@ export default function CompanionRoom({ backendUrl, token, userId, role, multiRo
         fetchRoomNeighbors(backendUrl, token).then((list) => { if (alive) setNeighbors(list); }).catch(() => {});
         return () => { alive = false; };
     }, [me?.named, backendUrl, token]);
-    useEffect(() => {
-        if (naming || editing) void fetchRoomCities(backendUrl).then(setCities).catch(() => {});
-    }, [naming, editing, backendUrl]);
 
     // 今天：下一条开始时再取；App 回到前台时也取一次
     useEffect(() => {
@@ -146,9 +142,9 @@ export default function CompanionRoom({ backendUrl, token, userId, role, multiRo
     </div> : null;
 
     const overlays = <>
-        <RoomNameFlow open={naming} onClose={() => setNaming(false)} me={me} cities={cities} backendUrl={backendUrl} token={token}
+        <RoomNameFlow open={naming} onClose={() => setNaming(false)} me={me} backendUrl={backendUrl} token={token}
             onNamed={() => { setNaming(false); setDate(null); void loadMe(); }} />
-        <RoomSheetEditor open={editing} onClose={() => setEditing(false)} me={me} cities={cities} backendUrl={backendUrl} token={token} multiRole={multiRole}
+        <RoomSheetEditor open={editing} onClose={() => setEditing(false)} me={me} backendUrl={backendUrl} token={token} multiRole={multiRole}
             onSaved={() => { setEditing(false); void loadMe(); void loadDay(date); }} />
         <MomentsPanel open={moments} onClose={() => setMoments(false)} backendUrl={backendUrl} token={token} userId={userId} />
     </>;

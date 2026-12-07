@@ -25,7 +25,7 @@ import {
     profileWidgetOptions
 } from './profileViewModel.js';
 import { buildCompanionViewModel, createCommunityController } from './communityViewModel.js';
-import { fetchRoomCities, fetchRoomDay, fetchRoomMe, fetchRoomNeighbors } from '../companion/roomApi.js';
+import { fetchRoomDay, fetchRoomMe, fetchRoomNeighbors } from '../companion/roomApi.js';
 import { buildOtherRoomNativeModel, buildRoomNativeModel } from '../companion/roomNativeModel.js';
 import { ROOM_FILTERS } from '../companion/roomViewModel.js';
 
@@ -67,7 +67,7 @@ export default function useNativeProfile({
     // 小伙伴的一天（原生小伙伴页里显示）：起名状态、看的是哪天、筛选；接口没开放（404）时 available 为假
     const roomRef = useRef({ available: true, failed: false, me: null, day: null, filter: 'all', date: null, today: null, neighbors: [] });
     const reloadRef = useRef(null);
-    // 原生小伙伴页的“起名”“编辑”：网页表单开在原生主页底下。{ mode: name|edit, me, cities, open }，关掉时保留 mode 让退场动画跑完
+    // 原生小伙伴页的“起名”“编辑”：网页表单开在原生主页底下。{ mode: name|edit, me, open }，关掉时保留 mode 让退场动画跑完
     const [roomEditor, setRoomEditor] = useState(null);
     const editorDone = useRef(null);
     const finishRoomEditor = useCallback((result) => editorDone.current?.(result), []);
@@ -171,11 +171,10 @@ export default function useNativeProfile({
             let hidden = false;
             try {
                 const me = await fetchRoomMe(backendUrl, latest.current.token);
-                const cities = await fetchRoomCities(backendUrl).catch(() => []);
                 if (cancelled) return { ok: false, message: '' };
                 const result = await new Promise((resolve) => {
                     editorDone.current = resolve;
-                    setRoomEditor({ mode: me?.named ? 'edit' : 'name', me, cities, open: true });
+                    setRoomEditor({ mode: me?.named ? 'edit' : 'name', me, open: true });
                     setTimeout(() => {
                         if (cancelled || editorDone.current !== resolve) return;
                         hidden = true;

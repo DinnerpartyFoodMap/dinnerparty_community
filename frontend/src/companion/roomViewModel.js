@@ -161,6 +161,27 @@ export function matchesRoomPreset({ tags = [], untagged = [], answers = {}, quir
         && sameItems(asked, Object.keys(preset.answers || {})) && asked.every((key) => answers[key] === preset.answers[key]);
 }
 
+const cityNames = (region) => (Array.isArray(region?.children) ? region.children : []).map((item) => item.name);
+
+/**
+ * 所在城市的省、市两栏。regions 是地图筛选那份地区树；角色卡只存城市，省按城市查。
+ * 表单的 province 只在选了省、还没选市时有值（missing，这时不能保存）。
+ * 城市不在树里（没读到，或已经没有公开的店）时两栏都写它，不会显示成“不设”。
+ */
+export function roomCityOptions(regions, { province = null, city = null } = {}) {
+    const list = Array.isArray(regions) ? regions : [];
+    const region = list.find((item) => (city ? cityNames(item).includes(city) : item.name === province));
+    const provinces = list.map((item) => item.name);
+    if (city && !region) return { province: city, provinces: [city, ...provinces.filter((name) => name !== city)], cities: [city], missing: false };
+    return { province: region?.name || '', provinces, cities: cityNames(region), missing: !city && !!region };
+}
+
+/** 选了一个省（空 = 不设）：只有一个市（直辖市）时直接选好，否则等住民选市 */
+export function pickRoomProvince(regions, name) {
+    const cities = cityNames((Array.isArray(regions) ? regions : []).find((item) => item.name === name));
+    return cities.length === 1 ? { province: null, city: cities[0] } : { province: cities.length ? name : null, city: null };
+}
+
 /** 只要错误键（旧调用方式） */
 export function roomNameProblem(value, defaultName, previousName = null) {
     return roomNameError(value, defaultName, previousName)?.key ?? null;

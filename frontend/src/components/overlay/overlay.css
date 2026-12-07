@@ -222,6 +222,10 @@ button,
     cursor: default;
 }
 
+.fm-icon-button:disabled:not([aria-busy]) {
+    opacity: 0.45;
+}
+
 .fm-icon-button__spin {
     animation: yuyuko-thinking-spin 0.9s linear infinite;
 }
