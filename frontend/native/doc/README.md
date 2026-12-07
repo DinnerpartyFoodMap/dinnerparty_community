@@ -72,6 +72,10 @@ Android 定位使用高德定位 SDK（应用内插件 AMapLocationPlugin）；�
 | 内存 | 连续打开、关闭选点页 10 次（Xcode 内存图） | 内存回落，没有累积多个 MKMapView |
 | 旧安装包 / 插件缺失 | 用不带 `NativeMapPicker` 的包 | 所有选点仍是高德网页选点器 |
 
+## 登录与分步注册（2026-12-07，待真机执行）
+
+`NativeAuthPlugin.swift`，检查项见 [登录案例 AUTH-C10](../../src/auth/doc/TEST_CASES.md)。密码自动填充要等网站部署了带 `webcredentials` 的 `apple-app-site-association`，之后重新安装 App 再试。
+
 ## 显示翻译（2026-12-07，待真机执行）
 
 实现：[MapChromeSheets.swift](../../ios/App/App/MapChromeSheets.swift) 的 `detailAction`、[NativeDinnerPlugin.swift](../../ios/App/App/NativeDinnerPlugin.swift) 的 `translate`，网页侧见 [显示翻译](../../src/translation/doc/README.md)。

@@ -19,5 +19,8 @@
         ]
       }
     ]
+  },
+  "webcredentials": {
+    "apps": ["4L6GPAGHB7.cc.dinnerparty.foodmap"]
   }
 }

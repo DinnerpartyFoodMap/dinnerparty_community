@@ -49,6 +49,7 @@ class FoodMapBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(plugin)
         bridge?.registerPluginInstance(NativeSettingsPlugin())
         bridge?.registerPluginInstance(NativeFeedbackPlugin())
+        bridge?.registerPluginInstance(NativeAuthPlugin())
         bridge?.registerPluginInstance(NativePlaceFormPlugin())
         bridge?.registerPluginInstance(NativeAlongRoutePlugin())
         bridge?.registerPluginInstance(NativeProfilePlugin())

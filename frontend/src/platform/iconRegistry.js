@@ -68,6 +68,11 @@ const ICONS = Object.freeze({
     follow: ['person_add', 'person.badge.plus'],
     unfollow: ['person_remove', 'person.badge.minus'],
     block: ['block', 'hand.raised'],
+    // 注册与找回密码：是否完成 QQ 验证
+    qqUnverified: ['radio_button_unchecked', 'circle.dashed'],
+    qqWaiting: ['progress_activity', 'hourglass'],
+    qqVerified: ['check_circle', 'checkmark.circle.fill'],
+    qqFailed: ['error', 'exclamationmark.circle.fill'],
     logout: ['logout', 'rectangle.portrait.and.arrow.right'],
     adminBadge: ['verified_user', 'checkmark.shield.fill'],
     // 管理后台各分区

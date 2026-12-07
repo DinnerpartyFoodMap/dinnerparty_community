@@ -189,6 +189,7 @@ async function main() {
         return { status: response.status, headers: response.headers, body: await response.json().catch(() => ({})) };
     }
     const phoneCode = (qq, verificationCode, phone, options) => call('POST', '/users/phone-code', { body: { qq, verificationCode, phone }, ...options });
+    const verifyPhoneCode = (body) => call('POST', '/users/phone-code/verify', { body });
     const register = (body) => call('POST', '/users/register', { body: { password: 'secret-1', ...body } });
 
     try {
@@ -197,8 +198,10 @@ async function main() {
         assert.equal((await phoneCode('400001', qqCode, '1234')).status, 400, 'bad phone');
         let res = await phoneCode('400001', '', '13800000001');
         assert.equal(res.status, 400);
+        assert.equal(res.body.field, 'code');
         assert.match(res.body.error, /QQ验证码/);
         res = await phoneCode('409999', '123456', '13800000001');
+        assert.equal(res.body.field, 'qq');
         assert.match(res.body.error, /白名单/);
         const wrongQQ = qqCode === '000000' ? '000001' : '000000';
         res = await phoneCode('400001', wrongQQ, '13800000001');
@@ -221,6 +224,7 @@ async function main() {
 
         res = await phoneCode('400001', qqCode, '13800000001');
         assert.equal(res.status, 429, 'resend cooldown per phone');
+        assert.equal(res.body.field, 'phone');
         assert.ok(res.body.retry_after > 0 && res.body.retry_after <= 60);
 
         // --- registration from an old client's form (no phone fields): allowed while the switch is off
@@ -244,10 +248,36 @@ async function main() {
         // a wrong SMS code fails but keeps the QQ code usable
         const smsCode = lastSms().code;
         const wrongSms = smsCode === '000000' ? '000001' : '000000';
+        const validCodes = { qq: '400001', verificationCode: qqCode, phone: '13800000001', phoneCode: smsCode };
+        res = await verifyPhoneCode(validCodes);
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+        assert.deepEqual(res.body, { ok: true });
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.equal(sql.prepare("SELECT status FROM QQVerificationCode WHERE qq = '400001'").get().status, 'sent');
+        assert.equal(phoneRows('+86 13800000001')[0].status, 'sent');
+        res = await verifyPhoneCode({ ...validCodes, verificationCode: wrongQQ, phoneCode: wrongSms });
+        assert.equal(res.status, 400);
+        assert.equal(res.body.field, 'code');
+        assert.equal(phoneRows('+86 13800000001')[0].attempts, 0);
+
+        for (const [password, error] of [
+            ['12345', '通行密码至少 6 位'],
+            ['x'.repeat(129), '通行密码不能超过 128 个字符']
+        ]) {
+            res = await register({ ...validCodes, username: '手机住民', password, phoneCode: wrongSms });
+            assert.equal(res.status, 400);
+            assert.deepEqual(res.body, { error, field: 'password' });
+        }
+        assert.equal(phoneRows('+86 13800000001')[0].attempts, 0);
+
+        res = await verifyPhoneCode({ ...validCodes, phoneCode: wrongSms });
+        assert.equal(res.status, 400);
+        assert.equal(res.body.field, 'phoneCode');
+        assert.match(res.body.error, /还可以再试 4 次/);
         res = await register({ username: '手机住民', qq: '400001', verificationCode: qqCode, phone: '13800000001', phoneCode: wrongSms });
         assert.equal(res.status, 400);
         assert.equal(res.body.field, 'phoneCode');
-        assert.match(res.body.error, /^短信验证码错误/);
+        assert.match(res.body.error, /^短信验证码错误，还可以再试 3 次/);
         assert.equal(sql.prepare("SELECT status FROM QQVerificationCode WHERE qq = '400001'").get().status, 'sent');
         // an SMS code requested along with another QQ does not count
         const otherQQCode = issueQQCode('400002');
@@ -262,7 +292,7 @@ async function main() {
         const memberToken = res.body.token;
         const memberId = res.body.user.id;
         assert.equal(sql.prepare('SELECT phone FROM User WHERE id = ?').get(memberId).phone, '+86 13800000001');
-        assert.deepEqual(phoneRows('+86 13800000001').map((row) => [row.status, row.subject, row.attempts]), [['used', '400001', 1]]);
+        assert.deepEqual(phoneRows('+86 13800000001').map((row) => [row.status, row.subject, row.attempts]), [['used', '400001', 2]]);
         assert.equal(sql.prepare("SELECT status FROM QQVerificationCode WHERE qq = '400001'").get().status, 'used');
         res = await call('GET', '/users/me', { token: memberToken });
         assert.equal(res.body.user.phone_masked, '138****0001');
@@ -272,6 +302,9 @@ async function main() {
         skipCooldown('+86 13800000001');
         res = await phoneCode('400002', otherQQCode, '13800000001');
         assert.equal(res.status, 200, 'sending does not reveal that the number is taken');
+        res = await verifyPhoneCode({ qq: '400002', verificationCode: otherQQCode, phone: '13800000001', phoneCode: lastSms().code });
+        assert.equal(res.status, 409);
+        assert.equal(res.body.field, 'phone');
         res = await register({ username: '抢号码', qq: '400002', verificationCode: otherQQCode, phone: '13800000001', phoneCode: lastSms().code });
         assert.equal(res.status, 409);
         assert.match(res.body.error, /已绑定其他住民/);

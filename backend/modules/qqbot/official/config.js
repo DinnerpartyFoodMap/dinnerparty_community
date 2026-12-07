@@ -23,7 +23,7 @@ function load(env = process.env) {
         verifyGroupIds: mapped(env.QQ_BOT_SYNC_GROUP_IDS),
         legacyVerifyGroupIds: !!String(env.QQ_OFFICIAL_VERIFY_GROUP_IDS || '').trim(),
         napcatMatch: ['observe', 'on'].includes(napcatMatch) ? napcatMatch : 'off',
-        groupLabel: String(env.QQ_OFFICIAL_VERIFY_GROUP_LABEL || '').trim() || '饭联验证群'
+        groupLabel: String(env.QQ_OFFICIAL_VERIFY_GROUP_LABEL || '').trim() || String(env.QQ_GROUP_NAME || '').trim() || '饭联验证群'
     };
 }
 

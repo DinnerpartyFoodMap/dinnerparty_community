@@ -113,3 +113,11 @@
 - 预期：合格的保存规范化结果；不合格的返回 400 `username_invalid` 并带 `field: 'username'`；重名 409 `username_exists`；拦截 400 `username_rejected`、固定文案；低于阈值和模型出错照常成功且不缓存出错结果；第二次同名走缓存不再调用模型；第 11 次 429；QQ 验证码错误时不调用模型；被拒时两个验证码都没消耗；原样提交老名字直接成功且不调用模型；全角登录能登上；`NAME_MODERATION_ENABLED=false` 时不调用模型、格式规则照旧。
 - 自动化：test:name-rules（共享用例表 `tests/accounts/name_rules_cases.json`）、test:name-moderation、`tests/rooms/test_room_name_rules.js`（test:rooms），前端 test:name-rules 比对前后端规则。
 
+### ACC-C17 分步注册预检
+
+- 住民名预检接受 JSON 和表单，成功返回规范化名字，格式、重名、内容和请求限流错误带 `field: 'username'` 与对应 `code`。请求超限返回 429 和 `Retry-After`，不受防爬开关影响。
+- 住民名预检与注册共享模型结果缓存，预检与注册、改名的调用额度独立。模型没配置、超时、出错或达到预检模型配额时预检放行，未完成检查的结果不缓存。
+- 短信码预检与注册共用 QQ 和短信码错误次数。QQ 码错时短信码次数不变；不同 QQ 申请的短信码不可用；手机号已绑定只在短信码正确后返回 409 `field: 'phone'`。预检成功或手机号冲突时两个码的状态和有效期不变。两个预检响应均为 `no-store`。
+- 注册密码少于 6 位或超过 128 位时返回 400 `field: 'password'`，不核对验证码。密码重置的短密码错误也带该字段。
+- 基础覆盖由 `test:name-moderation` 和 `test:phone-verification` 提供。
+

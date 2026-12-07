@@ -43,8 +43,8 @@ const DATA_STRINGS = {
     "src/places/placeFilter.js": ['连锁店']
 };
 
-// 日文文案里照原样保留的中文：QQ 机器人的昵称和指令、QQ 群官网与 ESA 控制台上的按钮名、双语写的语言入口
-const LITERAL_CHINESE = ['超级饭桶', '/绑定', '一键加群', '刷新缓存', '忽略参数', '语言'];
+// 日文文案里照原样保留的中文：QQ 群名、QQ 机器人的昵称和指令、QQ 群官网与 ESA 控制台上的按钮名、双语写的语言入口
+const LITERAL_CHINESE = ['东方project饭联2群', '超级饭桶', '/绑定', '一键加群', '刷新缓存', '忽略参数', '语言'];
 
 // JIS 汉字表（Shift_JIS 双字节区）：不在表里的汉字不是日文用字，多半是漏译的简体字
 const JIS_KANJI = (() => {

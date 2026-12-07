@@ -33,6 +33,9 @@ const REGION_LABELS = {
     IN: t('common:phoneRegion.IN'),
 };
 
+/** 国家或地区名称（iOS 原生注册页的区号菜单也用） */
+export const phoneRegionLabel = (id) => REGION_LABELS[id] || id;
+
 // 区号选择 + 号码输入（选项先写区号，窄宽度下截断时仍能看到区号）。countryCode 是不带 + 的区号字符串（默认 86）；选“其他”时手填区号。
 // 粘贴完整国际号码（+852 6123 4567）时自动切换到对应区号。invalid 时两个输入框都标红。
 export default function PhoneNumberInput({ id, countryCode, onCountryCodeChange, phone, onPhoneChange, placeholder, invalidProps = {}, disabled = false }) {
@@ -69,10 +72,10 @@ export default function PhoneNumberInput({ id, countryCode, onCountryCodeChange,
                 value={regionValue}
                 disabled={disabled}
                 onChange={(e) => handleRegion(e.target.value)}
-                style={{ flex: '0 1 auto', width: custom ? 96 : 136, minWidth: 0 }}
+                style={{ flex: '0 1 auto', width: custom ? 96 : 150, minWidth: 0 }}
             >
                 {PHONE_REGIONS.map((region) => (
-                    <option key={region.id} value={region.id}>+{region.code} {REGION_LABELS[region.id] || region.id}</option>
+                    <option key={region.id} value={region.id}>+{region.code} {phoneRegionLabel(region.id)}</option>
                 ))}
                 <option value={OTHER}>{t('common:phoneRegion.other')}</option>
             </SelectInput>

@@ -7,6 +7,10 @@
 - `POST /users/me/qq-bind-code` 需登录且账号已填 QQ，返回 `code`、`command`、`expiresIn: 600` 和 `groupLabel`。新码使旧码失效。`GET /users/me/qq-binding` 返回 `{bound,pendingCode}`。`GET /users/me` 返回 `user.qq_bot_bound`。这些响应只公开绑定状态。
 - 群内挑战的 QQ / IP / 全站配额独立记录。旧客户端仍使用 `/users/verification-code` 和 NapCat 私信验证。后台 `manage_invites` 住民可在 `/admin/qq-bot/bindings` 按状态和 QQ 查绑定，并调用 `/:id/approve`、`/:id/reject`、`/:id/revoke`。审批和撤销写入 `AdminAudit`。账号注销保留 QQ 与 openid 绑定记录。
 
+## 注册页上的群
+
+`GET /users/register-group` 无需登录，返回 `{ group }`：`{ name, number, join_url, qr_light, qr_dark }` 或 `null`。内容来自 `.env` 的 `QQ_GROUP_NAME`、`QQ_GROUP_NUMBER`、`QQ_GROUP_JOIN_URL`、`QQ_GROUP_QR_LIGHT_URL`、`QQ_GROUP_QR_DARK_URL`（`services/registerGroup.js`）。前三项缺一项或格式不对就返回 `null`，页面显示内置的群。加群链接的规则和聚餐相同（`community/services/qqGroup.js`）。二维码只填一张时深浅主题共用。`QQ_OFFICIAL_VERIFY_GROUP_LABEL` 没填时，群内验证的 `groupLabel` 用 `QQ_GROUP_NAME`。
+
 ## 主页点赞
 
 `POST /users/:id/likes` 需登录，每次新增 1 个赞，可重复给同一住民点赞，不可取消，不能赞自己。成功返回 `{ likes: { count, mine, remaining, can_like } }`，同结构也随 `GET /users/:id/profile` 返回。`count` 为该住民累计获赞数，`mine` 为查看者送出的数量，`remaining` 为当日剩余额度（游客为 null）。
@@ -48,7 +52,11 @@
 
 内容检查在 `services/nameModeration.js`：调用 DeepSeek（prompt 是 `NAME_SYSTEM_PROMPT`），只拦一眼就能看出的政治敏感（`political`）、色情（`sexual`）、违法（`illegal`）、针对他人的辱骂和歧视（`insult`）和冒充现实机构或本站官方（`impersonation`），东方同人的角色名和虚构头衔、自嘲、玩梗都放行。置信度达到 `NAME_MODERATION_MIN_CONFIDENCE` 才拦，不交管理员复核；模型没配置、出错或超时（`NAME_MODERATION_TIMEOUT_MS`）一律放行。明确的结果按名字在进程内缓存一天（最多 1000 条，满了删最早的），出错不缓存。每个对象每小时最多实际调用 `NAME_MODERATION_HOURLY_LIMIT` 次（注册按 QQ 号，改名和小伙伴名字按住民共用），超了返回 429。`NAME_MODERATION_ENABLED=false` 只关内容检查。日志事件：`auth.name.rejected`、`auth.name.check_failed`、`auth.name.rate_limited`、`auth.username.changed`。
 
-注册时的顺序：字段格式（含住民名）→ 查重 → 不消耗地核对 QQ 验证码（只有拿到有效验证码的人才会触发模型调用）→ 内容检查 → 原有事务（再查重、核对并消耗两个验证码、写入）。没通过时两个验证码都没消耗，换个名字直接重交。改名时查重和 UPDATE 在同一个事务里。
+分步注册先用 `POST /users/username-check { username }` 预检。接口无需登录，接受 JSON 和表单，响应带 `Cache-Control: no-store`。依次检查请求额度、格式、重名和内容，返回 `{ ok: true, username }`，其中 `username` 是规范化后的住民名。
+
+预检按 IPv4 /24、IPv6 /64 限制请求次数，始终拦截超限请求。内容检查使用独立的 IP 段和全站配额，与注册、改名共享明确的模型结果缓存。格式错误、重名和缓存命中不扣模型额度。任一模型额度用完时放行，跳过的结果不缓存。进程内配额通过 `USERNAME_CHECK_LIMITS` 的 JSON 设置，默认 `windowSeconds: 3600`、`requestsPerIp: 120`、`modelPerIp: 40`、`modelGlobal: 400`。请求按固定时间窗计数，模型调用按滚动时间窗计数，全站模型上限最多 999。日志沿用现有事件名，带 `source: 'register_precheck'`。
+
+注册时依次检查字段格式（含住民名和 6–128 位通行密码，密码保留空白）→ 查重 → 不消耗地核对 QQ 验证码 → 内容检查 → 写事务内再查重、核对验证码、消费并写入。内容检查可复用预检缓存，跳过检查或模型出错的名字会在提交时重新检查。没通过时两个验证码都没消耗，换个名字直接重交。改名时查重和 UPDATE 在同一个事务里。
 
 住民名的错误都带 `field: 'username'` 和 `code`：
 
@@ -73,7 +81,10 @@
 
 - 号码格式：`User.phone` 与 `PhoneVerificationCode.phone` 存规范形式 `+区号 号码`（如 `+86 13800138000`、`+852 61234567`），请求体用 `countryCode`（不带 +，默认 86）+ `phone`。中国大陆必须是 11 位手机号；其他地区 4–14 位、去掉开头的 0、总长不超过 E.164 的 15 位。接口只回传打码号码：`GET /users/me`、登录、注册、找回密码的 `user.phone_masked`（大陆 `138****8000`，境外 `+852 61****67`，没绑定为 null）。
 - 短信通道（`infrastructure/aliyunSms.js`，AccessKey 默认沿用 `OSS_ACCESS_KEY_*`）：+86 走号码认证服务 `SendSmsVerifyCode`（赠送签名 `SMS_SIGN_NAME`，模板 100001 注册 / 100004 绑定新手机号）；其他区号走短信服务“国际/港澳台短信”的 `SendMessageToGlobe`（Dysmsapi 2018-05-01，只在 `dysmsapi.ap-southeast-1.aliyuncs.com`；没有签名和模板，正文由 `intlMessage` 拼成一条 UCS-2 短信，`Type=OTP`，可选 SenderID `SMS_INTL_SENDER_ID`）。它按提交计费、运营商回执失败也收费，所以要 `SMS_INTL_ENABLED=true` 才开，关闭时境外号码返回 400“暂不支持”。2026-11-17 实测：+86 赠送签名“速通互联验证码”可发，+1 美国号码不带 SenderID 送达，但手机上只收到固定英文模板“Your verification code is <code>”（阿里云记录的是完整正文，是美国线路替换了内容），所以正文里验证码必须是第一个数字。验证码由本站生成、只存 HMAC，阿里云只负责下发，所以错误次数、单次使用和用途绑定都在本地校验。
-- 注册：`POST /users/phone-code { qq, verificationCode, countryCode, phone }` 先核对 QQ 验证码（只核对不消耗，错了照常计次），证明是群成员才发短信，陌生人刷不了短信费；`POST /users/register` 再带 `countryCode`、`phone`、`phoneCode`，事务内先核对两个码再一起消费，短信码错了 QQ 码仍可用；号码是否已被别人绑定只在短信码通过后才检查（409，不消耗验证码），发码前不检查，否则不用收短信就能探测哪些号码注册过；失败响应的 `field` 指出是 `code`（QQ）还是 `phoneCode`。短信码绑定申请它的 QQ（`subject`）。
+- 注册发码：`POST /users/phone-code { qq, verificationCode, countryCode, phone }` 先核对 QQ 能否注册和 QQ 验证码，成功后才发短信。QQ 码只核对不消耗，错了照常计次。短信码绑定申请它的 QQ（`subject`）。
+- 注册预检：`POST /users/phone-code/verify { qq, verificationCode, countryCode, phone, phoneCode }` 无需登录，响应带 `Cache-Control: no-store`。写事务先核对 QQ 是否能注册和 QQ 码，再核对短信码，最后查手机号是否已绑定。成功返回 `{ ok: true }`；号码已绑定返回 409。预检不消费验证码或延长有效期。错码照常计次，和注册提交共用次数，QQ 码错时不扣短信码次数。
+- 注册提交：`POST /users/register` 带 `countryCode`、`phone`、`phoneCode`，写事务内重新检查两个码，短信码通过后才查号码是否已绑定。全部核对通过后一起消费并创建账号。
+- 字段错误：注册短信发码、短信码预检、注册和密码重置的可归因错误带 `field`，取值包括 `username`、`password`、`qq`、`code`（QQ 验证码）、`phone`、`phoneCode`（短信验证码）。
 - 旧客户端：注册表单没有手机号字段的请求，在 `REGISTRATION_PHONE_REQUIRED` 关闭（默认）时仍只凭 QQ 验证码注册，手机号留空，记 `auth.register.without_phone`（带客户端平台与版本）；打开后返回“请更新”提示。带了手机号就必须过短信验证。
 - 换绑：`POST /users/me/phone/code { countryCode, phone }` → `PUT /users/me/phone { countryCode, phone, code }`（需登录）。验证码只对申请它的住民有效；新号码已被别人绑定在提交时（验证码通过后）返回 409，和当前号码相同在发码时就返回 400。
 - 配额（每小时，`phoneVerification.LIMITS`）：同号码 5、同 IP 10、同申请人（注册时的 QQ / 换绑的住民）5、全站 60，另有全站 24 小时 300；同号码 60 秒冷却，5 次错误作废，5 分钟有效。超时或连接中断时短信可能已发出，验证码保留。

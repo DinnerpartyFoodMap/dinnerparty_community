@@ -54,6 +54,7 @@
         "test:phone-verification": "node tests/accounts/test_phone_verification.js",
         "test:name-rules": "node tests/accounts/test_name_rules.js",
         "test:name-moderation": "node tests/accounts/test_name_moderation.js",
+        "test:register-steps": "node tests/accounts/test_register_steps.js && node tests/accounts/test_register_group.js",
         "test:admin-qq": "node tests/admin/test_admin_set_qq.js",
         "test:images": "node tests/media/test_image_storage.js",
         "test:image-moderation": "node tests/media/test_image_moderation.js",

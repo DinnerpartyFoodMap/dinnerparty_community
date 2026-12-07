@@ -27,6 +27,60 @@ const LABELS = Object.freeze({ username: '住民名', companion: '名字' });
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const CACHE_MAX = 1000;
 const LIMIT_WINDOW_MS = 60 * 60 * 1000;
+const USERNAME_CHECK_DEFAULTS = Object.freeze({
+    windowSeconds: 3600,
+    requestsPerIp: 120,
+    modelPerIp: 40,
+    modelGlobal: 400
+});
+
+function usernameCheckLimits() {
+    const raw = process.env.USERNAME_CHECK_LIMITS;
+    if (!raw) return USERNAME_CHECK_DEFAULTS;
+    try {
+        const parsed = JSON.parse(raw);
+        const limits = { ...USERNAME_CHECK_DEFAULTS };
+        for (const key of Object.keys(limits)) {
+            const value = Number(parsed?.[key]);
+            if (Number.isSafeInteger(value) && value > 0) limits[key] = value;
+        }
+        limits.modelGlobal = Math.min(limits.modelGlobal, CACHE_MAX - 1);
+        return limits;
+    } catch {
+        return USERNAME_CHECK_DEFAULTS;
+    }
+}
+
+// 请求按 IP 段和固定时间窗计数。模型调用另用滚动时间窗，避免在换窗时集中写满缓存。
+const precheckRequests = new Map();
+let requestWindowEnd = 0;
+let requestWindowSeconds = 0;
+let precheckCalls = [];
+
+function takeUsernameCheckRequest(ip, now) {
+    const { windowSeconds, requestsPerIp } = usernameCheckLimits();
+    const windowMs = windowSeconds * 1000;
+    const resetsAt = (Math.floor(now / windowMs) + 1) * windowMs;
+    if (requestWindowEnd !== resetsAt || requestWindowSeconds !== windowSeconds) {
+        precheckRequests.clear();
+        requestWindowEnd = resetsAt;
+        requestWindowSeconds = windowSeconds;
+    }
+    const count = precheckRequests.get(ip) || 0;
+    if (count >= requestsPerIp) return Math.ceil((resetsAt - now) / 1000);
+    precheckRequests.set(ip, count + 1);
+    return 0;
+}
+
+function takePrecheckModelCall(ip, now) {
+    const { windowSeconds, modelPerIp, modelGlobal } = usernameCheckLimits();
+    precheckCalls = precheckCalls.filter((call) => now - call.at < windowSeconds * 1000);
+    if (precheckCalls.length >= modelGlobal || precheckCalls.filter((call) => call.ip === ip).length >= modelPerIp) {
+        return false;
+    }
+    precheckCalls.push({ ip, at: now });
+    return true;
+}
 
 function enabled() {
     return String(process.env.NAME_MODERATION_ENABLED ?? '').trim().toLowerCase() !== 'false'
@@ -94,11 +148,11 @@ function parseVerdict(verdict) {
 
 /**
  * 检查一个已通过格式规则的名字。
- * kind：username | companion；subject：限流对象（如 qq:123、u:<id>）；source：日志用（register / rename / companion）。
+ * kind：username | companion；subject：限流对象（如 qq:123、u:<id>）；precheckIp：注册预检的 IP 段；source：日志来源。
  * 返回 { ok: true, checked }（checked = 模型确实给出了通过的结论），
  * { ok: false, reason, message }（拦截），或 { ok: false, reason: 'rate_limited', retryAfter, message }。
  */
-async function checkNameContent(name, { kind = 'username', subject, source, now = Date.now() } = {}) {
+async function checkNameContent(name, { kind = 'username', subject, precheckIp, source, now = Date.now() } = {}) {
     if (!enabled()) return { ok: true, checked: false };
     const key = `${kind}:${name}`;
     const hit = cached(key, now);
@@ -109,7 +163,11 @@ async function checkNameContent(name, { kind = 'username', subject, source, now 
         }
         return { ok: true, checked: true };
     }
-    const wait = subject ? takeCall(String(subject), now) : 0;
+    if (precheckIp && !takePrecheckModelCall(precheckIp, now)) {
+        logger.warn('Name check rate limited', { event: 'auth.name.rate_limited', kind, source, subject: precheckIp });
+        return { ok: true, checked: false };
+    }
+    const wait = !precheckIp && subject ? takeCall(String(subject), now) : 0;
     if (wait) {
         logger.warn('Name check rate limited', { event: 'auth.name.rate_limited', kind, source, subject });
         return { ok: false, reason: 'rate_limited', retryAfter: wait, message: '换名字太频繁了，请过一会儿再试' };
@@ -138,6 +196,8 @@ async function checkNameContent(name, { kind = 'username', subject, source, now 
 function resetNameModeration() {
     cache.clear();
     calls.clear();
+    precheckRequests.clear();
+    precheckCalls = [];
 }
 
-module.exports = { NAME_SYSTEM_PROMPT, REASONS, checkNameContent, resetNameModeration };
+module.exports = { NAME_SYSTEM_PROMPT, REASONS, checkNameContent, resetNameModeration, takeUsernameCheckRequest };

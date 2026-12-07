@@ -91,6 +91,11 @@ export async function copyText(text) {
     } catch (e) {
         // WebView 中剪贴板 API 可能被权限策略拒绝，走降级方案
     }
+    return copyTextNow(text);
+}
+
+/** 同步复制：点一下既复制又跳到别的应用时用（跳转后页面失去焦点，异步写剪贴板可能被拒绝） */
+export function copyTextNow(text) {
     const textarea = document.createElement('textarea');
     textarea.value = text;
     textarea.setAttribute('readonly', '');

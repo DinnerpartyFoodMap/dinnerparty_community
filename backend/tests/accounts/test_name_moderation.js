@@ -234,6 +234,7 @@ async function main() {
     const app = express();
     app.set('trust proxy', true);
     app.use(express.json());
+    app.use(express.urlencoded({ extended: true }));
     app.use('/users', usersRouter);
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
@@ -241,9 +242,11 @@ async function main() {
     const base = `http://127.0.0.1:${server.address().port}`;
     let ipCounter = 0;
     async function call(method, url, { body, token, ip } = {}) {
-        const headers = { 'Content-Type': 'application/json', 'X-Forwarded-For': ip || `198.51.100.${(ipCounter++ % 250) + 1}` };
+        const form = body instanceof URLSearchParams;
+        const headers = { 'X-Forwarded-For': ip || `198.51.100.${(ipCounter++ % 250) + 1}` };
+        if (!form) headers['Content-Type'] = 'application/json';
         if (token) headers.Authorization = `Bearer ${token}`;
-        const response = await fetch(`${base}${url}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+        const response = await fetch(`${base}${url}`, { method, headers, body: form ? body : JSON.stringify(body) });
         return { status: response.status, headers: response.headers, body: await response.json().catch(() => ({})) };
     }
     const register = (body) => call('POST', '/users/register', { body: { password: 'secret-1', ...body } });
@@ -312,12 +315,35 @@ async function main() {
 
         // ---- C. 成功：保存规范化结果，返回的 user.username 也是 ----
         resetModeration();
+        process.env.ANTI_SCRAPE_MODE = 'off';
+        process.env.USERNAME_CHECK_LIMITS = '{"requestsPerIp":3,"modelPerIp":1,"modelGlobal":1}';
+        res = await call('POST', '/users/username-check', { body: { username: '幽幽子♪' } });
+        assert.deepEqual([res.status, res.body.field, res.body.code], [400, 'username', 'username_invalid']);
+        res = await call('POST', '/users/username-check', { body: { username: 'yuyuko' } });
+        assert.deepEqual([res.status, res.body.field, res.body.code], [409, 'username', 'username_exists']);
+        assert.equal(model.calls, 0);
+        res = await call('POST', '/users/username-check', { body: new URLSearchParams({ username: 'Ｒｅｉｍｕ' }) });
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+        assert.deepEqual(res.body, { ok: true, username: 'Reimu' });
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.equal(model.calls, 1);
+        res = await call('POST', '/users/username-check', { body: { username: 'Reimu' } });
+        assert.deepEqual([res.status, res.body.field, res.body.code], [429, 'username', 'username_rate_limited']);
+        assert.ok(Number(res.headers.get('retry-after')) > 0);
+        res = await call('POST', '/users/username-check', { body: { username: '全站额度用完' }, ip: '203.0.113.9' });
+        assert.equal(res.status, 200);
+        assert.equal(model.calls, 1, '其他 IP 段也受全站模型额度限制');
+        delete process.env.USERNAME_CHECK_LIMITS;
         res = await register({ username: 'Ｒｅｉｍｕ', qq: '500003', verificationCode: issueQQCode('500003') });
         assert.equal(res.status, 201, JSON.stringify(res.body));
         assert.equal(res.body.user.username, 'Reimu');
         assert.equal(sql.prepare("SELECT username FROM User WHERE username = 'Reimu'").get()?.username, 'Reimu');
-        assert.equal(model.calls, 1);
+        assert.equal(model.calls, 1, '注册复用预检的模型结果');
         assert.equal(codeStatus('QQVerificationCode', 'qq', '500003'), 'used');
+        model.reply(flag());
+        res = await register({ username: '全站额度用完', qq: '500013', verificationCode: issueQQCode('500013') });
+        assert.deepEqual([res.status, res.body.field, res.body.code], [400, 'username', 'username_rejected']);
+        assert.equal(model.calls, 2, '预检跳过的名字仍由注册检查');
 
         // ---- C. QQ 验证码错误：field: 'code'，不调用模型 ----
         resetModeration();

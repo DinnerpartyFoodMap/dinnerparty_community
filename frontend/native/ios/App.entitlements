@@ -5,6 +5,7 @@
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>applinks:www.dinnerparty.cc</string>
+		<string>webcredentials:www.dinnerparty.cc</string>
 	</array>
 </dict>
 </plist>

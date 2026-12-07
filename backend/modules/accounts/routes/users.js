@@ -5,7 +5,7 @@ const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 const multer = require("multer");
 const sharp = require("sharp");
-const { db } = require("../../../infrastructure/database");
+const { db, client } = require("../../../infrastructure/database");
 const { requireAuth, attachViewer, sessionStore } = require("../middleware/auth");
 const { newSessionId } = require('../services/sessions');
 const verification = require('../services/qqVerification');
@@ -33,11 +33,12 @@ const { canReadRoom, isPaused } = require('../../rooms/services/roomAccess');
 const { cancelFutureMeets } = require('../../rooms/services/roomMeets');
 const { CREATOR_PLACES_LIMIT, listCreatorPlaces } = require('../../places/services/creatorPlaces');
 const logger = require('../../../infrastructure/logger');
-const { rateLimit } = require('../../../http/middleware/rateLimit');
+const { rateLimit, ipPrefix } = require('../../../http/middleware/rateLimit');
 const loginThrottle = require('../services/loginThrottle');
 const { JWT_SECRET } = require('../services/jwtSecret');
 const { USERNAME_MAX_LENGTH, canonicalName, normalizeName, nameProblemMessage, findUsernameConflict } = require('../services/nameRules');
-const { checkNameContent } = require('../services/nameModeration');
+const { checkNameContent, takeUsernameCheckRequest } = require('../services/nameModeration');
+const { registerGroup } = require('../services/registerGroup');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 
@@ -88,10 +89,11 @@ async function currentClientInfo(req) {
     }
 }
 
-function logAuthRejected(req, action, reason, username) {
+function logAuthRejected(req, action, reason, username, source) {
     logger.warn(`${action} rejected`, {
         event: `auth.${action}.rejected`,
         reason,
+        source,
         username: typeof username === 'string' ? username.trim().slice(0, 64) : undefined,
         ip: req.ip
     });
@@ -128,6 +130,9 @@ function nameCheckFailure(check) {
 }
 
 const VERIFICATION_CODE_PATTERN = /^\d{6}$/;
+const INVALID_QQ_MESSAGE = '请输入正确的QQ号';
+const INVALID_CODE_MESSAGE = '验证码是 6 位数字';
+const INVALID_PHONE_CODE_MESSAGE = '短信验证码是 6 位数字';
 
 // 注册是否必须验证手机号。旧版客户端的注册表单没有手机号：开关关闭（默认）时，请求里
 // 既没有 phone 也没有 phoneCode 的注册仍只凭 QQ 验证码通过（手机号留空，之后可在住民设置绑定）；
@@ -141,7 +146,8 @@ function clientSummary(body) {
     const text = (value) => (typeof value === 'string' ? value.slice(0, 32) : undefined);
     return { platform: text(client.platform), appVersion: text(client.app_version) };
 }
-const MIN_RESET_PASSWORD_LENGTH = 6;
+const MIN_PASSWORD_LENGTH = 6;
+const MAX_REGISTER_PASSWORD_LENGTH = 128;
 
 function findUsersByQQ(qq) {
     return db._raw.prepare('SELECT id, username FROM User WHERE qq = ? LIMIT 2').all(qq);
@@ -153,10 +159,10 @@ function findUsersByQQ(qq) {
 // the verify groups, so whoever got that code was a member of one.
 function assertQQCanRegister(qq, { requireWhitelist = true } = {}) {
     if (db._raw.prepare('SELECT id FROM User WHERE qq = ?').get(qq)) {
-        throw registrationFailure(400, 'qq_already_bound', '该QQ号已被其他住民绑定');
+        throw registrationFailure(400, 'qq_already_bound', '该QQ号已被其他住民绑定', { field: 'qq' });
     }
     if (requireWhitelist && !db._raw.prepare('SELECT id FROM QQWhitelist WHERE qq = ?').get(qq)) {
-        throw registrationFailure(400, 'qq_not_whitelisted', '该QQ号不在注册白名单中：请先加入饭联QQ群，刚入群请稍等几分钟再试');
+        throw registrationFailure(400, 'qq_not_whitelisted', '该QQ号不在注册白名单中：请先加入饭联QQ群，刚入群请稍等几分钟再试', { field: 'qq' });
     }
 }
 
@@ -169,8 +175,8 @@ function assertRegisterCodeQQ(qq) {
 // Password reset goes through the QQ bound to exactly one resident.
 function resolveResetAccount(qq) {
     const users = findUsersByQQ(qq);
-    if (users.length === 0) throw registrationFailure(404, 'qq_not_bound', '这个QQ号没有绑定住民');
-    if (users.length > 1) throw registrationFailure(409, 'qq_bound_to_many', '这个QQ号绑定了多个住民，请联系管理员找回');
+    if (users.length === 0) throw registrationFailure(404, 'qq_not_bound', '这个QQ号没有绑定住民', { field: 'qq' });
+    if (users.length > 1) throw registrationFailure(409, 'qq_bound_to_many', '这个QQ号绑定了多个住民，请联系管理员找回', { field: 'qq' });
     return users[0];
 }
 
@@ -180,28 +186,37 @@ function resolveResetAccount(qq) {
 function assertPhoneAvailable(phone, exceptUserId = null) {
     const owner = phoneVerification.findUserByPhone(phone);
     if (owner && String(owner.id) !== String(exceptUserId)) {
-        throw registrationFailure(409, 'phone_already_bound', '该手机号已绑定其他住民');
+        throw registrationFailure(409, 'phone_already_bound', '该手机号已绑定其他住民', { field: 'phone' });
     }
+}
+
+// 只核对，不消耗。返回失败对象而不是抛出，错误次数才会提交。
+function checkRegistrationQQCode(qq, code) {
+    assertRegisterCodeQQ(qq);
+    const check = verification.checkCode({ purpose: verification.PURPOSES.register, qq, code });
+    return check.ok ? check : { ...check, field: 'code' };
+}
+
+const checkRegistrationQQCodeTransaction = db._raw.transaction(checkRegistrationQQCode);
+
+function checkRegistrationCodes({ qq, verificationCode, phone, phoneCode }) {
+    const qqCheck = checkRegistrationQQCode(qq, verificationCode);
+    if (!qqCheck.ok) return { failure: qqCheck };
+    // 旧客户端的注册表单可以没有手机号。
+    if (!phone) return { qqCheck };
+    const phoneCheck = phoneVerification.checkCode({ purpose: phoneVerification.PURPOSES.register, phone, code: phoneCode, subject: qq });
+    if (!phoneCheck.ok) return { failure: { ...phoneCheck, field: 'phoneCode' } };
+    assertPhoneAvailable(phone);
+    return { qqCheck, phoneCheck };
 }
 
 const registerUserTransaction = db._raw.transaction(({ username, passwordHash, qq, verificationCode, phone, phoneCode, userId }) => {
     if (findUsernameConflict(db._raw, username)) {
         throw registrationFailure(409, 'username_exists', USERNAME_TAKEN.error, { field: 'username' });
     }
-    assertRegisterCodeQQ(qq);
-    // phone is null only for an old client's form without a phone number (see registrationPhoneRequired).
-
-    // A wrong code is returned rather than thrown so its attempt count commits.
-    // Both codes are checked before either is consumed: a wrong SMS code keeps the QQ code usable.
-    const check = verification.checkCode({ purpose: verification.PURPOSES.register, qq, code: verificationCode });
-    if (!check.ok) return { failure: check };
-    let phoneCheck = null;
-    if (phone) {
-        phoneCheck = phoneVerification.checkCode({ purpose: phoneVerification.PURPOSES.register, phone, code: phoneCode, subject: qq });
-        if (!phoneCheck.ok) return { failure: { ...phoneCheck, field: 'phoneCode' } };
-        assertPhoneAvailable(phone);
-    }
-    verification.consumeCode(check.id);
+    const { failure, qqCheck, phoneCheck } = checkRegistrationCodes({ qq, verificationCode, phone, phoneCode });
+    if (failure) return { failure };
+    verification.consumeCode(qqCheck.id);
     if (phoneCheck) phoneVerification.consumeCode(phoneCheck.id);
 
     db._raw.prepare(
@@ -228,21 +243,15 @@ const resetPasswordTransaction = db._raw.transaction(({ qq, verificationCode, pa
     };
 });
 
-// 注册发短信前核对 QQ 验证码（不消耗）。返回失败对象而不是抛出，错误次数才会提交。
-const checkRegistrationQQCodeTransaction = db._raw.transaction(({ qq, qqCode }) => {
-    assertRegisterCodeQQ(qq);
-    const check = verification.checkCode({ purpose: verification.PURPOSES.register, qq, code: qqCode });
-    return check.ok ? null : check;
-});
-
-function checkRegistrationQQCode(qq, qqCode) {
-    return checkRegistrationQQCodeTransaction.immediate({ qq, qqCode });
+function sendRegistrationCodeFailure(res, { field, message }) {
+    return res.status(400).json({ error: `${field === 'phoneCode' ? '短信' : 'QQ'}${message}`, field });
 }
 
-function sendVerificationError(res, error) {
+function sendVerificationError(res, error, field = error.field) {
     if (error.retryAfterSeconds) res.set('Retry-After', String(error.retryAfterSeconds));
     return res.status(error.status || 400).json({
         error: error.publicMessage,
+        field,
         ...(error.retryAfterSeconds ? { retry_after: error.retryAfterSeconds } : {})
     });
 }
@@ -340,11 +349,12 @@ const SMS_FAILURES = {
 // 预留验证码 → 阿里云短信下发 → 标记已发送。subject 是要验证码的人（注册时为 QQ，换绑时为住民 UUID）。
 async function deliverPhoneCode(req, res, { purpose, phone, subject }) {
     const client = getSmsClient();
+    const field = purpose === phoneVerification.PURPOSES.register ? 'phone' : undefined;
     if (!client.supports(phone)) {
         const reason = phoneVerification.isMainland(phone) ? 'not_configured' : 'intl_not_configured';
         logger.warn('SMS code not sent: SMS channel not configured', { event: `auth.sms.${reason}`, purpose, phone: phoneVerification.maskPhone(phone) });
         const [status, message] = SMS_FAILURES[reason];
-        return res.status(status).json({ error: message });
+        return res.status(status).json({ error: message, field });
     }
     let reservation;
     try {
@@ -352,10 +362,10 @@ async function deliverPhoneCode(req, res, { purpose, phone, subject }) {
     } catch (error) {
         if (error instanceof phoneVerification.VerificationError) {
             logAuthRejected(req, `sms.${purpose}`, error.reason);
-            return sendVerificationError(res, error);
+            return sendVerificationError(res, error, field);
         }
         res.locals.unhandledError = error;
-        return res.status(500).json({ error: '短信验证码发送失败，请稍后重试' });
+        return res.status(500).json({ error: '短信验证码发送失败，请稍后重试', field });
     }
     const success = () => res.json({
         success: true,
@@ -387,7 +397,7 @@ async function deliverPhoneCode(req, res, { purpose, phone, subject }) {
         const [status, message] = SMS_FAILURES[error.code] || SMS_FAILURES.failed;
         if (status >= 500) logger.error('SMS code delivery failed', { ...fields, error });
         else logger.warn('SMS code delivery failed', fields);
-        return res.status(status).json({ error: message });
+        return res.status(status).json({ error: message, field });
     }
 }
 
@@ -399,14 +409,14 @@ router.post('/phone-code', async (req, res) => {
     const qq = normalizeQQ(body.qq);
     const phone = phoneVerification.normalizePhone(body.phone, body.countryCode);
     const qqCode = typeof body.verificationCode === 'string' ? body.verificationCode.trim() : '';
-    if (!phone) return res.status(400).json({ error: INVALID_PHONE_MESSAGE });
-    if (!qq) return res.status(400).json({ error: '请先填写QQ号' });
-    if (!VERIFICATION_CODE_PATTERN.test(qqCode)) return res.status(400).json({ error: '请先获取并填写QQ验证码，再获取短信验证码' });
+    if (!phone) return res.status(400).json({ error: INVALID_PHONE_MESSAGE, field: 'phone' });
+    if (!qq) return res.status(400).json({ error: '请先填写QQ号', field: 'qq' });
+    if (!VERIFICATION_CODE_PATTERN.test(qqCode)) return res.status(400).json({ error: '请先获取并填写QQ验证码，再获取短信验证码', field: 'code' });
     try {
-        const failure = checkRegistrationQQCode(qq, qqCode);
-        if (failure) {
-            logAuthRejected(req, 'sms.register', failure.reason);
-            return res.status(400).json({ error: `QQ${failure.message}` });
+        const check = checkRegistrationQQCodeTransaction.immediate(qq, qqCode);
+        if (!check.ok) {
+            logAuthRejected(req, 'sms.register', check.reason);
+            return sendRegistrationCodeFailure(res, check);
         }
     } catch (error) {
         if (!error || !error.reason) {
@@ -414,31 +424,99 @@ router.post('/phone-code', async (req, res) => {
             return res.status(500).json({ error: '短信验证码发送失败，请稍后重试' });
         }
         logAuthRejected(req, 'sms.register', error.reason);
-        return res.status(error.status || 400).json({ error: error.publicMessage });
+        return sendVerificationError(res, error);
     }
     return deliverPhoneCode(req, res, { purpose: phoneVerification.PURPOSES.register, phone, subject: qq });
 });
 
+router.post('/phone-code/verify', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    const qq = normalizeQQ(body.qq);
+    const verificationCode = typeof body.verificationCode === 'string' ? body.verificationCode.trim() : '';
+    const phone = phoneVerification.normalizePhone(body.phone, body.countryCode);
+    const phoneCode = typeof body.phoneCode === 'string' ? body.phoneCode.trim() : '';
+    if (!qq) return res.status(400).json({ error: body.qq ? INVALID_QQ_MESSAGE : '缺少字段', field: 'qq' });
+    if (!verificationCode) return res.status(400).json({ error: '缺少字段', field: 'code' });
+    if (!VERIFICATION_CODE_PATTERN.test(verificationCode)) return res.status(400).json({ error: INVALID_CODE_MESSAGE, field: 'code' });
+    if (!phone) return res.status(400).json({ error: INVALID_PHONE_MESSAGE, field: 'phone' });
+    if (!VERIFICATION_CODE_PATTERN.test(phoneCode)) return res.status(400).json({ error: INVALID_PHONE_CODE_MESSAGE, field: 'phoneCode' });
+
+    try {
+        const { failure } = client.write(() => checkRegistrationCodes({ qq, verificationCode, phone, phoneCode }));
+        if (failure) {
+            logAuthRejected(req, 'sms.register', failure.reason);
+            return sendRegistrationCodeFailure(res, failure);
+        }
+        return res.json({ ok: true });
+    } catch (error) {
+        if (error?.reason) {
+            logAuthRejected(req, 'sms.register', error.reason);
+            return sendVerificationError(res, error);
+        }
+        res.locals.unhandledError = error;
+        return res.status(500).json({ error: '注册失败，请稍后重试' });
+    }
+});
+
+// 注册页上的饭联群；没有配置时 group 为 null，页面显示内置的群
+router.get('/register-group', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ group: registerGroup() });
+});
+
+router.post('/username-check', async (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    const username = req.body?.username;
+    const source = 'register_precheck';
+    const reject = (status, failure) => {
+        logAuthRejected(req, 'register', failure.code, username, source);
+        return usernameError(res, status, failure);
+    };
+    const ip = ipPrefix(req.ip);
+    const now = Date.now();
+    const retryAfter = takeUsernameCheckRequest(ip, now);
+    if (retryAfter) {
+        return reject(429, { error: '换名字太频繁了，请过一会儿再试', code: 'username_rate_limited', retryAfter });
+    }
+    const normalized = normalizeName(username);
+    if (!normalized.ok) {
+        const error = typeof username !== 'string' || !username.trim() ? '缺少字段' : nameProblemMessage(normalized);
+        return reject(400, { error, code: 'username_invalid' });
+    }
+    try {
+        if (findUsernameConflict(db._raw, normalized.value)) return reject(409, USERNAME_TAKEN);
+        const failure = nameCheckFailure(await checkNameContent(normalized.value, { precheckIp: ip, source, now }));
+        if (failure) return reject(failure.status, failure);
+        return res.json({ ok: true, username: normalized.value });
+    } catch (error) {
+        return next(error);
+    }
+});
+
 router.post("/register", async (req, res) => {
     const { username, password, qq, verificationCode, phone: rawPhone, phoneCode } = req.body || {};
-    if (typeof username !== 'string' || typeof password !== 'string'
-        || typeof verificationCode !== 'string' || !qq) {
+    if (typeof username !== 'string' || typeof password !== 'string' || !qq) {
         logAuthRejected(req, 'register', 'missing_fields', username);
         return res.status(400).json({ error: "缺少字段" });
+    }
+    if (typeof verificationCode !== 'string') {
+        logAuthRejected(req, 'register', 'missing_fields', username);
+        return res.status(400).json({ error: '缺少字段', field: 'code' });
     }
     // 旧版客户端的表单没有手机号字段：开关关闭时照旧注册，打开后提示更新而不是只说“缺少字段”
     const withoutPhone = !rawPhone && !(typeof phoneCode === 'string' && phoneCode.trim());
     if (withoutPhone && registrationPhoneRequired()) {
         logAuthRejected(req, 'register', 'phone_required', username);
-        return res.status(400).json({ error: '注册需要验证手机号：请填写手机号和短信验证码（App 请先更新到最新版本）' });
+        return res.status(400).json({ error: '注册需要验证手机号：请填写手机号和短信验证码（App 请先更新到最新版本）', field: 'phone' });
     }
     const normalizedPhone = withoutPhone ? null : phoneVerification.normalizePhone(rawPhone, req.body.countryCode);
     const normalizedPhoneCode = typeof phoneCode === 'string' ? phoneCode.trim() : '';
     const normalizedQq = normalizeQQ(qq);
     const normalizedCode = verificationCode.trim();
-    if (!username.trim() || !password || !normalizedCode) {
+    if (!username.trim() || !normalizedCode) {
         logAuthRejected(req, 'register', 'missing_fields', username);
-        return res.status(400).json({ error: '缺少字段' });
+        return res.status(400).json({ error: '缺少字段', field: !normalizedCode ? 'code' : undefined });
     }
     // 住民名格式（services/nameRules.js）：保存规范化后的结果，如全角字母转半角
     const usernameCheck = normalizeName(username, { maxLength: USERNAME_MAX_LENGTH });
@@ -447,11 +525,17 @@ router.post("/register", async (req, res) => {
         return usernameError(res, 400, { error: nameProblemMessage(usernameCheck), code: 'username_invalid' });
     }
     const normalizedUsername = usernameCheck.value;
-    if (!normalizedQq) return res.status(400).json({ error: '请输入正确的QQ号' });
-    if (!VERIFICATION_CODE_PATTERN.test(normalizedCode)) return res.status(400).json({ error: '验证码是 6 位数字' });
+    if (!normalizedQq) return res.status(400).json({ error: INVALID_QQ_MESSAGE, field: 'qq' });
+    if (password.length < MIN_PASSWORD_LENGTH) {
+        return res.status(400).json({ error: `通行密码至少 ${MIN_PASSWORD_LENGTH} 位`, field: 'password' });
+    }
+    if (password.length > MAX_REGISTER_PASSWORD_LENGTH) {
+        return res.status(400).json({ error: `通行密码不能超过 ${MAX_REGISTER_PASSWORD_LENGTH} 个字符`, field: 'password' });
+    }
+    if (!VERIFICATION_CODE_PATTERN.test(normalizedCode)) return res.status(400).json({ error: INVALID_CODE_MESSAGE, field: 'code' });
     if (!withoutPhone) {
-        if (!normalizedPhone) return res.status(400).json({ error: INVALID_PHONE_MESSAGE });
-        if (!VERIFICATION_CODE_PATTERN.test(normalizedPhoneCode)) return res.status(400).json({ error: '短信验证码是 6 位数字' });
+        if (!normalizedPhone) return res.status(400).json({ error: INVALID_PHONE_MESSAGE, field: 'phone' });
+        if (!VERIFICATION_CODE_PATTERN.test(normalizedPhoneCode)) return res.status(400).json({ error: INVALID_PHONE_CODE_MESSAGE, field: 'phoneCode' });
     }
     // 不用调模型就能拒的先拒；查重不分大小写和全半角
     if (findUsernameConflict(db._raw, normalizedUsername)) {
@@ -460,15 +544,15 @@ router.post("/register", async (req, res) => {
     }
     // 先不消耗地核对 QQ 验证码：只有拿到有效验证码的人才会触发内容检查的模型调用。错误次数照常记
     try {
-        const failure = checkRegistrationQQCodeTransaction.immediate({ qq: normalizedQq, qqCode: normalizedCode });
-        if (failure) {
-            logAuthRejected(req, 'register', failure.reason, normalizedUsername);
-            return res.status(400).json({ error: `QQ${failure.message}`, field: 'code' });
+        const check = checkRegistrationQQCodeTransaction.immediate(normalizedQq, normalizedCode);
+        if (!check.ok) {
+            logAuthRejected(req, 'register', check.reason, normalizedUsername);
+            return sendRegistrationCodeFailure(res, check);
         }
     } catch (error) {
         if (error && error.reason) {
             logAuthRejected(req, 'register', error.reason, normalizedUsername);
-            return res.status(error.status || 400).json({ error: error.publicMessage });
+            return sendVerificationError(res, error);
         }
         res.locals.unhandledError = error;
         return res.status(500).json({ error: '注册失败，请稍后重试' });
@@ -496,8 +580,7 @@ router.post("/register", async (req, res) => {
         });
         if (result.failure) {
             logAuthRejected(req, 'register', result.failure.reason, normalizedUsername);
-            const field = result.failure.field || 'code';
-            return res.status(400).json({ error: `${field === 'phoneCode' ? '短信' : 'QQ'}${result.failure.message}`, field });
+            return sendRegistrationCodeFailure(res, result.failure);
         }
         row = withAvatarFields(result.user);
     } catch (error) {
@@ -507,7 +590,7 @@ router.post("/register", async (req, res) => {
         }
         if (error && error.reason) {
             logAuthRejected(req, 'register', error.reason, normalizedUsername);
-            return res.status(error.status || 400).json({ error: error.publicMessage });
+            return sendVerificationError(res, error);
         }
         res.locals.unhandledError = error;
         return res.status(500).json({ error: '注册失败，请稍后重试' });
@@ -596,15 +679,19 @@ router.post('/password-reset', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const { qq: rawQq, verificationCode, newPassword } = req.body || {};
     const qq = normalizeQQ(rawQq);
-    if (typeof verificationCode !== 'string' || typeof newPassword !== 'string' || !rawQq) {
+    if (typeof newPassword !== 'string' || !rawQq) {
         logAuthRejected(req, 'password_reset', 'missing_fields');
         return res.status(400).json({ error: '缺少字段' });
     }
+    if (typeof verificationCode !== 'string') {
+        logAuthRejected(req, 'password_reset', 'missing_fields');
+        return res.status(400).json({ error: '缺少字段', field: 'code' });
+    }
     const normalizedCode = verificationCode.trim();
-    if (!qq) return res.status(400).json({ error: '请输入正确的QQ号' });
-    if (!VERIFICATION_CODE_PATTERN.test(normalizedCode)) return res.status(400).json({ error: '验证码是 6 位数字' });
-    if (newPassword.length < MIN_RESET_PASSWORD_LENGTH) {
-        return res.status(400).json({ error: `新通行密码长度至少 ${MIN_RESET_PASSWORD_LENGTH} 位` });
+    if (!qq) return res.status(400).json({ error: INVALID_QQ_MESSAGE, field: 'qq' });
+    if (!VERIFICATION_CODE_PATTERN.test(normalizedCode)) return res.status(400).json({ error: INVALID_CODE_MESSAGE, field: 'code' });
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+        return res.status(400).json({ error: `新通行密码长度至少 ${MIN_PASSWORD_LENGTH} 位`, field: 'password' });
     }
 
     let user;
@@ -616,13 +703,13 @@ router.post('/password-reset', async (req, res) => {
         });
         if (result.failure) {
             logAuthRejected(req, 'password_reset', result.failure.reason);
-            return res.status(400).json({ error: result.failure.message });
+            return res.status(400).json({ error: result.failure.message, field: 'code' });
         }
         user = withAvatarFields(result.user);
     } catch (error) {
         if (error && error.reason) {
             logAuthRejected(req, 'password_reset', error.reason);
-            return res.status(error.status || 400).json({ error: error.publicMessage });
+            return sendVerificationError(res, error);
         }
         res.locals.unhandledError = error;
         return res.status(500).json({ error: '重设通行密码失败，请稍后重试' });

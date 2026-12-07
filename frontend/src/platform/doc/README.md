@@ -66,6 +66,10 @@ Swift 的 `NativeBackGestureRegion` 统一两档，`UIPanGestureRecognizer` 在 
 - 住民主页由原生显示头像、六轴雷达、收藏和第二栏小组件。网页执行屏蔽、偏好、小组件和收藏公开状态请求。完整收藏使用共用网页页。2026-11-20 起同好、小伙伴和同好点开的住民主页是主页页面栈里的原生二级页，住民设置叠在主页之上打开，主页都不先关闭（见 [住民主页](../../profile/doc/README.md#二级页2026-11-20)）。 [视图模型](../../profile/profileViewModel.js) · [会话](../nativeProfile.js)
 - 两者在 iOS 26+ 使用系统 Liquid Glass；更早系统退回 `regularMaterial`。插件不可用、打开失败或请求失败时回到网页顺路面板 / `UserProfilePage`，不静默成功。真机检查见 native/doc。
 
+## 登录原生页
+
+`NativeAuthPlugin.swift` 显示登录、五页注册和两页找回密码，会话和字段白名单在 `src/platform/nativeAuth.js`，业务在 `src/auth/`。页面整屏盖住地图但不移除它，WebView 继续运行：群内验证靠网页定时查询，状态用 `update` 推给原生。登录成功由网页调用 `close` 收起。见 [登录与注册](../../auth/doc/README.md#分步注册2026-12-07)。
+
 ## 管理后台与日记原生页
 
 `NativePageEngine.swift` 是声明式页面引擎：网页下发 rows / form / calendar / images / tabs / search，SwiftUI 渲染玻璃页面并回传 `action` / `filter` / `submit` / `back` / `loadImage`。

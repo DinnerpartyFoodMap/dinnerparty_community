@@ -50,6 +50,7 @@ import FeedbackHost from "../feedback/FeedbackHost";
 import { normalizeFeedbackPrefill } from "../feedback/feedbackTypes";
 import { getNoticeColorOption } from "../components/feedback/noticeColors";
 import { reportAuthStage } from "../auth/services/authDiagnostics";
+import { loadRegisterDraft } from "../auth/services/registerDraft";
 import { preserveJourneyBeforeLeave } from "../journey/navigation";
 import { getApiBaseUrl } from "../platform/runtimeConfig";
 import { getCurrentPath, navigate, canGoBack, currentNavigationIndex, getQueryParams, shareParamValue } from "../platform/navigation";
@@ -576,6 +577,12 @@ export default function App() {
         }
     }, [pathname, token, credentialsRestoring]);
 
+    // 注册到一半切去 QQ 验证、App 被系统回收过：重新打开时直接接着验证。只在启动时看一次
+    useEffect(() => {
+        if (!credentialsRestoring && !token && loadRegisterDraft()) setShowAuth(true);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [credentialsRestoring]);
+
     const isAuth = !!token && !!user;
     const isAdmin = !!(user && user.admin_level);
     // 意见反馈需要登录：未登录时先打开登录框。prefill（{ type, content }）预填一部分表单，例如地点举报；菜单入口不带
@@ -604,9 +611,10 @@ export default function App() {
         setUser(current => current?.id === user.id ? { ...current, map_settings: { ...current.map_settings, companion_enabled: enabled } } : current);
     };
     const showAdminPage = pathname === "/admin" && !!token;
-    // iOS 原生管理后台：网页不渲染 AdminDashboard，地图保持挂载，原生页从地图上弹出
-    const nativeAdminActive = showAdminPage && !!user?.admin_level && !nativeAdminFailed && supportsNativeAdmin();
-    const nativeJourneyActive = nativeJourneyOpen && !!user && !!token && !nativeJourneyFailed && supportsNativeJourney();
+    // iOS 原生管理后台：网页不渲染 AdminDashboard，地图保持挂载，原生页从地图上弹出。要重新登录时先收起，否则登录页弹不出来（日记同理）
+    const nativeAdminMode = showAdminPage && !!user?.admin_level && !nativeAdminFailed && supportsNativeAdmin();
+    const nativeAdminActive = nativeAdminMode && !showAuth;
+    const nativeJourneyActive = nativeJourneyOpen && !showAuth && !!user && !!token && !nativeJourneyFailed && supportsNativeJourney();
     const openJourney = useCallback(() => {
         if (!token || !user || !supportsNativeJourney()) return false;
         // 上一次打开失败（例如面板正忙）只回退那一次，不永久停用原生页
@@ -656,7 +664,7 @@ export default function App() {
     // iOS 原生住民主页：网页不渲染 UserProfilePage，地图保持挂载，原生页以系统面板从地图上弹出
     const nativeProfileFailed = nativeProfileFailedId != null && String(nativeProfileFailedId) === String(profileUserId);
     const nativeProfileActive = !!profileUserId && !showProfileCommunity && !showProfileFavorites && !nativeProfileFailed && supportsNativeProfile();
-    const showMapPage = (!showAdminPage || nativeAdminActive) && !showSettingsAny && (!showAnyDinnerPage || nativeDinnerMode) && !showPosterExport && !showPlaceList
+    const showMapPage = (!showAdminPage || nativeAdminMode) && !showSettingsAny && (!showAnyDinnerPage || nativeDinnerMode) && !showPosterExport && !showPlaceList
         && (!profileUserId || nativeProfileActive) && !showOtherRoom;
     const openPlaceOnMap = useCallback((placeId) => goPath(`/?place=${encodeURIComponent(placeId)}`), [goPath]);
     // 聚餐提案里的站内地点：先把当前这条历史记录改成这场聚餐的详情（带上要重新打开的提案），再去地图，
@@ -1003,7 +1011,7 @@ export default function App() {
             )
         );
 
-        if (showAdminPage) return nativeAdminActive ? null : (
+        if (showAdminPage) return nativeAdminMode ? null : (
             user ? (
                 <AdminDashboard
                     user={user}
