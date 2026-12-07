@@ -48,14 +48,13 @@ export async function loadCompanionPack(backendUrl, token, id, { signal } = {}) 
     const grant = await fetchPackGrant(backendUrl, token, 'companion', id, { signal });
     const key = `${token}:${id}:${grant.version}`;
     if (ready.has(key)) return ready.get(key);
-    const base = new URL(grant.base, grant.entryUrl).href;
     const json = JSON.parse(await (await readFile(grant.entryUrl, signal)).text());
     const { FileReferences } = json;
     if (!FileReferences?.Moc || !FileReferences.Textures?.length) throw new Error(t('companion:packError'));
     const files = await Promise.all([...modelReferences(FileReferences)].map(async (item) => {
         const url = new URL(item, grant.entryUrl).href;
-        if (!url.startsWith(base)) throw new Error(t('companion:packError'));
-        return modelFile(await readFile(url, signal), decodeURIComponent(url.slice(base.length)));
+        if (!url.startsWith(grant.base)) throw new Error(t('companion:packError'));
+        return modelFile(await readFile(url, signal), decodeURIComponent(url.slice(grant.base.length)));
     }));
     const shared = await addSharedMotions(json, grant.entry, signal);
     const manifest = new Blob([JSON.stringify(shared.manifest)], { type: 'application/json' });

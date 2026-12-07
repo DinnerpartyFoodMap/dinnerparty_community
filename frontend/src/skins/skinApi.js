@@ -44,10 +44,11 @@ export function saveActiveCompanion(backendUrl, token, id) {
     return request(backendUrl, token, '/api/skins/companions/active', { method: 'PUT', body: { companion_id: id } });
 }
 
+/** 资源包下载授权。返回的 base 是完整地址（后端给的是站内路径，线上后端在 /backend 下面） */
 export async function fetchPackGrant(backendUrl, token, type, id, options) {
     const path = `/api/skins/packs/${encodeURIComponent(type)}/${encodeURIComponent(id)}`;
     const grant = await request(backendUrl, token, path, options);
     const base = new URL(`${backendUrl}${grant.base}`, window.location.href).href;
     const url = (file) => `${base}${file.split('/').map(encodeURIComponent).join('/')}`;
-    return { ...grant, entryUrl: url(grant.entry), url };
+    return { ...grant, base, entryUrl: url(grant.entry), url };
 }
