@@ -24,5 +24,12 @@ try{
  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM PlaceVisitEvidence').get().n,0);
  assert.deepEqual(sql.prepare('SELECT event_id FROM UserBehaviorEvent').all().map(x=>x.event_id),['event-89']);
  assert.equal(retention.sourceExpiry(sql,now-89*day),now+day,'expiry is event-relative');
- console.log('Retention migration clock, new/legacy grants, 89/90/91-day cleanup and future exclusion passed.');
+ // Every foreign key pointing at an expiring table needs an index, or each expired row scans the child table.
+ const tables=sql.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(x=>x.name);
+ for(const table of tables)for(const key of sql.pragma(`foreign_key_list("${table}")`)){
+  if(!['MapInteraction','MapDecision','UserBehaviorEvent'].includes(key.table))continue;
+  const plan=sql.prepare(`EXPLAIN QUERY PLAN SELECT 1 FROM "${table}" WHERE "${key.from}"=?`).all('x').map(x=>x.detail).join();
+  assert.match(plan,/^SEARCH /,`${table}.${key.from} needs an index for ${key.table} cleanup`);
+ }
+ console.log('Retention migration clock, new/legacy grants, 89/90/91-day cleanup, cascade indexes and future exclusion passed.');
 }finally{db._raw.close();fs.rmSync(temp,{recursive:true,force:true});}

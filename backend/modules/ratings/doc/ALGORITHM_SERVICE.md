@@ -100,4 +100,4 @@ node scripts/benchmark_numeric.js
 本地交付与验证记录见 [迁移验收](MIGRATION_VERIFICATION.md)。实际发布、生产备份和配对发布物回滚演练尚未执行；发布前按以上顺序准备两个仓库的发布物，避免只更新主后端。
 
 
-90 天迁移：FeedbackRetentionPolicy 首次初始化时固定生效时间，不续期旧事件或恢复已删除历史。研究新选择使用 rating-research-v2-90d；rating-research-v1 仍限来源事件后 30 天，重新授权不恢复撤回样本。研究包期限取所有来源绝对期限的最小值，重复导出不续期，旧包 expires_at 不改写。无可核验收藏事件时间的 favorite_state 不进入研究快照。业务评分和日记保存规则独立；原始连续定位不导出。
+90 天迁移：FeedbackRetentionPolicy 首次初始化时固定生效时间，不续期旧事件或恢复已删除历史。研究新选择使用 rating-research-v2-90d；rating-research-v1 仍限来源事件后 30 天，重新授权不恢复撤回样本。研究包期限取所有来源绝对期限的最小值，重复导出不续期，旧包 expires_at 不改写。无可核验收藏事件时间的 favorite_state 不进入研究快照。业务评分和日记保存规则独立；原始连续定位不导出。指向 `MapInteraction`、`MapDecision`、`UserBehaviorEvent` 的外键都要有索引，否则每删一行过期记录都会扫描整张子表，期间后端不响应；`test:community` 会检查。

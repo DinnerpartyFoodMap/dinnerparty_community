@@ -38,6 +38,9 @@ function initAlgorithmSchema(db){
             DROP TABLE AlgorithmEventContext;
             ALTER TABLE AlgorithmEventContextNext RENAME TO AlgorithmEventContext;`);
     }).immediate();
+    // Expired interactions and behaviors cascade here; without these every deleted row scans the whole table.
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_algorithm_event_interaction ON AlgorithmEventContext(interaction_id);
+        CREATE INDEX IF NOT EXISTS idx_algorithm_event_behavior ON AlgorithmEventContext(behavior_id);`);
     add('RatingRevision','research_consent_id TEXT REFERENCES ResearchConsentEvent(id) ON DELETE SET NULL');
     add('PlaceRevision','research_consent_id TEXT REFERENCES ResearchConsentEvent(id) ON DELETE SET NULL');
     add('ResearchConsentEvent','revoked_at_ms INTEGER');
