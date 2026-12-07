@@ -244,7 +244,10 @@ async function main() {
     assert.equal((await get(leafUrl(keyB, ticketQuery), guestHeaders)).status, 200, '票据按账号计额度');
     assert.equal((await get(leafUrl(keyB, ticketQuery), guestHeaders)).status, 200);
     assert.equal((await get(leafUrl(keyB, `?t=${encodeURIComponent(ticket)}x`), guestHeaders)).status, 429, '票据被改过按游客');
-    assert.equal(placeTiles.verifyTicket(ticket).id, 'viewer');
+    assert.deepEqual(placeTiles.verifyTicket(ticket), { id: 'viewer', admin: false });
+    const adminTicket = placeTiles.signTicket({ id: 'boss', admin_level: 'YUYUKO' }).ticket;
+    assert.deepEqual(placeTiles.verifyTicket(adminTicket), { id: 'boss', admin: true });
+    assert.equal(Buffer.from(adminTicket.split('.')[0], 'base64url').toString().includes('YUYUKO'), false, '地址里的票据不写等级名');
     assert.equal(placeTiles.verifyTicket(ticket, expires_at + 1), null, '过期的票据无效');
     // 聚合瓦片不限流
     for (let i = 0; i < 3; i += 1) assert.equal((await get(`/places/tiles/${manifest.tiles[8][Object.keys(manifest.tiles[8])[0]]}/8/${Object.keys(manifest.tiles[8])[0]}`, guestHeaders)).status, 200);

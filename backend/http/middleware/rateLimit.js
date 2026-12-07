@@ -13,6 +13,7 @@
 
 const net = require('net');
 const logger = require('../../infrastructure/logger');
+const { getPermissionsForLevel } = require('../../modules/admin/services/adminPermissions');
 
 const DAY = 'day';
 
@@ -116,7 +117,8 @@ function ipPrefix(ip) {
 function subjectOf(req) {
     const viewer = req.rateSubject || req.viewer || req.user || null;
     if (viewer && viewer.id != null) {
-        if (Number(viewer.admin_level) > 0) return { exempt: true };
+        // 账号的 admin_level 是等级名（YUYUKO 等）；瓦片票据只带是不是管理员
+        if (viewer.admin === true || getPermissionsForLevel(viewer.admin_level).length) return { exempt: true };
         return { key: `u:${viewer.id}`, audience: 'user' };
     }
     return { key: `ip:${ipPrefix(req.ip || req.socket?.remoteAddress)}`, audience: 'guest' };

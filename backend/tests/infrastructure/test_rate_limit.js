@@ -38,7 +38,7 @@ const { rateLimit, consume, ipPrefix, subjectOf, rulesFor, resetForTesting } = l
 limiter.useRedis(fakeRedis);
 
 const guest = (ip = '203.0.113.7') => ({ ip });
-const user = (id, admin_level = 0) => ({ ip: '198.51.100.1', viewer: { id, admin_level } });
+const user = (id, admin_level = null) => ({ ip: '198.51.100.1', viewer: { id, admin_level } });
 
 function setLimits(limits) {
     process.env.ANTI_SCRAPE_LIMITS = JSON.stringify(limits);
@@ -54,7 +54,9 @@ async function main() {
     assert.equal(ipPrefix(''), 'unknown');
     assert.deepEqual(subjectOf(guest()), { key: 'ip:203.0.113.0/24', audience: 'guest' });
     assert.deepEqual(subjectOf(user('a')), { key: 'u:a', audience: 'user' });
-    assert.deepEqual(subjectOf(user('admin', 1)), { exempt: true }, '管理员不限');
+    for (const level of ['YUYUKO', 'YOUMU', 'KOMACHI']) assert.deepEqual(subjectOf(user('admin', level)), { exempt: true }, `${level} 不限`);
+    for (const level of [null, '', 'UNKNOWN']) assert.equal(subjectOf(user('a', level)).exempt, undefined, '不是管理员等级');
+    assert.deepEqual(subjectOf({ ip: '1.2.3.4', rateSubject: { id: 'ticket', admin: true } }), { exempt: true }, '票据里的管理员不限');
     assert.deepEqual(subjectOf({ ip: '1.2.3.4', rateSubject: { id: 'ticket' } }).key, 'u:ticket', '瓦片票据认出的账号优先');
 
     // ---- 覆盖值：不合法时用默认 ----
@@ -82,7 +84,7 @@ async function main() {
     assert.equal((await consume('detail', guest('198.51.100.9'), '9')).limited, false, '别的网段不受影响');
     for (const id of ['1', '2', '3']) assert.equal((await consume('detail', user('u1'), id)).limited, false, '住民额度更高');
     assert.equal((await consume('detail', user('u1'), '4')).limited, true);
-    assert.equal((await consume('detail', user('admin', 2), '99')).limited, false, '管理员不限');
+    assert.equal((await consume('detail', user('admin', 'KOMACHI'), '99')).limited, false, '管理员不限');
     assert.equal((await consume('detail', guest(), null)).limited, false, '没有计数对象时跳过去重规则');
 
     // ---- 计次规则 ----

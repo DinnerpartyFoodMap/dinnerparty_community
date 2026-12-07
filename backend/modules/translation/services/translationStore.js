@@ -1,7 +1,6 @@
 'use strict';
 
 const { subjectOf } = require('../../../http/middleware/rateLimit');
-const { getPermissionsForLevel } = require('../../admin/services/adminPermissions');
 
 const CACHE_TTL = 30 * 86400;
 const HOUR = 3600;
@@ -98,8 +97,7 @@ class TranslationStore {
     async consume(req, segments) {
         try {
             const subject = subjectOf(req);
-            // 当前账号表也使用 YUYUKO、YOUMU 和 KOMACHI 三种命名等级。
-            if (subject.exempt || getPermissionsForLevel((req.rateSubject || req.viewer || req.user)?.admin_level).length) return 0;
+            if (subject.exempt) return 0;
             const now = this.now();
             const second = Math.floor(now / 1000);
             const bucket = Math.floor(second / HOUR);

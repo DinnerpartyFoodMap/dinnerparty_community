@@ -5,6 +5,7 @@ const zlib = require('zlib');
 const { db } = require('../../../infrastructure/database');
 const { RATING_COLUMNS_SQL, isAvoidedPlace } = require('../../ratings/services/placeRatings');
 const { hasExploreTag } = require('../../ratings/services/ratingWarning');
+const { getPermissionsForLevel } = require('../../admin/services/adminPermissions');
 const { publicPlaceSql } = require('./placeVisibility');
 
 // 地图标记的分层瓦片（取代一次给出全部店名和坐标的 GET /places/markers）。说明见 ../doc/README.md#分层瓦片，
@@ -243,12 +244,12 @@ function ticketKey() {
 }
 
 function signTicket(user, now = Date.now()) {
-    const payload = Buffer.from(JSON.stringify({ u: String(user.id), a: Number(user.admin_level) || 0, e: now + TICKET_TTL_MS })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({ u: String(user.id), a: getPermissionsForLevel(user.admin_level).length ? 1 : 0, e: now + TICKET_TTL_MS })).toString('base64url');
     const mac = crypto.createHmac('sha256', ticketKey()).update(payload).digest('base64url').slice(0, 32);
     return { ticket: `${payload}.${mac}`, expires_at: now + TICKET_TTL_MS };
 }
 
-/** 票据有效时返回 { id, admin_level }，否则 null（按游客算） */
+/** 票据有效时返回 { id, admin }，否则 null（按游客算） */
 function verifyTicket(ticket, now = Date.now()) {
     const text = String(ticket || '');
     if (!text || text.length > 400) return null;
@@ -259,7 +260,7 @@ function verifyTicket(ticket, now = Date.now()) {
     try {
         const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
         if (!data || typeof data.u !== 'string' || !Number.isFinite(data.e) || data.e < now) return null;
-        return { id: data.u, admin_level: Number(data.a) || 0 };
+        return { id: data.u, admin: data.a === 1 };
     } catch (_) {
         return null;
     }
