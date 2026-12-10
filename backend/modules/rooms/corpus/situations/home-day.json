@@ -6,7 +6,7 @@
       { "id": "shelf", "fits": ["爱操心"], "action": "{a}把书架上的书按高矮排了一遍", "sound": [], "detail": ["排完又抽出一本来看"] },
       { "id": "cabinet", "fits": ["随缘"], "action": "{a}把地上的东西都塞进了柜子", "sound": ["「好了」"], "detail": ["柜门关不上了"], "say": true },
       { "id": "earphones", "fits": ["迷糊"], "action": "{a}收拾到一半翻出了上个月丢的耳机", "sound": ["「原来在这」"], "detail": ["坐下来听起了歌"] },
-      { "id": "plain", "fits": [], "minutes": [10, 20], "action": "{a}扫了一遍地", "sound": [], "detail": ["扫出来两个瓶盖"] }
+      { "id": "plain", "fits": [], "minutes": [10, 20], "action": "{a}扫了一遍地", "sound": [], "detail": ["扫出来两个瓶盖"], "say": true }
     ]
   },
   {
@@ -72,7 +72,7 @@
       { "id": "seven", "fits": ["话多"], "action": "{a}在群里连发了七条", "sound": [], "detail": ["群里没人说话了"] },
       { "id": "ok", "fits": ["话少"], "action": "{a}在群里只回了一个「好」", "sound": [], "detail": [] },
       { "id": "delete", "fits": ["社恐"], "action": "{a}打了一长段字又删掉了", "sound": [], "detail": ["发出去的是一个表情"] },
-      { "id": "plain", "fits": [], "action": "{a}回了几条消息", "sound": [], "detail": ["有一条是上周的"] },
+      { "id": "plain", "fits": [], "action": "{a}回了几条消息", "sound": [], "detail": ["有一条是上周的"], "say": true },
       { "id": "emoji-exit", "fits": ["话少"], "action": "{a}对着群聊发了个表情", "sound": [], "detail": ["有人回了个问号"] },
       { "id": "voice-again", "fits": ["吃得慢"], "action": "{a}把语音听了一遍才回", "sound": [], "detail": ["对方又发来一条"] },
       { "id": "meet-time", "fits": ["果断"], "action": "{a}跟人约了明天吃饭的时间", "sound": ["「明天」"], "detail": ["发了三个时间段"] }

@@ -49,8 +49,8 @@ function listPacks(type) {
         }));
 }
 
-function findPack(type, id) {
-    return listPacks(type).find((pack) => pack.id === id) || null;
+function findPack(type, id, packs = listPacks(type)) {
+    return packs.find((pack) => pack.id === id) || null;
 }
 
 function packPath(pack) {

@@ -151,13 +151,20 @@ export function roomNameError(value, defaultName, previousName = null) {
     return null;
 }
 
-const sameItems = (a, b) => a.length === b.length && a.every((item) => b.includes(item));
+const sameItems = (a, b) => {
+    const left = new Set(a);
+    const right = new Set(b);
+    return left.size === right.size && [...left].every((item) => right.has(item));
+};
+// 口头禅去掉首尾空白、空行，和后端保存时一样
+const sayingTexts = (list) => list.map((text) => String(text ?? '').trim()).filter(Boolean);
 
-/** 标签、问答、小习惯和角色的预设一样（不看先后顺序） */
-export function matchesRoomPreset({ tags = [], untagged = [], answers = {}, quirks = [] }, preset) {
+/** 标签、问答、小习惯、口头禅和角色的预设一样（不看先后顺序和重复） */
+export function matchesRoomPreset({ tags = [], untagged = [], answers = {}, quirks = [], sayings = [] }, preset) {
     if (!preset || untagged.length) return false;
     const asked = Object.keys(answers);
     return sameItems(tags, preset.tags || []) && sameItems(quirks, preset.quirks || [])
+        && sameItems(sayingTexts(sayings), sayingTexts(preset.sayings || []))
         && sameItems(asked, Object.keys(preset.answers || {})) && asked.every((key) => answers[key] === preset.answers[key]);
 }
 

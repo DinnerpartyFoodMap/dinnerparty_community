@@ -40,10 +40,11 @@ function canReadRoom(database, viewerId, ownerId, now = Date.now(), room) {
     return viewerId === ownerId ? isNamed(room) : canDisclose(database, room, viewerId, now);
 }
 
-function roomPerson(database, room, viewerId, sheet = JSON.parse(room.sheet), state = getCompanionState(room.user_id, database)) {
+function roomPerson(database, room, viewerId, { sheet = JSON.parse(room.sheet), state, packs } = {}) {
     const { user_id, owner_name } = room;
+    state ??= getCompanionState(user_id, database, packs);
     const { active: role } = state;
-    const pack = role === DEFAULT_COMPANION_ID ? null : findPack('companion', role);
+    const pack = role === DEFAULT_COMPANION_ID ? null : findPack('companion', role, packs);
     const nameVisible = user_id === viewerId || database.prepare(
         "SELECT 1 FROM RoomText WHERE user_id = ? AND field = 'name' AND value = ? AND status = 'visible'"
     ).get(user_id, sheet.name);

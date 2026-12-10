@@ -15,7 +15,7 @@ import { PANEL_BODY } from './roomPanel';
 
 const MAX_TAGS = 10;
 const MAX_QUIRKS = 6;
-const MAX_SAYINGS = 3;
+const MAX_SAYINGS = 6;
 
 function initialForm(me) {
     const sheet = me?.profile?.sheet || {};
@@ -58,7 +58,7 @@ function RoomQuizPager({ quiz, index, onIndex, name, answers, onAnswer }) {
 
 /**
  * 编辑性格（全屏面板）：名字、标签、20 道题（一次一题）、小习惯、口头禅、谁能看到。保存 PUT /api/rooms/me；
- * 有未保存的修改时关面板先确认。标签、题和小习惯每个角色一份，其余所有角色共用；multiRole（有额外角色）时标明。
+ * 有未保存的修改时关面板先确认。标签、题、小习惯和口头禅每个角色一份，名字和谁能看到所有角色共用；multiRole（有额外角色）时标明。
  * me.preset：当前角色的预设，和表单不同时可以换回。panel：覆盖面板的动效（iOS 原生小伙伴页底下打开时只做短渐变）。
  */
 export default function RoomSheetEditor({ open, onClose, me, backendUrl, token, onSaved, multiRole = false, panel = null }) {
@@ -171,7 +171,7 @@ export default function RoomSheetEditor({ open, onClose, me, backendUrl, token, 
             {(multiRole || preset) && <section>
                 <p className="fm-room-form__hint">{t('companion:editor.roleNote', { role: defaultName })}</p>
                 {preset && !matchesRoomPreset(form, preset) && <Button variant="secondary" size="sm" className="fm-room-editor__restore"
-                    onClick={() => patch({ tags: [...preset.tags], untagged: [], answers: { ...preset.answers }, quirks: [...preset.quirks] })}>
+                    onClick={() => patch({ tags: [...preset.tags], untagged: [], answers: { ...preset.answers }, quirks: [...preset.quirks], sayings: [...(preset.sayings || [])] })}>
                     {t('companion:editor.restorePreset', { role: defaultName })}</Button>}
             </section>}
             <section>
@@ -205,7 +205,7 @@ export default function RoomSheetEditor({ open, onClose, me, backendUrl, token, 
                 {!form.quirks.length && <p className="fm-room-form__hint">{t('companion:editor.quirksHint')}</p>}
             </section>
             <section>
-                <h3>{t('companion:editor.sayings')} {shared}</h3>
+                <h3>{t('companion:editor.sayings')} <small>{t('companion:editor.sayingsLimit')}</small></h3>
                 {form.sayings.map((text, index) => <div key={index} className="fm-room-editor__saying">
                     <TextInput value={text} maxLength={16} placeholder={t('companion:editor.sayingPlaceholder')}
                         aria-invalid={!sayingOk(text) || undefined}

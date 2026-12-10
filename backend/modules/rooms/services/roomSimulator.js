@@ -40,6 +40,8 @@ const variantKey = (situation, variant) => `${situation.id}:${variant.id}`;
 const intersects = (a, b) => a.start_min < b.end_min && b.start_min < a.end_min;
 const dayOrder = (a, b) => a.start_min - b.start_min;
 const sequence = (start, end) => Array.from({ length: Math.max(0, end - start + 1) }, (_, i) => start + i);
+const quotedSaying = (text) => `「${text}」`;
+const spokenSayings = (events) => new Set(events.filter(({ saying }) => saying).map(({ sound }) => sound));
 
 function windowEnd(window, start) {
     if (!window) return Infinity;
@@ -105,16 +107,19 @@ function addEvent(state, situation, option, start, end, outing = null) {
         && hooks.has(situation.id) && rng.chance(SETTINGS.quirkChance));
     const line = habit ? habit.hooks.get(situation.id) : variant;
     const sample = (choices, chance) => choices?.length && rng.chance(chance) ? rng.pick(choices) : null;
-    const saying = !habit && !!variant.say && sheet.sayings.length > 0 && rng.chance(SETTINGS.sayingChance);
+    const sayings = !habit && variant.say ? sheet.sayings.map(quotedSaying).filter((text) => !state.usedSayings.has(text)) : [];
+    const saying = sayings.length > 0 && rng.chance(SETTINGS.sayingChance);
     const star = outing?.reason === 'explore' && situation.step === 'eat' ? 'explore'
         : !habit && variant.rare ? 'rare' : null;
     if (habit) state.usedQuirks.add(habit.quirk.id);
     else state.used.add(variantKey(situation, variant));
+    const sound = saying ? rng.pick(sayings) : sample(line.sound, SETTINGS.soundChance);
+    if (saying) state.usedSayings.add(sound);
     state.events.push({
         ...placement({ type: outing ? 'outing' : 'home', start, end, outing, meetId: outing?.meet_id ?? null }),
         sid: situation.id, vid: habit ? null : variant.id, quirk: habit?.quirk.id ?? null,
         icon: line.icon ?? situation.icon, action: line.action,
-        sound: saying ? `「${rng.pick(sheet.sayings)}」` : sample(line.sound, SETTINGS.soundChance),
+        sound,
         detail: sample(line.detail, SETTINGS.detailChance), saying, star
     });
 }
@@ -210,13 +215,9 @@ function outingSteps(state, outing, situations, before, after, weekend) {
     return result.every(({ options }) => options.length) ? result : null;
 }
 
-function addContinuingOutings(state, situations, continuing) {
-    for (const { event, outing } of continuing) {
+function addContinuingOutings(state, continuing) {
+    for (const { event, outing, situation, options } of continuing) {
         const { sid, vid, start_min: start, end_min: end, quirk } = event;
-        const situation = situations.find(({ id }) => id === sid);
-        const options = situation && outing ? timingOptions(state, situation, start, end, {
-            place: outing.place, exact: end - start, stretch: situation.step === 'eat'
-        }) : [];
         const option = pickVariant(state, situation, options);
         if (option) {
             addEvent(state, situation, option, start, end, outing);
@@ -420,12 +421,22 @@ function simulateDay({ userId, day, sheet, outings = [], meets = [], recent = []
         return quirk ? [{ quirk, hooks: new Map(quirk.hooks.map((hook) => [hook.situation, hook])) }] : [];
     });
     const usedKeys = (events) => events.filter(({ vid }) => vid != null).map(({ sid, vid }) => `${sid}:${vid}`);
+    const continuingSteps = continuing.map(({ event, outing }) => {
+        const { sid, start_min: start, end_min: end } = event;
+        const situation = corpus.situations.find(({ id }) => id === sid);
+        const options = situation && outing ? timingOptions({ sheet }, situation, start, end, {
+            place: outing.place, exact: end - start, stretch: situation.step === 'eat'
+        }) : [];
+        return { event, outing, situation, options };
+    });
+    const preservedSteps = continuingSteps.filter(({ options }) => !options.length).map(({ event }) => event);
     const state = { rng, sheet, fromMin, occupiedUntil, recent: new Set(recent), quirks, events: [...locked],
+        usedSayings: spokenSayings([...locked, ...preservedSteps]),
         used: new Set(usedKeys(locked)), usedQuirks: new Set(locked.map(({ quirk }) => quirk).filter(Boolean)) };
     const nextDay = new Date(Date.parse(day) + DAY_MS).toISOString().slice(0, 10);
     const nextWake = DAY_MINUTES + awakeWindow({ userId, day: nextDay, sheet }).wake_min;
     addAnchors(state, corpus.situations, wake_min, sleep_min, nextWake);
-    addContinuingOutings(state, corpus.situations, continuing);
+    addContinuingOutings(state, continuingSteps);
     addOutingsAndMeets(state, corpus, outings, meets, wake_min, sleep_min, weekend);
     const home = corpus.situations.filter((situation) => situation.scene === 'home' && !situation.anchor
         && applies(situation, weekend) && (situation.chance == null || rng.chance(situation.chance)));
@@ -459,10 +470,10 @@ function forSharedTable(situation) {
     return variants.length ? { ...situation, variants } : situation;
 }
 
-function soloMeal({ userId, day, sheet, event, place, corpus, shared = false }) {
+function soloMeal({ userId, day, sheet, event, place, corpus, shared = false, usedSayings = new Set() }) {
     const { start_min: start, end_min: end } = event;
     const state = { rng: createRng(userId, day, start, 'room-table-fallback-v1'), sheet, quirks: [],
-        used: new Set(), recent: new Set(), events: [] };
+        used: new Set(), recent: new Set(), events: [], usedSayings };
     const adapt = shared ? forSharedTable : (situation) => situation;
     const order = adapt(corpus.situations.find(({ step }) => step === 'order'));
     const eat = adapt(corpus.situations.find(({ step, axis }) => step === 'eat' && (axis ?? null) === place.axis));
@@ -482,4 +493,4 @@ function soloMeal({ userId, day, sheet, event, place, corpus, shared = false }) 
 /** 在家吃晚饭的时段：写着正在吃晚饭的隔空剧情排在这里，当天的晚饭就是这段 */
 const DINNER_WINDOW = Object.freeze([...SETTINGS.mealWindows[1]]);
 
-module.exports = { awakeWindow, simulateDay, renderEvent, longestIdle, soloMeal, DINNER_WINDOW };
+module.exports = { awakeWindow, simulateDay, renderEvent, longestIdle, soloMeal, quotedSaying, spokenSayings, DINNER_WINDOW };

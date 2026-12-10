@@ -37,20 +37,20 @@ function isoTime(value) {
     return Number.isFinite(time) ? new Date(time).toISOString() : null;
 }
 
-function activeCompanion(userId, database) {
+function activeCompanion(userId, database, packs) {
     const ownedSelection = database.prepare(`SELECT s.companion_id FROM CompanionSelection s
         JOIN UserCompanion c ON c.user_id=s.user_id AND c.companion_id=s.companion_id
         WHERE s.user_id=?`).get(userId);
     const id = ownedSelection?.companion_id;
-    return id && findPack('companion', id) ? id : DEFAULT_COMPANION_ID;
+    return id && findPack('companion', id, packs) ? id : DEFAULT_COMPANION_ID;
 }
 
 /**
  * 当前角色与饱食度。fed_at：上次投喂（ISO，没喂过为 null）；adopted_at：领养时间，内置角色为注册时间、
  * 额外角色为兑换时间（底栏小伙伴从没喂过时按它算饿不饿）。只返回给本人。
  */
-function getCompanionState(userId, database = db._raw) {
-    const active = activeCompanion(userId, database);
+function getCompanionState(userId, database = db._raw, packs) {
+    const active = activeCompanion(userId, database, packs);
     const row = database.prepare('SELECT satiety, fed_at_ms FROM CompanionSatiety WHERE user_id=? AND companion_id=?').get(userId, active);
     const adopted = active === DEFAULT_COMPANION_ID
         ? database.prepare('SELECT created_time AS time FROM User WHERE id=?').get(userId)?.time

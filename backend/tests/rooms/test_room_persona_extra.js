@@ -25,8 +25,9 @@ const ai = require('../../infrastructure/aiClients');
 const { beijingClock } = require('../../infrastructure/beijingClock');
 const { setActiveCompanion } = require('../../modules/skins/services/companionState');
 const { loadCorpus } = require('../../modules/rooms/services/roomCorpus');
-const { getMe, nameRoom, saveProfile } = require('../../modules/rooms/services/roomProfile');
+const { getMe, nameRoom, saveProfile, clearTexts } = require('../../modules/rooms/services/roomProfile');
 const { getDay, readDay } = require('../../modules/rooms/services/roomDay');
+const { readTexts, enqueueTextChecks, resumeTextChecks } = require('../../modules/rooms/services/roomTextCheck');
 const { hashSheet } = require('../../modules/rooms/services/roomPersona');
 const { defaultQuirks } = require('../../modules/rooms/services/roomTraits');
 
@@ -53,7 +54,7 @@ const options = (entry) => entry.variants.filter(({ rare }) => !rare);
 const opt1 = options(q1)[0].id;
 const opt1b = options(q1)[1].id;
 const opt2 = options(q2)[0].id;
-const owlPreset = { tags: [T1, T2], answers: { [q1.id]: opt1, [q2.id]: opt2 }, quirks: [quirks[0], quirks[1]] };
+const owlPreset = { tags: [T1, T2], answers: { [q1.id]: opt1, [q2.id]: opt2 }, quirks: [quirks[0], quirks[1]], sayings: [] };
 
 const tokens = {};
 const ids = {};
@@ -153,7 +154,7 @@ async function main() {
         assert.equal(res.body.role, owl);
         assert.equal(res.body.default_name, '猫头鹰');
         assert.deepEqual(res.body.preset, { name: '猫头鹰', ...owlPreset });
-        assert.deepEqual(Object.keys(res.body.preset).sort(), ['answers', 'name', 'quirks', 'tags']);
+        assert.deepEqual(Object.keys(res.body.preset).sort(), ['answers', 'name', 'quirks', 'sayings', 'tags']);
         assert.deepEqual(res.body.profile.sheet, {
             name: '', tags: owlPreset.tags, untagged: [], answers: owlPreset.answers, quirks: owlPreset.quirks, sayings: []
         });
@@ -259,7 +260,7 @@ async function main() {
         catalog(owlPack, wrenPack, ravenPack);
     });
 
-    await test('来回切换：各角色自定义独立，名字/口头禅/可见范围跟着走', async () => {
+    await test('来回切换：各角色自定义口头禅独立，名字和可见范围共用', async () => {
         select('separate', owl);
         await postName('separate', { name: '共用', visibility: 'residents', meets: 1, city: null });
         const owlSheet = { name: '共用', tags: [T1], untagged: [], answers: {}, quirks: [quirks[0]], sayings: ['开饭'] };
@@ -272,17 +273,17 @@ async function main() {
         assert.equal((await put('separate', { role: wren, sheet: wrenSheet, visibility: 'residents', meets: 1, city: null })).status, 200);
 
         select('separate', builtin);
-        const topSheet = { name: '共用', tags: [T3], untagged: [], answers: {}, quirks: [quirks[2]], sayings: ['好吃'] };
+        const topSheet = { name: '共用', tags: [T3], untagged: [], answers: {}, quirks: [quirks[2]], sayings: ['再来'] };
         assert.equal((await put('separate', { role: builtin, sheet: topSheet, visibility: 'residents', meets: 1, city: null })).status, 200);
 
-        for (const [role, tags, quirkList] of [[owl, [T1], [quirks[0]]], [wren, [T2], quirks.slice(0, 6)], [builtin, [T3], [quirks[2]]]]) {
+        for (const [role, expected] of [[owl, owlSheet], [wren, wrenSheet], [builtin, topSheet]]) {
             select('separate', role);
             const res = await meAt('separate', MIDDAY);
             assert.equal(res.role, role);
-            assert.deepEqual(res.profile.sheet.tags, tags, `${role} 的标签`);
-            assert.deepEqual(res.profile.sheet.quirks, quirkList, `${role} 的小习惯`);
+            assert.deepEqual(res.profile.sheet.tags, expected.tags, `${role} 的标签`);
+            assert.deepEqual(res.profile.sheet.quirks, expected.quirks, `${role} 的小习惯`);
             assert.equal(res.profile.sheet.name, '共用');
-            assert.deepEqual(res.profile.sheet.sayings, ['好吃'], '口头禅所有角色共用');
+            assert.deepEqual(res.profile.sheet.sayings, expected.sayings, `${role} 的口头禅`);
         }
         const saved = stored('separate');
         assert.deepEqual(Object.keys(saved.roles).sort(), [owl, wren].sort());
@@ -524,7 +525,7 @@ async function main() {
         assert.equal(res.status, 200);
         const preset = res.body.preset;
         assert.equal(preset.name, '乌鸦');
-        assert.deepEqual(Object.keys(preset).sort(), ['answers', 'name', 'quirks', 'tags']);
+        assert.deepEqual(Object.keys(preset).sort(), ['answers', 'name', 'quirks', 'sayings', 'tags']);
         assert.ok(preset.tags.length <= 10);
         assert.equal(new Set(preset.tags).size, preset.tags.length, '去掉重复');
         assert.ok(preset.tags.every((tag) => allTags.includes(tag)), '去掉语料里没有的');
@@ -569,7 +570,8 @@ async function main() {
         const cleared = await api(`/admin/rooms/texts/clear-texts`, { method: 'POST', who: 'admin' });
         assert.deepEqual([cleared.status, cleared.body], [200, { ok: true }]);
         const after = stored('texts');
-        assert.deepEqual(after.roles, before.roles, '各角色的性格保留');
+        assert.deepEqual(after.roles, Object.fromEntries(Object.entries(before.roles)
+            .map(([role, { sayings, ...traits }]) => [role, traits])), '各角色只移除口头禅');
         assert.deepEqual(after.sayings, []);
         assert.equal(after.name, '小夜');
         assert.deepEqual(after.inferred, before.inferred);
@@ -585,6 +587,150 @@ async function main() {
         assert.equal(visit.owner.name, '猫头鹰', '清空后访客看到当前角色默认名');
         assert.equal((await api(`/admin/rooms/plain/clear-texts`, { method: 'POST', who: 'admin' })).status, 404, '未入住');
         assert.ok(sql.prepare("SELECT COUNT(*) AS n FROM AdminAudit WHERE action = 'room-clear-texts' AND target_user_id = 'texts'").get().n >= 1);
+    });
+
+    await test('口头禅审核：预设即时公开，自填按角色保留结果，补录接纳新预设', async () => {
+        const id = 'saying-moderation';
+        addUser(id);
+        const withSayings = (sayings) => pack(owl, owlPack.name, { ...owlPreset, sayings });
+        const setPresets = (sayings) => catalog(withSayings(sayings), wrenPack, ravenPack);
+        const priorDay = '2026-11-19';
+        const dayView = (viewerId) => getDay(sql, { viewerId, ownerId: id, day: priorDay, now: MIDDAY });
+        const textRows = () => sql.prepare("SELECT value, status FROM RoomText WHERE user_id = ? AND field LIKE 'saying:%' ORDER BY value").all(id);
+        const baseline = ['好天气', '走走吧'];
+        const calls = [];
+        const originalConfig = ai.hasDeepseekConfiguration;
+        const originalComplete = ai.completeDeepseekJson;
+        ai.hasDeepseekConfiguration = () => true;
+        ai.completeDeepseekJson = async ({ user }) => {
+            const { text } = JSON.parse(user);
+            calls.push(text);
+            return { flagged: text === '审核甲', confidence: 1, reason: 'insult' };
+        };
+        try {
+            setPresets(baseline);
+            select(id, owl);
+            await nameRoom(sql, id, { name: '白露', role: owl }, { now: at('2026-11-18', '08:00') });
+            process.env.ROOM_TEXT_CHECK = 'true';
+            const fresh = await meAt(id, MIDDAY);
+            assert.deepEqual(fresh.profile.sheet.sayings, baseline);
+            assert.deepEqual(fresh.texts.sayings, baseline.map((text) => ({ text, status: 'visible', reason: null })));
+            assert.deepEqual(textRows(), []);
+            assert.deepEqual(calls, []);
+
+            dayView(id);
+            const events = JSON.parse(readDay(sql, id, priorDay).events);
+            for (const [index, text] of ['好天气', '审核甲', '审核乙'].entries()) {
+                Object.assign(events[index], { sound: `「${text}」`, saying: true });
+            }
+            sql.prepare('UPDATE RoomDay SET events = ? WHERE user_id = ? AND day = ?').run(JSON.stringify(events), id, priorDay);
+            const sounds = (viewer) => dayView(viewer).events.filter(({ saying }) => saying).map(({ sound }) => sound);
+            assert.ok(sounds('dayViewer').includes('「好天气」'));
+            setPresets(['好天气', '出门啦']);
+            const updated = (await meAt(id, MIDDAY)).profile.sheet;
+            assert.deepEqual(updated.sayings, ['好天气', '出门啦']);
+            assert.deepEqual(textRows(), []);
+
+            const topHash = row(id).sheet_hash;
+            const answerOnly = { ...updated, answers: { ...updated.answers, [q1.id]: opt1b } };
+            saveProfile(sql, id, { role: owl, sheet: answerOnly }, { now: MIDDAY });
+            assert.deepEqual(textRows().map(({ status }) => status), ['visible', 'visible']);
+            const edited = { ...answerOnly, sayings: ['好天气', '审核甲', '审核乙'] };
+            saveProfile(sql, id, { role: owl, sheet: edited }, { now: MIDDAY });
+            assert.equal(row(id).sheet_hash, topHash);
+            assert.deepEqual(stored(id).sayings, []);
+            assert.deepEqual(readTexts(sql, id, edited).sayings.map(({ status }) => status), ['visible', 'checking', 'checking']);
+            assert.ok(sounds(id).includes('「审核乙」'));
+            assert.ok(!sounds('dayViewer').includes('「审核乙」'));
+            // 让另一角色登记这句，验证已经排队的口头禅也直接通过。
+            catalog(withSayings(['好天气', '出门啦']), wrenPack, pack(raven, ravenPack.name, { sayings: ['审核乙'] }));
+            await enqueueTextChecks(sql, id);
+            assert.deepEqual(calls, ['审核甲']);
+            assert.ok(!sounds('dayViewer').includes('「审核甲」'));
+            assert.ok(sounds('dayViewer').includes('「审核乙」'));
+
+            select(id, builtin);
+            assert.ok(sounds('dayViewer').includes('「好天气」'), '切到内置角色仍展示已发生的预设台词');
+            const builtinCard = (await meAt(id, MIDDAY)).profile.sheet;
+            saveProfile(sql, id, { role: builtin, sheet: { ...builtinCard, sayings: ['内置一条'] } }, { now: MIDDAY });
+            await enqueueTextChecks(sql, id);
+            select(id, owl);
+            assert.deepEqual((await meAt(id, MIDDAY)).profile.sheet, edited);
+            assert.equal(textRows().find(({ value }) => value === '审核甲').status, 'self_only');
+            assert.deepEqual(calls, ['审核甲', '内置一条']);
+
+            setPresets(['审核甲', '好天气']);
+            sql.prepare("DELETE FROM RoomText WHERE user_id = ? AND field = 'saying:好天气'").run(id);
+            await resumeTextChecks(sql, MIDDAY);
+            assert.deepEqual(calls, ['审核甲', '内置一条']);
+            assert.equal(textRows().find(({ value }) => value === '审核甲').status, 'visible');
+            setPresets(['出门啦']);
+            await resumeTextChecks(sql, MIDDAY);
+            assert.ok((await meAt(id, MIDDAY)).texts.sayings.every(({ status }) => status === 'visible'));
+            assert.ok(sounds('dayViewer').includes('「好天气」'), '从清单移除后已保存的审核结果仍公开');
+            assert.deepEqual(calls, ['审核甲', '内置一条']);
+        } finally {
+            await enqueueTextChecks(sql, id);
+            process.env.ROOM_TEXT_CHECK = 'false';
+            ai.hasDeepseekConfiguration = originalConfig;
+            ai.completeDeepseekJson = originalComplete;
+            catalog(owlPack, wrenPack, ravenPack);
+        }
+    });
+
+    await test('旧卡、文本额度及清空：角色回退、零额度恢复预设、下架覆盖保留', async () => {
+        const id = 'saying-clear';
+        addUser(id);
+        const presetSayings = ['好天气', '走走吧'];
+        const currentPreset = { ...owlPreset, quirks: [], sayings: presetSayings };
+        const currentPack = pack(owl, owlPack.name, currentPreset);
+        const write = (role, sheet) => saveProfile(sql, id, { role, sheet }, { now: MIDDAY });
+        try {
+            catalog(currentPack, wrenPack, ravenPack);
+            const named = await nameRoom(sql, id, { name: '小望' }, { now: at(DAY, '06:00') });
+            const builtinCard = { ...named.profile.sheet, sayings: ['饭点到'] };
+            write(builtin, builtinCard);
+            select(id, wren);
+            assert.deepEqual((await meAt(id, MIDDAY)).profile.sheet, builtinCard);
+            const legacy = stored(id);
+            const legacyTraits = { tags: [...currentPreset.tags], untagged: [], answers: currentPreset.answers, quirks: [] };
+            legacy.roles = { [owl]: legacyTraits, [wren]: legacyTraits, delisted: { ...legacyTraits, sayings: ['旧词'] } };
+            sql.prepare('UPDATE RoomProfile SET sheet = ? WHERE user_id = ?').run(JSON.stringify(legacy), id);
+            assert.deepEqual((await meAt(id, MIDDAY)).profile.sheet.sayings, builtinCard.sayings);
+            select(id, owl);
+            const card = (await meAt(id, MIDDAY)).profile.sheet;
+            assert.deepEqual(card.sayings, presetSayings);
+            write(owl, { ...card, sayings: ['自填'] });
+            assert.deepEqual(stored(id).roles.wren, legacyTraits, '保存当前角色不变更另一角色的旧卡');
+            assert.deepEqual(stored(id).roles.owl.quirks, [], '只改口头禅时保留预设的空小习惯');
+            sql.prepare('UPDATE RoomTextQuota SET count = 10 WHERE user_id = ? AND day = ?').run(id, DAY);
+            assert.throws(() => write(owl, { ...card, name: '新望' }), { code: 'room_text_limit' });
+            const restored = write(owl, { ...card, sayings: [...presetSayings].reverse() });
+            assert.equal(restored.text_saves_left, 0);
+            assert.deepEqual(restored.profile.sheet.sayings, presetSayings);
+            assert.ok(!Object.hasOwn(stored(id).roles, owl));
+            assert.throws(() => write(owl, { ...card, name: '新望' }), { code: 'room_text_limit' });
+
+            sql.prepare('UPDATE RoomTextQuota SET count = 0 WHERE user_id = ? AND day = ?').run(id, DAY);
+            write(owl, { ...card, sayings: ['只改这一句'] });
+            const read = (now) => getDay(sql, { viewerId: id, ownerId: id, day: DAY, now });
+            read(MIDDAY);
+            clearTexts(sql, id, MIDDAY + 60_000);
+            const cleared = stored(id);
+            assert.deepEqual(cleared.sayings, []);
+            assert.deepEqual(cleared.roles, { [wren]: legacyTraits, delisted: legacyTraits });
+            assert.equal(sql.prepare("SELECT count(*) AS n FROM RoomText WHERE user_id = ? AND field LIKE 'saying:%'").get(id).n, 0);
+            const snap = readDay(sql, id, DAY);
+            read(MIDDAY + 120_000);
+            read(MIDDAY + 180_000);
+            assert.deepEqual(readDay(sql, id, DAY), snap);
+            catalog(pack(owl, owlPack.name, { ...currentPreset, sayings: ['再见啦'] }), wrenPack, ravenPack);
+            assert.deepEqual((await meAt(id, MIDDAY)).profile.sheet.sayings, ['再见啦']);
+            select(id, wren);
+            assert.deepEqual((await meAt(id, MIDDAY)).profile.sheet.sayings, []);
+        } finally {
+            catalog(owlPack, wrenPack, ravenPack);
+        }
     });
 
     const failed = results.filter((result) => !result.ok);

@@ -1,11 +1,12 @@
 const { beijingClock, dayAt, daysBefore, currentMinute } = require('../../../infrastructure/beijingClock');
 const { getCompanionState } = require('../../skins/services/companionState');
+const { listPacks } = require('../../skins/services/resourcePacks');
 const { publicPlaceSql } = require('../../places/services/placeVisibility');
 const { storedClasses } = require('../../preferences/services/tasteAxes');
-const { awakeWindow, simulateDay, renderEvent, soloMeal } = require('./roomSimulator');
+const { awakeWindow, simulateDay, renderEvent, soloMeal, quotedSaying, spokenSayings } = require('./roomSimulator');
 const { loadOutingContext, planSoloOutings, outingPlace, recentPlaceIds } = require('./roomOutings');
 const { loadCorpus } = require('./roomCorpus');
-const { rolePreset, effectivePersona } = require('./roomPersona');
+const { rolePreset, allPresetSayings, effectivePersona } = require('./roomPersona');
 const { renderMeet, renderMeetText, isDinnerMeet } = require('./roomScripts');
 const { RoomError, roomNotFound } = require('./roomErrors');
 const { canReadRoom, canDisclose, readRoom, isNamed, isPaused, roomPerson, markVisit } = require('./roomAccess');
@@ -125,7 +126,7 @@ function refreshToday(database, { userId, profile, sheet, sheetHash, clock, now,
     if (stored) generateDay(database, { userId, day: clock.day, profile, sheet, sheetHash, clock, now, corpus, stored });
 }
 
-function friendsOf(database, ownerId, now) {
+function friendsOf(database, ownerId, now, packs) {
     const bonds = database.prepare(`SELECT CASE WHEN user_low = ? THEN user_high ELSE user_low END AS partner, score
         FROM RoomBond WHERE (user_low = ? OR user_high = ?) AND score >= 4
         ORDER BY score DESC, partner`).all(ownerId, ownerId, ownerId);
@@ -133,19 +134,21 @@ function friendsOf(database, ownerId, now) {
     for (const { partner, score } of bonds) {
         const room = readRoom(database, partner);
         if (!canDisclose(database, room, ownerId, now)) continue;
-        const { user_id, name, avatar } = roomPerson(database, room, ownerId);
+        const { user_id, name, avatar } = roomPerson(database, room, ownerId, { packs });
         friends.push({ user_id, name, avatar, level: bondLevel(score) });
         if (friends.length === 3) break;
     }
     return friends;
 }
 
-function presentation(database, { viewerId, ownerId, person, now, corpus }) {
+function presentation(database, { viewerId, ownerId, person, now, corpus, packs }) {
     const people = new Map([[ownerId, person]]);
     const anchors = new Map(corpus.situations.filter(({ anchor }) => anchor).map(({ id, anchor }) => [id, anchor]));
-    const sayings = viewerId === ownerId ? null : new Set(database.prepare(`SELECT value FROM RoomText
-        WHERE user_id = ? AND status = 'visible' AND substr(field, 1, 7) = 'saying:'`)
-        .all(ownerId).map(({ value }) => `「${value}」`));
+    const sayings = viewerId === ownerId ? null : new Set([
+        ...[...allPresetSayings(packs)].map(quotedSaying),
+        ...database.prepare(`SELECT value FROM RoomText WHERE user_id = ? AND status = 'visible' AND substr(field, 1, 7) = 'saying:'`)
+            .all(ownerId).map(({ value }) => quotedSaying(value))
+    ]);
     const meetings = new Map();
     const readMeeting = database.prepare('SELECT * FROM RoomMeet WHERE id = ?');
     const readPlace = database.prepare(`SELECT id, name, description, category FROM Place p WHERE p.id = ? AND ${publicPlaceSql('p')}`);
@@ -159,7 +162,7 @@ function presentation(database, { viewerId, ownerId, person, now, corpus }) {
             const room = readRoom(database, partnerId);
             if ((meet.place_id == null || place?.id === meet.place_id) && canDisclose(database, room, ownerId, now)
                 && (viewerId === ownerId || canDisclose(database, room, viewerId, now))) {
-                const partner = roomPerson(database, room, viewerId);
+                const partner = roomPerson(database, room, viewerId, { packs });
                 const sameName = person.name === partner.name;
                 const name = (entry) => sameName ? `${entry.owner_name}的${entry.name}` : entry.name;
                 const x = meet.x_user === ownerId ? name(person) : name(partner);
@@ -199,6 +202,7 @@ function presentation(database, { viewerId, ownerId, person, now, corpus }) {
 
 function expandTimeline(database, events, { day, ownerId, sheet, corpus, view }) {
     let classes;
+    const usedSayings = spokenSayings(events);
     return events.flatMap((event) => {
         const row = event.place_id == null ? null : view.placeRow(event.place_id);
         if (event.place_id != null && !row) return [];
@@ -208,7 +212,7 @@ function expandTimeline(database, events, { day, ownerId, sheet, corpus, view })
         const meal = (window, group) => {
             classes ??= storedClasses(database);
             return soloMeal({ userId: ownerId, day, sheet, event: { ...event, ...window }, place: outingPlace(row, classes.get(row.id)),
-                corpus, shared: !!group }).map((fallback) => ({ event: view.solo(fallback, place, group) }));
+                corpus, shared: !!group, usedSayings }).map((fallback) => ({ event: view.solo(fallback, place, group) }));
         };
         if (story?.beats.length) {
             const beats = story.beats.map((beat) => ({ event: story.render(beat), story, template: beat }));
@@ -262,9 +266,10 @@ function getDay(database, { viewerId, ownerId, day, now = Date.now() }) {
         if (!own && !canReadRoom(database, viewerId, ownerId, now, profile)) throw roomNotFound();
         if (!isNamed(profile)) return { named: false };
         const corpus = loadCorpus();
-        const state = getCompanionState(ownerId, database);
+        const packs = listPacks('companion');
+        const state = getCompanionState(ownerId, database, packs);
         const { sheet, sheetHash } = effectivePersona(JSON.parse(profile.sheet), profile.sheet_hash, state.active,
-            rolePreset(state.active, corpus));
+            rolePreset(state.active, corpus, packs));
         const yesterday = daysBefore(clock.day, 1);
         const minute = currentMinute(clock);
         const today = readDay(database, ownerId, clock.day);
@@ -279,7 +284,7 @@ function getDay(database, { viewerId, ownerId, day, now = Date.now() }) {
         }
         const isToday = day === clock.day || overnight && day === yesterday;
         const paused = isPaused(profile.map_settings);
-        const person = roomPerson(database, profile, viewerId, sheet, state);
+        const person = roomPerson(database, profile, viewerId, { sheet, state, packs });
         const quirks = sheet.quirks.flatMap((id) => {
             const quirk = corpus.quirks.find((entry) => entry.id === id);
             return quirk ? [{ id, name: quirk.name }] : [];
@@ -287,7 +292,7 @@ function getDay(database, { viewerId, ownerId, day, now = Date.now() }) {
         markVisit(database, ownerId, own, now);
         const score = own ? null : readBond(database, viewerId, ownerId);
         const owner = { ...person, tags: sheet.tags, quirks, ...(own
-            ? { satiety: state.satiety, friends: friendsOf(database, ownerId, now) }
+            ? { satiety: state.satiety, friends: friendsOf(database, ownerId, now, packs) }
             : { bond_level: score == null ? null : bondLevel(score) }) };
         const response = { named: true, paused, day, is_today: isToday, first_day: profile.named_day, next_at: null,
             owner, events: [], people: [person] };
@@ -296,7 +301,7 @@ function getDay(database, { viewerId, ownerId, day, now = Date.now() }) {
         const templates = !stored || isToday && (stored.sheet_hash !== sheetHash || stored.city !== profile.city)
             ? generateDay(database, { userId: ownerId, day, profile, sheet, sheetHash, clock, now, corpus, stored })
             : JSON.parse(stored.events);
-        const view = presentation(database, { viewerId, ownerId, now, person, corpus });
+        const view = presentation(database, { viewerId, ownerId, now, person, corpus, packs });
         const expanded = expandTimeline(database, templates, { day, ownerId, sheet, corpus, view });
         const at = isToday ? minute + (day === yesterday ? 1440 : 0) : Infinity;
         const started = expanded.filter(({ event }) => event.start_min <= at);
@@ -335,8 +340,9 @@ function getMoments(database, { viewerId, ownerId, before, now = Date.now() }) {
         ${cursor ? 'AND (m.day, m.t, m.id) < (?, ?, ?)' : ''}
         ORDER BY m.${MOMENT_ORDER}`)
         .all(ownerId, clock.day, clock.day, currentMinute(clock), ...(cursor ? [cursor.day, cursor.t, cursor.id] : []));
-    const person = roomPerson(database, profile, viewerId);
-    const view = presentation(database, { viewerId, ownerId, person, now, corpus: loadCorpus() });
+    const packs = listPacks('companion');
+    const person = roomPerson(database, profile, viewerId, { packs });
+    const view = presentation(database, { viewerId, ownerId, person, now, corpus: loadCorpus(), packs });
     const moments = [];
     for (const { id, day, t, kind, event, meet_id, place_id, place_name } of rows) {
         const place = place_id == null ? null : { id: place_id, name: place_name };

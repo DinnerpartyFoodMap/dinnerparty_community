@@ -1,7 +1,7 @@
 // 观察屋单日模拟：作息、时间线、出门、在家吃饭、权重、小习惯和星标（RM-03/04/05/20/21）。
 const assert = require('node:assert/strict');
 const { loadCorpus } = require('../../modules/rooms/services/roomCorpus');
-const { awakeWindow, simulateDay, renderEvent } = require('../../modules/rooms/services/roomSimulator');
+const { awakeWindow, simulateDay, renderEvent, soloMeal, spokenSayings } = require('../../modules/rooms/services/roomSimulator');
 
 const corpus = loadCorpus();
 const byId = new Map(corpus.situations.map((situation) => [situation.id, situation]));
@@ -537,6 +537,8 @@ test('口头禅：只出现在 say 做法上，没有口头禅时不出现', () 
         { id: 'say', fits: [], say: true, action: '{a}说了一句', sound: [], detail: [] },
         plain
     ]);
+    testCorpus.situations = testCorpus.situations.map((situation) => situation.anchor
+        ? { ...situation, variants: situation.variants.map((variant) => ({ ...variant, say: false })) } : situation);
     let seen = 0;
     for (let index = 0; index < 500; index += 1) {
         const result = simulateDay({
@@ -559,6 +561,43 @@ test('口头禅：只出现在 say 做法上，没有口头禅时不出现', () 
         });
         assert.ok(result.events.every((event) => event.saying === false));
     }
+});
+
+test('口头禅：同一天内去重，计算已锁定台词，耗尽后抽原声', () => {
+    const variant = { ...plain, say: true, sound: ['原声'] };
+    const testCorpus = tinyCorpus([variant]);
+    const home = testCorpus.situations.at(-1);
+    testCorpus.situations.push(...Array.from({ length: 10 }, (_, i) => ({ ...home, id: `home.test-${i}` })));
+    const locked = [{ start_min: 650, end_min: 660, saying: true, sound: '「好耶」' }];
+    let originalSounds = 0;
+    for (const sayings of [['好耶'], ['好耶', '走']]) {
+        for (let index = 0; index < 100; index += 1) {
+            const { events } = simulateDay({ userId: 'daily-saying', day: dayAt(index), sheet: sheet({ sayings }),
+                corpus: testCorpus, locked, fromMin: 660 });
+            assert.equal(events.filter(({ sound, saying }) => saying && sound === '「好耶」').length, 1);
+            assert.ok(events.filter(({ saying }) => saying).length <= sayings.length);
+            originalSounds += events.filter(({ sound }) => sound === '原声').length;
+        }
+    }
+    assert.ok(originalSounds > 0);
+});
+
+test('口头禅：拼桌补段和降级独食共用当天已说记录', () => {
+    const variants = [{ ...plain, say: true, sound: ['原声'] }];
+    const testCorpus = { situations: ['order', 'eat'].map((step) => ({ id: `outing.${step}`, step, minutes: [5, 15], variants })) };
+    let spoken = 0;
+    for (let index = 0; index < 100; index += 1) {
+        const usedSayings = spokenSayings([{ saying: true, sound: '「好耶」' }]);
+        const args = { userId: 'solo-saying', day: dayAt(index), sheet: sheet({ sayings: ['好耶', '走'] }),
+            place: { id: 1, axis: null }, corpus: testCorpus, usedSayings };
+        const first = soloMeal({ ...args, event: { start_min: 700, end_min: 720 }, shared: true });
+        const second = soloMeal({ ...args, event: { start_min: 1050, end_min: 1070 } });
+        assert.equal(first.length + second.length, 4);
+        const lines = [...first, ...second].filter(({ saying }) => saying).map(({ sound }) => sound);
+        assert.ok(lines.length <= 1 && lines.every((sound) => sound === '「走」'));
+        spoken += lines.length;
+    }
+    assert.ok(spoken > 0);
 });
 
 test('星标：稀有做法标 rare，探索 eat 标 explore，合计不超过 2 条', () => {

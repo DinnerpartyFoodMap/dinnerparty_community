@@ -45,7 +45,7 @@ const quirks = corpus.quirks.map(({ id }) => id);
 const [q1, q2] = corpus.situations.filter(({ quiz }) => quiz != null);
 const options1 = q1.variants.filter(({ rare }) => !rare).map(({ id }) => id);
 const preset = { tags: ['夜猫子', '爱看书'], answers: { [q1.id]: options1[0],
-    [q2.id]: q2.variants.find(({ rare }) => !rare).id }, quirks: quirks.slice(0, 2) };
+    [q2.id]: q2.variants.find(({ rare }) => !rare).id }, quirks: quirks.slice(0, 2), sayings: [] };
 const row = (id) => sql.prepare('SELECT * FROM RoomProfile WHERE user_id = ?').get(id);
 const stored = (id) => JSON.parse(row(id).sheet);
 const me = (id, now = midday) => getMe(sql, id, { now });
@@ -113,11 +113,11 @@ async function main() {
     const changedTop = { ...beforeSheet, tags: ['宅'], sayings: ['开饭'] };
     save('existing', changedTop, builtin);
     select('existing', role);
-    assert.deepEqual((await me('existing')).profile.sheet, { ...changed, sayings: changedTop.sayings });
+    assert.deepEqual((await me('existing')).profile.sheet, changed);
 
     save('existing', { ...(await me('existing')).profile.sheet, name: '月饼' });
     assert.throws(() => save('existing', { ...changed, name: owlPack.name }, role), { code: 'room_invalid' });
-    const reordered = { ...changed, ...preset, name: '月饼', sayings: changedTop.sayings,
+    const reordered = { ...changed, ...preset, name: '月饼',
         tags: [...preset.tags].reverse(), quirks: [...preset.quirks].reverse(),
         answers: Object.fromEntries(Object.entries(preset.answers).reverse()) };
     save('existing', reordered, role);
@@ -125,7 +125,7 @@ async function main() {
     save('existing', { ...(await me('existing')).profile.sheet, name: '小饼' }, role);
     assert.equal(Object.hasOwn(stored('existing').roles, role), false);
 
-    const emptyPreset = { tags: ['爱睡觉'], answers: {}, quirks: [] };
+    const emptyPreset = { tags: ['爱睡觉'], answers: {}, quirks: [], sayings: [] };
     catalog(pack(role, owlPack.name, emptyPreset), barePack);
     const empty = (await me('existing')).profile.sheet;
     assert.deepEqual(empty, { ...changedTop, ...emptyPreset, name: '小饼' }, '预设热更新');
@@ -138,12 +138,13 @@ async function main() {
     catalog(owlPack, barePack);
     assert.deepEqual((await me('existing')).profile.sheet, override);
 
-    const rolesBefore = stored('existing').roles;
+    const { sayings: _sayings, ...traitsBefore } = stored('existing').roles[role];
+    const expectedClearedRoles = { [role]: traitsBefore };
     const inferenceBefore = stored('existing').inferred;
     clearTexts(sql, 'existing', midday + 120_000);
     const cleared = stored('existing');
     const { roles, inferred, ...clearedTop } = cleared;
-    assert.deepEqual(roles, rolesBefore);
+    assert.deepEqual(roles, expectedClearedRoles);
     assert.deepEqual(inferred, inferenceBefore);
     assert.equal(row('existing').sheet_hash, hashSheet(clearedTop));
     const clearSnapshot = readDay(sql, 'existing', day);
@@ -154,7 +155,7 @@ async function main() {
     const tomorrow = daysBefore(day, -1);
     await me('existing', at(tomorrow, '03:00'));
     assert.equal(stored('existing').inferred.day, tomorrow);
-    assert.deepEqual(stored('existing').roles, rolesBefore);
+    assert.deepEqual(stored('existing').roles, expectedClearedRoles);
 
     select('existing', bare);
     const fallback = (await me('existing')).profile.sheet;
@@ -194,7 +195,9 @@ async function main() {
         ? { ...entry, variants: [...entry.variants, { id: rareId, rare: true }] } : entry) };
     const ordinaryTags = corpus.tags.groups.flatMap((group) => group.tags).filter((tag) =>
         !corpus.tags.exclusive.some((pair) => pair.includes(tag)));
+    const sayings = ['一', '二', '三', '四', '五', '六'];
     const malformed = { tags: ['不存在', '早起', '夜猫子', '早起', ...ordinaryTags],
+        sayings: [' 「不对」 ', '有\n换行', 1, '一二三四五六七八九', ' 一 ', '一', ...sayings.slice(1), '七'],
         quirks: ['不存在', quirks[0], ...quirks], answers: { ...preset.answers, unknown: 'nope', [rare.id]: rareId } };
     catalog(pack(role, owlPack.name, malformed), barePack);
     assert.deepEqual(listPacks('companion')[0].preset, malformed);
@@ -202,8 +205,13 @@ async function main() {
     assert.deepEqual(sanitized.tags, ['早起', ...ordinaryTags.slice(0, 9)]);
     assert.deepEqual(sanitized.quirks, quirks.slice(0, 6));
     assert.deepEqual(sanitized.answers, preset.answers);
+    assert.deepEqual(sanitized.sayings, sayings);
     assert.deepEqual(rolePreset(role, presetCorpus), sanitized);
     assert.equal(warnings.length, 1);
+    assert.deepEqual(warnings[0].filter(([key]) => key === 'sayings').map(([, reason]) => reason),
+        ['invalid', 'invalid', 'invalid', 'invalid', 'duplicate', 'limit']);
+    catalog(pack(role, owlPack.name, { ...preset, sayings: '不是数组' }), barePack);
+    assert.deepEqual(rolePreset(role, corpus).sayings, []);
     for (const bad of [null, [], 'wrong']) {
         catalog(pack(role, owlPack.name, bad), barePack);
         assert.equal(rolePreset(role, corpus), null);

@@ -15,7 +15,7 @@ const SETTINGS = Object.freeze({
     matchingQuirkWeight: 3,
     tagMax: 10,
     quirkMax: 6,
-    sayingMax: 3,
+    sayingMax: 6,
     sayingLength: 8
 });
 
@@ -71,6 +71,24 @@ function defaultQuirks(userId, tags, corpus) {
         remaining.splice(remaining.indexOf(chosen), 1);
     }
     return quirks;
+}
+
+function normalizeSayings(input, onIssue) {
+    if (input === undefined) return [];
+    if (!Array.isArray(input)) {
+        onIssue('expected_array', input);
+        return [];
+    }
+    const sayings = new Set();
+    for (const [index, value] of input.entries()) {
+        const text = typeof value === 'string' ? value.trim() : '';
+        if (!text || Array.from(text).length > SETTINGS.sayingLength || /[「」\r\n\u2028\u2029]/u.test(value)) {
+            onIssue('invalid', value, index);
+        } else if (sayings.has(text)) onIssue('duplicate', text, index);
+        else if (sayings.size >= SETTINGS.sayingMax) onIssue('limit', text, index);
+        else sayings.add(text);
+    }
+    return [...sayings];
 }
 
 // previousName：已保存的名字。名字没变时只用旧规则检查（以前起的带表情的名字照样能保存），
@@ -134,15 +152,14 @@ function normalizeSheet(input, corpus, { defaultName, previousName } = {}) {
     }
 
     const quirks = knownValues('quirks', '小习惯', allowedQuirks, SETTINGS.quirkMax);
-    const sayings = readList('sayings', '口头禅', SETTINGS.sayingMax).flatMap((value, index) => {
-        const saying = typeof value === 'string' ? value.trim() : '';
-        if (!saying || Array.from(saying).length > SETTINGS.sayingLength || /[「」\r\n\u2028\u2029]/u.test(value)) {
-            errors.push(`第 ${index + 1} 条口头禅须为 1 到 ${SETTINGS.sayingLength} 字，且不能有「」或换行`);
-            return [];
+    const sayings = normalizeSayings(input.sayings, (reason, _value, index) => {
+        if (reason === 'expected_array') errors.push('口头禅必须是数组');
+        if (reason === 'invalid') errors.push(`第 ${index + 1} 条口头禅须为 1 到 ${SETTINGS.sayingLength} 字，且不能有「」或换行`);
+        if (reason === 'limit' && !errors.includes(`口头禅最多 ${SETTINGS.sayingMax} 项`)) {
+            errors.push(`口头禅最多 ${SETTINGS.sayingMax} 项`);
         }
-        return [saying];
     });
     return { sheet: { name, tags, untagged, answers, quirks, sayings }, errors };
 }
 
-module.exports = { SETTINGS, inferTagsFrom, inferTags, defaultQuirks, normalizeSheet, activityStats, readActivityMinutes };
+module.exports = { SETTINGS, inferTagsFrom, inferTags, defaultQuirks, normalizeSheet, normalizeSayings, activityStats, readActivityMinutes };

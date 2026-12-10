@@ -6,7 +6,7 @@
       { "id": "snooze", "fits": ["爱睡觉"], "action": "{a}把闹钟按掉，翻了个身", "sound": ["「再五分钟」"], "detail": ["第二个闹钟也响了", "手在床头柜上乱摸"] },
       { "id": "up", "fits": ["早起"], "action": "{a}闹钟一响就坐起来了", "sound": [], "detail": ["被子顺手叠成了方块", "拖鞋都穿好了才下床"] },
       { "id": "grope", "fits": ["迷糊"], "action": "{a}闭着眼睛到处摸手机", "sound": ["「在哪……」"], "detail": ["在枕头底下摸到了", "手机还插着充电线"] },
-      { "id": "plain", "fits": [], "action": "{a}关了闹钟，在床上坐了一会儿", "sound": [], "detail": ["盯着天花板", "闹钟又响了一次"] },
+      { "id": "plain", "fits": [], "action": "{a}关了闹钟，在床上坐了一会儿", "sound": [], "detail": ["盯着天花板", "闹钟又响了一次"], "say": true },
       { "id": "coffee-start", "fits": ["咖啡茶饮续命"], "action": "{a}起床先去按了咖啡机", "sound": ["「嘀」"], "detail": ["等的时候去刷了牙"] },
       { "id": "curtain-gap", "fits": ["早起"], "action": "{a}把窗帘拨开一条缝往外看", "sound": [], "detail": ["早点摊的灯已经亮了"] },
       { "id": "clothes-fast", "fits": ["果断"], "action": "{a}掀开被子就下床穿衣服", "sound": [], "detail": ["拖鞋踢到了床底"] }

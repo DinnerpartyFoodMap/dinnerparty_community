@@ -222,7 +222,7 @@ async function main() {
         { ...baseSheet, tags: [allowedTags[0]], untagged: [allowedTags[0]] },
         { ...baseSheet, quirks: sevenQuirks },
         { ...baseSheet, quirks: ['没有这个小习惯'] },
-        { ...baseSheet, sayings: ['一', '二', '三', '四'] },
+        { ...baseSheet, sayings: ['一', '二', '三', '四', '五', '六', '七'] },
         { ...baseSheet, sayings: ['一二三四五六七八九'] },
         { ...baseSheet, sayings: ['「好」'] },
         { ...baseSheet, answers: { '不是问答': '做法' } },
@@ -238,13 +238,13 @@ async function main() {
         assert.ok(res.body.errors.length);
     }
     const validSheet = { ...baseSheet, tags: allowedTags.slice(0, 10), quirks: sevenQuirks.slice(0, 6),
-        sayings: ['开饭', '好饿'], answers: { [quiz.id]: quizOption.id } };
+        sayings: ['开饭', '好饿', '好了', '出门', '回来', '走吧', ' 开饭 '], answers: { [quiz.id]: quizOption.id } };
     if (corpus.tags.exclusive.some(([a, b]) => validSheet.tags.includes(a) && validSheet.tags.includes(b))) {
         validSheet.tags = allowedTags.filter((tag) => !corpus.tags.exclusive.some(([a, b]) => tag === a || tag === b)).slice(0, 10);
     }
     const saved = await put(validSheet);
     assert.equal(saved.status, 200);
-    assert.deepEqual(saved.body.profile.sheet.sayings, ['开饭', '好饿']);
+    assert.deepEqual(saved.body.profile.sheet.sayings, ['开饭', '好饿', '好了', '出门', '回来', '走吧']);
     assert.equal(saved.body.text_saves_left, 9, '改口头禅扣一次');
     assert.equal((await put({ ...validSheet, tags: [] })).status, 200, '只改标签不扣次数');
     assert.equal((await put(validSheet, { visibility: 'self' })).body.profile.meets, 0);

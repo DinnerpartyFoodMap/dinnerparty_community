@@ -324,17 +324,17 @@ test('normalizeSheet：小习惯必须存在且最多 6 个', () => {
     assert.deepEqual(duplicate.sheet.quirks, [firstSeven[0]]);
 });
 
-test('normalizeSheet：口头禅最多 3 条、1 到 8 字且不含「」换行', () => {
-    const valid = normalizeSheet({ sayings: [' 好耶 ', '随便', '走'] }, corpus);
+test('normalizeSheet：口头禅最多 6 条、1 到 8 字且不含「」换行，去掉重复', () => {
+    const valid = normalizeSheet({ sayings: [' 好耶 ', '随便', '走', '嗨', '嗯', '哇', '好耶'] }, corpus);
     assert.deepEqual(valid.errors, []);
-    assert.deepEqual(valid.sheet.sayings, ['好耶', '随便', '走']);
+    assert.deepEqual(valid.sheet.sayings, ['好耶', '随便', '走', '嗨', '嗯', '哇']);
     assert.deepEqual(normalizeSheet({ sayings: ['一二三四五六七八'] }, corpus).errors, []);
     assert.ok(normalizeSheet({ sayings: ['一二三四五六七八九'] }, corpus).errors.some((error) => error.includes('1 到 8 字')));
     assert.ok(normalizeSheet({ sayings: ['', '   ', 'a\nb'] }, corpus).errors.length >= 3);
     assert.ok(normalizeSheet({ sayings: ['a「b」'] }, corpus).errors.length > 0);
     assert.ok(normalizeSheet({ sayings: ['a\rb'] }, corpus).errors.length > 0);
     assert.ok(normalizeSheet({ sayings: ['a\u2028b'] }, corpus).errors.length > 0);
-    assert.ok(normalizeSheet({ sayings: ['好耶', '随便', '走', '嗨'] }, corpus).errors.some((error) => error.includes('最多 3 项')));
+    assert.ok(normalizeSheet({ sayings: [...valid.sheet.sayings, '再来'] }, corpus).errors.some((error) => error.includes('最多 6 项')));
     assert.ok(normalizeSheet({ sayings: '好耶' }, corpus).errors.some((error) => error.includes('必须是数组')));
 });
 

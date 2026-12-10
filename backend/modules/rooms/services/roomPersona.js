@@ -1,14 +1,40 @@
 const { createHash } = require('node:crypto');
 const logger = require('../../../infrastructure/logger');
 const { DEFAULT_COMPANION_ID } = require('../../skins/services/companionState');
-const { findPack } = require('../../skins/services/resourcePacks');
-const { SETTINGS } = require('./roomTraits');
+const { findPack, listPacks } = require('../../skins/services/resourcePacks');
+const { SETTINGS, normalizeSayings } = require('./roomTraits');
 
 const warned = new Set();
 
-function rolePreset(companionId, corpus) {
+function warnInvalidPreset(companionId, issues) {
+    const newIssues = issues.filter((issue) => {
+        const key = JSON.stringify([companionId, ...issue]);
+        if (warned.has(key)) return false;
+        warned.add(key);
+        return true;
+    });
+    if (newIssues.length) logger.warn('Ignored invalid room preset entries', {
+        event: 'room.preset.invalid', companionId, issues: newIssues
+    });
+}
+
+function readPresetSayings(preset, issues) {
+    return normalizeSayings(preset?.sayings, (reason, value) => issues.push(['sayings', reason, value]));
+}
+
+function allPresetSayings(packs = listPacks('companion')) {
+    const sayings = new Set();
+    for (const { id, preset } of packs) {
+        const issues = [];
+        for (const text of readPresetSayings(preset, issues)) sayings.add(text);
+        warnInvalidPreset(id, issues);
+    }
+    return sayings;
+}
+
+function rolePreset(companionId, corpus, packs) {
     if (companionId === DEFAULT_COMPANION_ID) return null;
-    const preset = findPack('companion', companionId)?.preset;
+    const preset = findPack('companion', companionId, packs)?.preset;
     if (!preset) return null;
     const issues = [];
     const list = (key, allowed, limit, exclusive = []) => {
@@ -47,24 +73,17 @@ function rolePreset(companionId, corpus) {
             }
         }
     }
-    const newIssues = issues.filter((issue) => {
-        const key = JSON.stringify([companionId, ...issue]);
-        if (warned.has(key)) return false;
-        warned.add(key);
-        return true;
-    });
-    if (newIssues.length) logger.warn('Ignored invalid room preset entries', {
-        event: 'room.preset.invalid', companionId, issues: newIssues
-    });
-    return { tags, untagged: [], answers, quirks };
+    const sayings = readPresetSayings(preset, issues);
+    warnInvalidPreset(companionId, issues);
+    return { tags, untagged: [], answers, quirks, sayings };
 }
 
-function personality({ tags, untagged, answers, quirks }) {
-    return { tags, untagged, answers, quirks };
+function personality({ tags, untagged, answers, quirks, sayings }) {
+    return { tags, untagged, answers, quirks, sayings };
 }
 
-function composeSheet({ name, sayings }, traits) {
-    return { name, ...traits, sayings };
+function composeSheet({ name }, traits) {
+    return { name, ...traits };
 }
 
 function hashSheet(sheet) {
@@ -79,21 +98,22 @@ function roleBaseline(sheet, preset) {
 function effectivePersona(stored, storedHash, role, preset) {
     const override = role !== DEFAULT_COMPANION_ID && stored.roles && Object.hasOwn(stored.roles, role)
         ? stored.roles[role] : null;
-    const traits = override ?? preset;
+    const traits = override ? { ...roleBaseline(stored, preset), ...override } : preset;
     const sheet = composeSheet(stored, personality(traits ?? stored));
     return { sheet, sheetHash: traits ? hashSheet(sheet) : storedHash };
 }
 
+function sameSet(left, right) {
+    const values = new Set(left);
+    const other = new Set(right);
+    return values.size === other.size && [...other].every((value) => values.has(value));
+}
+
 function samePersonality(a, b) {
-    const sameSet = (left, right) => {
-        const values = new Set(left);
-        const other = new Set(right);
-        return values.size === other.size && [...other].every((value) => values.has(value));
-    };
     const answers = Object.entries(a.answers);
-    return sameSet(a.tags, b.tags) && sameSet(a.untagged, b.untagged) && sameSet(a.quirks, b.quirks)
+    return sameSet(a.tags, b.tags) && sameSet(a.untagged, b.untagged) && sameSet(a.quirks, b.quirks) && sameSet(a.sayings, b.sayings)
         && answers.length === Object.keys(b.answers).length
         && answers.every(([key, value]) => Object.hasOwn(b.answers, key) && b.answers[key] === value);
 }
 
-module.exports = { rolePreset, personality, composeSheet, hashSheet, roleBaseline, effectivePersona, samePersonality };
+module.exports = { rolePreset, allPresetSayings, personality, composeSheet, hashSheet, roleBaseline, effectivePersona, sameSet, samePersonality };
