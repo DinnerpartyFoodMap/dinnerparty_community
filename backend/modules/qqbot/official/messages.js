@@ -18,7 +18,12 @@ const text = (content) => {
     return { msg_type: 0, content: value.length > 3000 ? `${value.slice(0, 2999)}…` : value };
 };
 const markdown = (content) => ({ msg_type: 2, markdown: { content: slash(content) } });
-const md = (value) => String(value || '').replace(/\s+/g, ' ').trim().replace(/[\\`*_{}\[\]()#+.!<>|~]/g, '\\$&');
+// ASCII brackets turn full-width instead of being backslash-escaped: QQ renders `\( … \)` and
+// `\[ … \]` as LaTeX math, so AMap branch names like 阿甘锅盔(泰盛广场店) showed an enlarged formula.
+const FULLWIDTH_BRACKETS = { '(': '（', ')': '）', '[': '［', ']': '］' };
+const md = (value) => String(value || '').replace(/\s+/g, ' ').trim()
+    .replace(/[()[\]]/g, (c) => FULLWIDTH_BRACKETS[c])
+    .replace(/[\\`*_{}#+.!<>|~]/g, '\\$&');
 const mdUrl = (value) => String(value).replace(/[()<>\s]/g, (c) => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'));
 
 function bindingCard(binding) {

@@ -17,7 +17,7 @@ const { OfficialClient } = require('../../modules/qqbot/official/client');
 const { createEvents, createLocationFinder, parseOfficialMessage } = require('../../modules/qqbot/official/events');
 const bindings = require('../../modules/qqbot/official/bindings');
 const { load } = require('../../modules/qqbot/official/config');
-const { createResponder, randomPickMessage } = require('../../modules/qqbot/official/messages');
+const { createResponder, randomPickMessage, md } = require('../../modules/qqbot/official/messages');
 const { createPushDelivery } = require('../../modules/qqbot/official/pushes');
 const { NotificationWorker } = require('../../modules/qqbot/runtime/notificationWorker');
 const botConfig = require('../../modules/qqbot/runtime/config');
@@ -452,9 +452,17 @@ function testVerifyGroupsFromSyncGroups() {
     assert.equal(load({ QQ_OFFICIAL_GROUP_MAP: '30001:a', QQ_BOT_SYNC_GROUP_IDS: '30001' }).legacyVerifyGroupIds, false);
 }
 
+// QQ renders \( … \) and \[ … \] as LaTeX math, so markdown text must never contain them.
+function testMarkdownBrackets() {
+    assert.equal(md('阿甘锅盔(泰盛广场店)'), '阿甘锅盔（泰盛广场店）');
+    assert.equal(md('[限定] 套餐'), '［限定］ 套餐');
+    assert.equal(md('a*b_c'), 'a\\*b\\_c');
+}
+
 async function main() {
     init();
     testVerifyGroupsFromSyncGroups();
+    testMarkdownBrackets();
     botConfig.setForTesting({ enabled: false, ai: { enabled: false }, publicWebUrl: 'https://example.test',
         notify: { enabled: true, groupIds: ['30001'] } });
     const numeric = await startQQBotNumericFixture();

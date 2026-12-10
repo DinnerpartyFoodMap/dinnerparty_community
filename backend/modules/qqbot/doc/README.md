@@ -20,7 +20,7 @@
 
 官方位置卡按名称和地址中的城市查询高德第一条 POI，使用与地图相同的 SQLite 搜索预算。群内可以 @ 机器人或引用草稿消息发送「城市 店名」，更正坐标前可重发位置卡。`/定位` 同样支持文字搜索。NapCat 原生位置卡直接使用消息中的坐标。
 
-`QQ_BOT_PUSH_TRANSPORT` 同时选择新地点、公开日记和吃饭提醒的发送通道。官方新地点在整点和半点按群发送 Markdown，每条最多 10 家，同批记录共享发送结果。公开日记用 Markdown 发送标题、摘录和链接，设置公网 HTTPS `QQ_BOT_PUBLIC_API_URL` 后才附最多三张 WebP 公开图。QQ Markdown 对 WebP 的显示尚未实测。发送结果未知的官方任务留给管理员处理。NapCat 继续处理旧版验证码私信和群成员白名单同步。配置模板见 [环境变量示例](../../../.env.example)，现场上线步骤保存在本地 `docs/qq-bot-operations.md`。
+`QQ_BOT_PUSH_TRANSPORT` 同时选择新地点、公开日记和吃饭提醒的发送通道。官方新地点在整点和半点按群发送 Markdown，每条最多 10 家，同批记录共享发送结果。公开日记用 Markdown 发送标题、摘录和链接，设置公网 HTTPS `QQ_BOT_PUBLIC_API_URL` 后才附最多三张 WebP 公开图。QQ Markdown 对 WebP 的显示尚未实测。所有 Markdown 里的住民文字都经过 `messages.js` 的 `md()`：英文圆括号和方括号换成全角，不用反斜杠转义，因为 QQ 会把 `\( … \)`、`\[ … \]` 当成 LaTeX 公式放大显示（高德店名「阿甘锅盔(泰盛广场店)」曾这样出错）。发送结果未知的官方任务留给管理员处理。NapCat 继续处理旧版验证码私信和群成员白名单同步。配置模板见 [环境变量示例](../../../.env.example)，现场上线步骤保存在本地 `docs/qq-bot-operations.md`。
 
 ## 公开日记推送
 
