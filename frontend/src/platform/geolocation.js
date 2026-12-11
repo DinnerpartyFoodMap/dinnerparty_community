@@ -16,7 +16,11 @@ export const LOCATION_ERROR = {
     INSECURE_CONTEXT: 'INSECURE_CONTEXT',
     NOT_READY: 'NOT_READY',
     ABORTED: 'ABORTED',
-    UNKNOWN: 'UNKNOWN'
+    UNKNOWN: 'UNKNOWN',
+    // 只授予了大致位置，而这次需要精确位置（getFreshLocation）
+    PRECISE_DENIED: 'PRECISE_DENIED',
+    // 等待期内收到过位置，但都不够准（getFreshLocation 的 maxAccuracy）；error.accuracy 为最好的一次（不知道时为 null），error.required 为要求
+    INACCURATE: 'INACCURATE'
 };
 
 const MESSAGES = {
@@ -26,7 +30,9 @@ const MESSAGES = {
     TIMEOUT: t('platform:geolocation.timeout'),
     INSECURE_CONTEXT: t('common:error.geolocationInsecure'),
     NOT_READY: t('platform:geolocation.notReady'),
-    UNKNOWN: t('platform:geolocation.unknown')
+    UNKNOWN: t('platform:geolocation.unknown'),
+    PRECISE_DENIED: t('platform:geolocation.preciseDenied'),
+    INACCURATE: t('platform:geolocation.inaccurate')
 };
 // iOS 超时是系统定位迟迟给不出位置，与网络无关，提示里不提网络
 const IOS_TIMEOUT_MESSAGE = t('platform:geolocation.timeoutIos');
@@ -46,11 +52,17 @@ const TARGET_ACCURACY_M = 20;
 const MIN_IMPROVEMENT_RATIO = 0.8;
 
 export class LocationError extends Error {
-    constructor(code, cause) {
+    constructor(code, cause, details) {
         super(code === LOCATION_ERROR.TIMEOUT && getPlatform() === 'ios' ? IOS_TIMEOUT_MESSAGE : (MESSAGES[code] || MESSAGES.UNKNOWN));
         this.code = code;
         this.cause = cause;
+        if (details) Object.assign(this, details);
     }
+}
+
+function inaccurateError(accuracy, required, cause) {
+    const known = Number.isFinite(accuracy) && accuracy > 0;
+    return new LocationError(LOCATION_ERROR.INACCURATE, cause, { accuracy: known ? accuracy : null, required });
 }
 
 function classify(errorLike) {
@@ -211,8 +223,10 @@ function isBetterFix(next, best) {
  * 先返回它；传了 onUpdate 时之后明显更准的位置继续回调，精度达到 20 米、到期或 signal 取消时停止。
  * 不用插件的单次定位：它是 requestLocation + 最高精度，要等 GPS 收敛才回调，常常接近 10 秒。
  * 导出供测试注入假的插件。
+ * getFreshLocation 的网页分支也用它：classifyError 换成浏览器错误码的归类，whenPermitted 让授权弹窗答复之后才开始计时。
  * @param {{ watch: (callback: (raw: any, error?: any) => void) => Promise<string>, clearWatch: (id: string) => Promise<void>,
  *           toPosition?: (raw: any) => object, timeout?: number, maxAge?: number, now?: () => number,
+ *           classifyError?: (error: any) => LocationError, whenPermitted?: (signal?: AbortSignal) => Promise<void>,
  *           onUpdate?: (position: object) => void, signal?: AbortSignal }} options
  */
 export function locateWithWatch({
@@ -222,6 +236,8 @@ export function locateWithWatch({
     timeout = IOS_LOCATE_TIMEOUT_MS,
     maxAge = COARSE_MAX_AGE_MS,
     now = Date.now,
+    classifyError = classifyIosPlugin,
+    whenPermitted,
     onUpdate,
     signal
 }) {
@@ -251,7 +267,7 @@ export function locateWithWatch({
         const onFix = (raw, error) => {
             if (stopped) return;
             if (!raw) {
-                const reason = classifyIosPlugin(error);
+                const reason = classifyError(error);
                 // 一时取不到位置时插件仍在持续定位，继续等到期；无权限、定位关闭、插件超时立即失败
                 if (reason.code === LOCATION_ERROR.POSITION_UNAVAILABLE) lastError = reason;
                 else fail(reason);
@@ -283,7 +299,12 @@ export function locateWithWatch({
             return;
         }
         signal?.addEventListener('abort', onAbort, { once: true });
-        budgetTimer = setTimeout(() => fail(lastError || new LocationError(LOCATION_ERROR.TIMEOUT)), timeout);
+        const startBudget = () => {
+            if (stopped || budgetTimer != null) return;
+            budgetTimer = setTimeout(() => fail(lastError || new LocationError(LOCATION_ERROR.TIMEOUT)), timeout);
+        };
+        if (whenPermitted) Promise.resolve().then(() => whenPermitted(signal)).catch(() => undefined).then(startBudget);
+        else startBudget();
         Promise.resolve().then(() => {
             if (stopped) return undefined;
             // 插件可能在返回 id 之前就回调了首个位置并已停止
@@ -291,7 +312,7 @@ export function locateWithWatch({
                 if (stopped) release(id);
                 else watchId = id;
             });
-        }).catch((error) => fail(classifyIosPlugin(error)));
+        }).catch((error) => fail(classifyError(error)));
     });
 }
 
@@ -976,43 +997,100 @@ export async function trackLocation({ map, prompt = true, signal, onFix, onError
     }
 }
 
-// Evidence sampling is separate from the map's cached/best-fix optimization.
-// Passive sampling uses only existing permission. An explicit action can request it.
-export async function getFreshLocation({signal,timeout=10000,prompt=false,maxAccuracy=Infinity}={}) {
-    const fresh=raw=>{
-        if(!Number.isFinite(raw?.timestamp)||raw.timestamp>Date.now()||Date.now()-raw.timestamp>15000)throw new LocationError(LOCATION_ERROR.POSITION_UNAVAILABLE);
-        return raw;
+// ---- 取一个“此刻的位置”（打卡、到访推断）----
+// 与地图定位的缓存 / 逐步变准分开。被动取样（prompt: false）只用已有权限，用户主动操作时可以申请；需要精确位置权限。
+//   maxAccuracy：精度差于它的位置不用；等待期内收到过位置但都不够准时报 INACCURATE（带最好的一次精度）。
+//   maxAge：位置最多多旧。比手机时钟晚 3 秒以内也算新鲜（GPS 时间与系统时钟有偏差），交出时 timestamp 压到当前时间。
+//   安卓传了 maxAccuracy 时由插件持续取点直到够准（AMapLocationPlugin.getCurrentPosition），不传时是一次单次定位；
+//   iOS 与网页用持续定位（locateWithWatch），网页在授权弹窗答复之后才开始计时。
+const FRESH_FUTURE_TOLERANCE_MS = 3000;
+// 安卓插件到期时才报 INACCURATE 或高德的失败原因，JS 的截止时间多等一会儿，免得抢先报成超时
+const NATIVE_RESULT_GRACE_MS = 2000;
+
+export async function getFreshLocation({ signal, timeout = 10000, prompt = false, maxAccuracy = Infinity, maxAge = 15000, now = Date.now } = {}) {
+    const required = Number.isFinite(maxAccuracy) ? maxAccuracy : null;
+    let rejected = false;
+    let bestRejected = Infinity;
+    const accept = (convert, raw) => {
+        const fix = convert(raw);
+        const at = now();
+        const timestamp = fix?.timestamp;
+        if (!fix || !Number.isFinite(timestamp) || timestamp - at > FRESH_FUTURE_TOLERANCE_MS || at - timestamp > maxAge) {
+            throw new LocationError(LOCATION_ERROR.POSITION_UNAVAILABLE);
+        }
+        if (required !== null && !(accuracyRank(fix) <= required)) {
+            rejected = true;
+            bestRejected = Math.min(bestRejected, accuracyRank(fix));
+            throw inaccurateError(bestRejected, required);
+        }
+        return { ...fix, timestamp: Math.min(timestamp, at) };
     };
-    const precise = (convert, raw) => {
-        const fix = convert(fresh(raw));
-        if (maxAccuracy === Infinity || accuracyRank(fix) <= maxAccuracy) return fix;
-        throw new LocationError(LOCATION_ERROR.POSITION_UNAVAILABLE);
+    // 收到过不够准的位置时，到期报 INACCURATE（中间来的暂时错误不覆盖它）
+    const settle = (error) => {
+        if (error?.code === LOCATION_ERROR.INACCURATE) return inaccurateError(error.accuracy ?? bestRejected, required, error.cause);
+        if (rejected && (error?.code === LOCATION_ERROR.TIMEOUT || error?.code === LOCATION_ERROR.POSITION_UNAVAILABLE)) {
+            return inaccurateError(bestRejected, required, error);
+        }
+        return error;
     };
-    if(isNativePlatform()){
-        const {plugin,classify:toLocationError}=await nativeLocator();
+    if (isNativePlatform()) {
+        const { plugin, classify: toLocationError } = await nativeLocator();
         try {
-            let permission=await nativeCall(()=>plugin.checkPermissions(),{timeout,signal});
-            if(permission.location!=='granted'&&prompt){
-                const explain=getPlatform()==='android';
-                if(explain)announcePermissionPrompt(true);
+            let permission = await nativeCall(() => plugin.checkPermissions(), { timeout, signal });
+            if (permission.location !== 'granted' && prompt) {
+                const explain = getPlatform() === 'android';
+                if (explain) announcePermissionPrompt(true);
                 try {
-                    permission=await nativeCall(()=>plugin.requestPermissions({permissions:['location','coarseLocation']}),{signal});
+                    permission = await nativeCall(() => plugin.requestPermissions({ permissions: ['location', 'coarseLocation'] }), { signal });
                 } finally {
-                    if(explain)announcePermissionPrompt(false);
+                    if (explain) announcePermissionPrompt(false);
                 }
             }
-            if(permission.location!=='granted')throw new LocationError(LOCATION_ERROR.PERMISSION_DENIED);
-            if(getPlatform()==='android')return await nativeCall(()=>plugin.getCurrentPosition({timeout}).then(raw=>precise(fromAmapPosition,raw)),{timeout,signal});
-            return await locateWithWatch({watch:cb=>plugin.watchPosition({enableHighAccuracy:true,maximumAge:0,timeout},cb),clearWatch:id=>plugin.clearWatch({id}),toPosition:raw=>precise(fromSystemPosition,raw),maxAge:15000,timeout,signal});
+            if (permission.location !== 'granted') {
+                throw new LocationError(permission.coarseLocation === 'granted' ? LOCATION_ERROR.PRECISE_DENIED : LOCATION_ERROR.PERMISSION_DENIED);
+            }
+            if (getPlatform() === 'android') {
+                const options = required === null ? { timeout } : { timeout, maxAccuracy: required, maxAge };
+                return await nativeCall(() => plugin.getCurrentPosition(options).then((raw) => accept(fromAmapPosition, raw)),
+                    { timeout: required === null ? timeout : timeout + NATIVE_RESULT_GRACE_MS, signal });
+            }
+            return await locateWithWatch({
+                watch: (callback) => plugin.watchPosition({ enableHighAccuracy: true, maximumAge: 0, timeout }, callback),
+                clearWatch: (id) => plugin.clearWatch({ id }),
+                toPosition: (raw) => accept(fromSystemPosition, raw),
+                maxAge,
+                now,
+                timeout,
+                signal
+            });
         } catch (error) {
-            throw toLocationError(error);
+            // 安卓插件到期时报的 INACCURATE：最好的精度在 data.accuracy
+            if (error?.code === LOCATION_ERROR.INACCURATE && !(error instanceof LocationError)) {
+                throw settle(inaccurateError(Number(error.data?.accuracy), required, error));
+            }
+            throw settle(toLocationError(error));
         }
     }
-    const geolocation=globalThis.navigator?.geolocation;
-    if(!geolocation)throw new LocationError(LOCATION_ERROR.POSITION_UNAVAILABLE);
-    if(!prompt){
-        const permission=await navigator.permissions?.query({name:'geolocation'}).catch(()=>null);
-        if(permission?.state!=='granted')throw new LocationError(LOCATION_ERROR.PERMISSION_DENIED);
+    const geolocation = globalThis.navigator?.geolocation;
+    if (!geolocation) throw new LocationError(LOCATION_ERROR.POSITION_UNAVAILABLE);
+    if (!prompt) {
+        const permission = await navigator.permissions?.query({ name: 'geolocation' }).catch(() => null);
+        if (permission?.state !== 'granted') throw new LocationError(LOCATION_ERROR.PERMISSION_DENIED);
     }
-    return locateWithWatch({watch:cb=>geolocation.watchPosition(raw=>cb(raw),err=>cb(null,err),{enableHighAccuracy:true,maximumAge:0,timeout}),clearWatch:id=>geolocation.clearWatch(id),toPosition:raw=>precise(fromBrowserPosition,raw),maxAge:15000,timeout,signal});
+    try {
+        return await locateWithWatch({
+            watch: (callback) => geolocation.watchPosition((raw) => callback(raw), (error) => callback(null, error),
+                { enableHighAccuracy: true, maximumAge: 0, timeout }),
+            clearWatch: (id) => geolocation.clearWatch(id),
+            toPosition: (raw) => accept(fromBrowserPosition, raw),
+            classifyError: fromPositionError,
+            whenPermitted: prompt ? whenGeolocationPermitted : undefined,
+            maxAge,
+            now,
+            timeout,
+            signal
+        });
+    } catch (error) {
+        throw settle(error instanceof LocationError ? error : classify(error));
+    }
 }

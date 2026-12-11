@@ -21,6 +21,8 @@
     "timeoutIos": "定位超时，请稍后重试。",
     "notReady": "地图尚未就绪，稍候再试。",
     "unknown": "定位失败，请稍后重试。",
+    "preciseDenied": "需要精确位置权限，可以在系统设置里为本应用打开“精确位置”后重试。",
+    "inaccurate": "现在定位不够准，走到开阔处再试试。",
     "failed": "定位失败",
     "permissionNoticeTitle": "位置权限使用说明",
     "permissionNoticeBody": "用于在地图上显示你的位置、查找附近和顺路的店，以及在日记里填入当前地点。不授权也可以浏览地图、手动选点。"

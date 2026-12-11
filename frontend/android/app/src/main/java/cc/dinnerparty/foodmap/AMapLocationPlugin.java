@@ -50,6 +50,12 @@ import java.util.Set;
  *
  * getCurrentPosition：单次定位。高德失败时（如手机上报境外运营商时高德境外接口返回 403、网络或 Key 问题）
  *   在剩余时间内改用系统定位，结果为 WGS-84。
+ *   传 maxAccuracy（米）时改为“取到够准的新位置为止”（打卡用，2026-12-11）：这次请求自己开一个高德连续定位
+ *   （每秒一次、不用缓存），第一次高德失败起同时用系统连续定位；返回第一个精度不差于 maxAccuracy 的位置，
+ *   timestamp 记为收到的时刻（系统定位减去它自己的位置年龄），不用高德或 GPS 自带的时间，避开旧缓存时间和
+ *   GPS 时间与系统时钟的偏差；高德缓存类结果和超过 maxAge（毫秒，默认 10 秒）的系统位置不用。
+ *   到期时收到过位置但都不够准，报 INACCURATE（data.accuracy 为最好的一次，不知道时不带）；一个都没有时报
+ *   高德的失败原因或 TIMEOUT。与地图的持续定位（startWatch）互不影响。
  * startWatch({ interval }) / stopWatch()：地图定位开关打开时的持续定位（2026-11-30），位置用事件 locationUpdate 回传
  *   （字段同 getCurrentPosition），出错用 locationError（{ code }：AMAP_* 为暂时错误，插件继续；PERMISSION_DENIED /
  *   SERVICES_DISABLED 时插件已停止）。高德连续失败两次起同时用系统定位，高德降到 30 秒试一次，成功后切回。
@@ -70,6 +76,9 @@ public class AMapLocationPlugin extends Plugin {
 
     private static final int DEFAULT_TIMEOUT_MS = 10000;
     private static final int MIN_TIMEOUT_MS = 1000;
+    // getCurrentPosition 传 maxAccuracy 时：连续取点的间隔、系统位置默认可用的最大年龄
+    private static final int PRECISE_INTERVAL_MS = 1000;
+    private static final int DEFAULT_PRECISE_MAX_AGE_MS = 10000;
     // 系统定位兜底同时请求这些提供方，先到的结果为准；fused 为 Android 12+ 系统自带的融合定位（不依赖 Google Play 服务）
     private static final String[] SYSTEM_PROVIDERS = { "fused", LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER };
 
@@ -107,11 +116,14 @@ public class AMapLocationPlugin extends Plugin {
             return;
         }
         int timeout = Math.max(MIN_TIMEOUT_MS, call.getInt("timeout", DEFAULT_TIMEOUT_MS));
-        main.post(() -> start(call, timeout));
+        Double maxAccuracy = call.getDouble("maxAccuracy");
+        int maxAge = Math.max(0, call.getInt("maxAge", DEFAULT_PRECISE_MAX_AGE_MS));
+        Double precise = maxAccuracy != null && maxAccuracy > 0 && !maxAccuracy.isInfinite() ? maxAccuracy : null;
+        main.post(() -> start(call, timeout, precise, maxAge));
     }
 
-    private void start(PluginCall call, int timeout) {
-        Request request = new Request(call);
+    private void start(PluginCall call, int timeout, Double maxAccuracy, int maxAge) {
+        Request request = new Request(call, maxAccuracy, maxAge);
         active.add(request);
         main.postDelayed(request.timeoutTask, timeout);
 
@@ -127,9 +139,16 @@ public class AMapLocationPlugin extends Plugin {
         AMapLocationClientOption option = new AMapLocationClientOption();
         // 只有模糊权限时 SDK 自己降级为模糊定位；低功耗模式在模糊权限下会直接报错 20
         option.setLocationMode(AMapLocationClientOption.AMapLocationMode.Hight_Accuracy);
-        // 单次定位并等待 WiFi 刷新，取约 3 秒内最准的一次，而不是立刻返回首个粗略结果
-        option.setOnceLocation(true);
-        option.setOnceLocationLatest(true);
+        if (request.precise()) {
+            // 连续定位到取到够准的位置为止；不用缓存，免得一直拿到之前的旧位置
+            option.setOnceLocation(false);
+            option.setInterval(PRECISE_INTERVAL_MS);
+            option.setLocationCacheEnable(false);
+        } else {
+            // 单次定位并等待 WiFi 刷新，取约 3 秒内最准的一次，而不是立刻返回首个粗略结果
+            option.setOnceLocation(true);
+            option.setOnceLocationLatest(true);
+        }
         option.setNeedAddress(false);
         option.setHttpTimeOut(timeout);
 
@@ -575,13 +594,31 @@ public class AMapLocationPlugin extends Plugin {
         String failMessage;
         String failCode;
         JSObject failData;
+        // 取到够准为止（maxAccuracy 不为 null）：要求的精度、系统位置可用的最大年龄、系统连续定位、
+        // 收到 / 丢掉的位置数和最好的精度（NaN 为还不知道）
+        final Double maxAccuracy;
+        final long maxAgeMs;
+        LocationListenerCompat systemListener;
+        int received = 0;
+        int skipped = 0;
+        float bestAccuracy = Float.NaN;
 
-        Request(PluginCall call) {
+        Request(PluginCall call, Double maxAccuracy, int maxAgeMs) {
             this.call = call;
+            this.maxAccuracy = maxAccuracy;
+            this.maxAgeMs = maxAgeMs;
+        }
+
+        boolean precise() {
+            return maxAccuracy != null;
         }
 
         void onAmapLocation(AMapLocation location) {
             if (done || client == null) return;
+            if (precise()) {
+                onPreciseAmapLocation(location);
+                return;
+            }
             releaseClient();
             if (location == null) {
                 fail("AMap returned no location", "AMAP_8", null);
@@ -600,14 +637,87 @@ public class AMapLocationPlugin extends Plugin {
             fail(location.getErrorInfo(), "AMAP_" + code, data);
         }
 
-        // 缺少权限时系统定位同样拿不到，直接返回；其余高德错误先尝试系统定位
+        void onPreciseAmapLocation(AMapLocation location) {
+            int code = location == null ? 8 : location.getErrorCode();
+            if (code != AMapLocation.LOCATION_SUCCESS) {
+                JSObject data = new JSObject();
+                data.put("amapCode", code);
+                if (location != null) data.put("detail", location.getLocationDetail());
+                fail(location == null ? "AMap returned no location" : location.getErrorInfo(), "AMAP_" + code, data);
+                return;
+            }
+            int type = location.getLocationType();
+            if (type == AMapLocation.LOCATION_TYPE_FIX_CACHE || type == AMapLocation.LOCATION_TYPE_LAST_LOCATION_CACHE) {
+                skipped++;
+                return;
+            }
+            // 这次请求自己开的连续定位刚给出的结果（含“位置没变”的 SAME_REQ）：时间记为收到的时刻
+            offerPrecise(location, location.getCoordType(), System.currentTimeMillis(), type, null);
+        }
+
+        void onPreciseSystemLocation(Location location) {
+            if (done || location == null) return;
+            long ageMs = Math.max(0L, (SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos()) / 1_000_000L);
+            if (ageMs > maxAgeMs) {
+                skipped++;
+                return;
+            }
+            offerPrecise(location, AMapLocation.COORD_TYPE_WGS84, System.currentTimeMillis() - ageMs, null, location.getProvider());
+        }
+
+        void offerPrecise(Location location, String coordType, long timestamp, Integer locationType, String provider) {
+            received++;
+            float accuracy = location.hasAccuracy() && location.getAccuracy() > 0 ? location.getAccuracy() : Float.NaN;
+            if (!Float.isNaN(accuracy) && accuracy <= maxAccuracy) {
+                JSObject result = position(location, coordType);
+                result.put("timestamp", timestamp);
+                if (locationType != null) result.put("locationType", locationType);
+                if (provider != null) result.put("provider", provider);
+                resolve(result);
+                return;
+            }
+            if (!Float.isNaN(accuracy) && (Float.isNaN(bestAccuracy) || accuracy < bestAccuracy)) bestAccuracy = accuracy;
+        }
+
+        // 缺少权限时系统定位同样拿不到，直接返回；其余高德错误先尝试系统定位。
+        // 取到够准为止时高德继续重试、同时加上系统连续定位；高德没起来又没有系统定位可用时也直接返回
         void fail(String message, String code, JSObject data) {
             failMessage = message;
             failCode = code;
             failData = data;
-            if (("AMAP_" + AMapLocation.ERROR_CODE_FAILURE_LOCATION_PERMISSION).equals(code) || !startFallback()) {
+            boolean permission = ("AMAP_" + AMapLocation.ERROR_CODE_FAILURE_LOCATION_PERMISSION).equals(code);
+            if (precise()) {
+                if (permission || (!startPreciseFallback() && client == null)) rejectWithAmapFailure();
+                return;
+            }
+            if (permission || !startFallback()) {
                 rejectWithAmapFailure();
             }
+        }
+
+        @SuppressLint("MissingPermission")
+        boolean startPreciseFallback() {
+            if (systemListener != null) return true;
+            LocationManager manager = locationManager();
+            List<String> providers = fallbackProviders(manager);
+            if (providers.isEmpty()) return false;
+            Logger.warn(getLogTag(), "AMap precise location failed (" + failCode + "), adding system location " + providers + ": " + failMessage);
+            LocationListenerCompat listener = this::onPreciseSystemLocation;
+            LocationRequestCompat updates = new LocationRequestCompat.Builder(PRECISE_INTERVAL_MS)
+                .setMinUpdateIntervalMillis(PRECISE_INTERVAL_MS)
+                .build();
+            boolean started = false;
+            for (String provider : providers) {
+                try {
+                    LocationManagerCompat.requestLocationUpdates(manager, provider, updates,
+                        ContextCompat.getMainExecutor(getContext()), listener);
+                    started = true;
+                } catch (RuntimeException e) {
+                    // 个别提供方在旧系统上不可用或需要额外权限，跳过
+                }
+            }
+            if (started) systemListener = listener;
+            return started;
         }
 
         boolean startFallback() {
@@ -643,6 +753,22 @@ public class AMapLocationPlugin extends Plugin {
 
         void onTimeout() {
             if (done) return;
+            if (precise()) {
+                Logger.info(getLogTag(), "Precise location timed out: received " + received + ", skipped " + skipped
+                    + ", best accuracy " + bestAccuracy + ", required " + maxAccuracy + ", AMap failure " + failCode);
+                if (received > 0) {
+                    JSObject data = new JSObject();
+                    if (!Float.isNaN(bestAccuracy)) data.put("accuracy", bestAccuracy);
+                    data.put("required", maxAccuracy);
+                    finish();
+                    call.reject("Location is not accurate enough", "INACCURATE", data);
+                    return;
+                }
+                if (failCode != null) {
+                    rejectWithAmapFailure();
+                    return;
+                }
+            }
             finish();
             call.reject("Location request timed out", "TIMEOUT");
         }
@@ -662,6 +788,15 @@ public class AMapLocationPlugin extends Plugin {
             active.remove(this);
             main.removeCallbacks(timeoutTask);
             if (fallback != null) fallback.cancel();
+            if (systemListener != null) {
+                LocationManager manager = locationManager();
+                try {
+                    if (manager != null) LocationManagerCompat.removeUpdates(manager, systemListener);
+                } catch (RuntimeException e) {
+                    // ignore
+                }
+                systemListener = null;
+            }
             releaseClient();
         }
 

@@ -1580,7 +1580,7 @@ export default function MapUI(props) {
         }
         if (sheetId === 'checkIn') {
             // 提交、选图期间原生不让关闭；万一收到也不打断进行中的请求
-            if (type === 'dismiss') { if (!checkIn.pending) closeCheckIn(); return; }
+            if (type === 'dismiss') { if (checkIn.closable) closeCheckIn(); return; }
             if (type === 'input') { if (rowId === 'description') checkIn.setDescription(text); return; }
             const action = checkInSheetAction(rowId);
             if (action?.type === 'score') checkIn.toggleScore(action.score);

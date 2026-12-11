@@ -24,10 +24,18 @@ async function main() {
     const cmd = (id, overrides = {}) => ({ request_id: `checkin-request-${id}`, fix, ...overrides });
     const submit = (id, body = cmd(id), time = now) => checkIns.createCheckIn('a', id, body, time);
     const move = meters => meters / 6371000 * 180 / Math.PI;
-    assert.throws(() => submit(1, cmd(1, { fix: { ...fix, lat: move(50) } })), { code: 'CHECK_IN_TOO_FAR' });
+    assert.throws(() => submit(1, cmd(1, { fix: { ...fix, lat: move(100) } })), { code: 'CHECK_IN_TOO_FAR' });
+    assert.throws(() => submit(1, cmd(1, { fix: { ...fix, accuracy: 50.5 } })), { code: 'CHECK_IN_LOCATION_INVALID' }, '精度差于 50 米');
+    // sent_at：新鲜度按手机自己的发送时间算，手机钟比服务器快也能打卡；sent_at 与服务器相差超过 2 分钟则无效
+    const phoneAhead = now + 30000;
+    assert.throws(() => submit(1, cmd(1, { fix: { ...fix, timestamp: phoneAhead - 1000 } })), { code: 'CHECK_IN_LOCATION_INVALID' }, '没有 sent_at 时按服务器时间');
+    assert.throws(() => submit(1, cmd(1, { sent_at: phoneAhead, fix: { ...fix, timestamp: phoneAhead - 15001 } })), { code: 'CHECK_IN_LOCATION_INVALID' }, '发送时已超过 15 秒');
+    assert.throws(() => submit(1, cmd(1, { sent_at: phoneAhead, fix: { ...fix, timestamp: phoneAhead + 1 } })), { code: 'CHECK_IN_LOCATION_INVALID' }, '定位时间晚于发送时间');
+    assert.throws(() => submit(1, cmd(1, { sent_at: now + 120001, fix: { ...fix, timestamp: now + 120000 } })), { code: 'CHECK_IN_LOCATION_INVALID' }, 'sent_at 偏差过大');
+    assert.throws(() => submit(1, cmd(1, { sent_at: 'x', fix })), { code: 'CHECK_IN_LOCATION_INVALID' }, 'sent_at 不是数字');
     assert.throws(() => submit(1, cmd(1, { fix: { ...fix, source: 'ip' } })), { code: 'CHECK_IN_LOCATION_INVALID' });
     assert.throws(() => submit(1, cmd(1, { fix: { ...fix, timestamp: now - 16000 } })), { code: 'CHECK_IN_LOCATION_INVALID' });
-    const first = submit(1, cmd(1, { fix: { ...fix, lat: move(49.99) } }));
+    const first = submit(1, cmd(1, { sent_at: phoneAhead, fix: { ...fix, lat: move(99.99), accuracy: 50, timestamp: phoneAhead - 15000 } }));
     assert.equal(first.satiety, 1);
     assert.equal(submit(1, cmd(1), now + 90000).id, first.id);
     const fedOnce = companions.getCompanionState('a');

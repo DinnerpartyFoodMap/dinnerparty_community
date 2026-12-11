@@ -36,6 +36,7 @@
         "test:comments": "node tests/community/test_place_comments.js",
         "test:rating-migration": "node tests/ratings/test_rating_source_policy.js && node tests/ratings/test_rating_migration_adapter.js && node tests/ratings/test_rating_projection_boundary.js",
         "test:visits": "node tests/places/test_place_visits.js",
+        "test:check-ins": "node tests/places/test_check_ins.js && node tests/places/test_check_in_freshness.js",
         "test:random": "node tests/discovery/test_random_recommendation.js",
         "test:ratings": "node tests/ratings/test_rating_schema.js && node tests/ratings/test_numeric_client.js && node tests/ratings/test_numeric_protocol.js && node tests/ratings/test_rating_async_boundaries.js && node tests/ratings/test_rating_evidence.js && node tests/ratings/test_rating_research_bundles.js && node tests/ratings/test_rating_reputation.js && node tests/ratings/test_place_ratings.js",
         "test:rating-private-service": "node tests/ratings/test_rating_private_service.js",

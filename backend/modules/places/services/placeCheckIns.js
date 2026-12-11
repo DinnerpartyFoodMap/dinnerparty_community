@@ -6,9 +6,12 @@ const { insertAdminAction } = require('../../admin/services/adminAudit');
 const { normalizePlaceDescription } = require('./placeService');
 
 const MAX_PER_DAY = 5;
-const RADIUS_M = 50;
+const RADIUS_M = 100;
 const MAX_FIX_AGE_MS = 15000;
-const MAX_ACCURACY_M = 25;
+const MAX_ACCURACY_M = 50;
+// 新客户端带 sent_at（发送时的手机时间）：定位新鲜度用同一台手机的两个时间相减，不受上传耗时和手机与服务器的时钟偏差影响；
+// sent_at 本身只需与服务器时间相差不超过这么多。没有 sent_at 的旧客户端仍按服务器收到请求的时间判断。
+const MAX_SENT_AT_SKEW_MS = 120000;
 const EARTH_RADIUS_M = 6371000;
 const PHOTO_PREVIEW_KEY = process.env.JWT_SECRET || randomBytes(32);
 const PHOTO_PATH = '/places/check-in-photos/';
@@ -34,11 +37,13 @@ function distanceMeters(place, fix) {
     return 2 * EARTH_RADIUS_M * Math.asin(Math.sqrt(Math.min(1, area)));
 }
 
-function verifyLocation(place, fix, now) {
+function verifyLocation(place, fix, now, sentAt) {
+    const reference = sentAt ?? now;
     if (!fix || !['native', 'browser'].includes(fix.source) || fix.coordSystem !== 'GCJ-02'
         || !validCoordinate(fix.lat, 90) || !validCoordinate(fix.lng, 180)
         || !Number.isFinite(fix.accuracy) || fix.accuracy <= 0 || fix.accuracy > MAX_ACCURACY_M
-        || !Number.isFinite(fix.timestamp) || fix.timestamp > now || now - fix.timestamp > MAX_FIX_AGE_MS) {
+        || (sentAt != null && (!Number.isFinite(sentAt) || Math.abs(now - sentAt) > MAX_SENT_AT_SKEW_MS))
+        || !Number.isFinite(fix.timestamp) || fix.timestamp > reference || reference - fix.timestamp > MAX_FIX_AGE_MS) {
         fail(400, 'CHECK_IN_LOCATION_INVALID', '请重新获取当前精确位置后再打卡');
     }
     if (!validCoordinate(place.latitude, 90) || !validCoordinate(place.longitude, 180)
@@ -46,7 +51,7 @@ function verifyLocation(place, fix, now) {
         fail(409, 'CHECK_IN_PLACE_LOCATION_MISSING', '地点尚未设置有效坐标');
     }
     if (distanceMeters(place, fix) >= RADIUS_M - Number.EPSILON * RADIUS_M) {
-        fail(403, 'CHECK_IN_TOO_FAR', '距离地点需小于 50 米才可打卡');
+        fail(403, 'CHECK_IN_TOO_FAR', '距离地点需小于 100 米才可打卡');
     }
 }
 
@@ -79,7 +84,7 @@ function checkInView(row) {
     };
 }
 
-const createTransaction = db._raw.transaction(({ userId, placeId, requestId, inputHash, fix, description, score, photos, now }) => {
+const createTransaction = db._raw.transaction(({ userId, placeId, requestId, inputHash, fix, sentAt, description, score, photos, now }) => {
     requireWritableUser(userId);
     const previous = db._raw.prepare('SELECT * FROM PlaceCheckIn WHERE user_id=? AND request_id=?').get(userId, requestId);
     if (previous) {
@@ -89,7 +94,7 @@ const createTransaction = db._raw.transaction(({ userId, placeId, requestId, inp
     const place = db._raw.prepare(`SELECT p.* FROM Place p WHERE p.id=? AND p.moderation_status='visible'
         AND NOT EXISTS (SELECT 1 FROM UserBlock b WHERE b.user_id=? AND b.blocked_id=p.creator_id)`).get(placeId, userId);
     if (!place) fail(404, 'CHECK_IN_PLACE_NOT_FOUND', '地点不存在');
-    verifyLocation(place, fix, now);
+    verifyLocation(place, fix, now, sentAt);
     const day = localDay(now);
     const todaysPlaces = db._raw.prepare('SELECT place_id FROM PlaceCheckIn WHERE user_id=? AND local_day=?').all(userId, day);
     if (todaysPlaces.some(item => item.place_id === placeId)) fail(409, 'CHECK_IN_DUPLICATE', '今天已经在这里打过卡了');
@@ -117,7 +122,7 @@ const createTransaction = db._raw.transaction(({ userId, placeId, requestId, inp
 });
 
 function createCheckIn(userId, placeId, body, now = Date.now(), images = []) {
-    const { request_id: requestId, fix, score = null } = body || {};
+    const { request_id: requestId, fix, sent_at: sentAt = null, score = null } = body || {};
     if (!Number.isSafeInteger(placeId) || placeId < 1) fail(400, 'CHECK_IN_PLACE_INVALID', '无效地点');
     if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(requestId)) {
         fail(400, 'CHECK_IN_REQUEST_INVALID', '打卡编号无效');
@@ -135,7 +140,7 @@ function createCheckIn(userId, placeId, body, now = Date.now(), images = []) {
         return [digest, { ...image, hash: digest }];
     })).values());
     const inputHash = hash(JSON.stringify([placeId, score, description, photos.map(photo => photo.hash)]));
-    return createTransaction.immediate({ userId, placeId, requestId, inputHash, fix, description, score, photos, now });
+    return createTransaction.immediate({ userId, placeId, requestId, inputHash, fix, sentAt, description, score, photos, now });
 }
 
 function ratingRequestId(checkInId) {

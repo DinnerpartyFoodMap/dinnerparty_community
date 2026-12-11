@@ -3,8 +3,20 @@ import { getFreshLocation } from '../../platform/geolocation';
 import { isAppActive } from '../../platform/lifecycle';
 import { imageThumbnailDataUrl, pickImages, prepareImageForUpload } from '../../platform/mediaPicker';
 import { ratingRequestId } from '../../api/client';
-import { CHECK_IN_DESCRIPTION_LIMIT, CHECK_IN_PHOTO_LIMIT, submitCheckIn } from '../checkInSubmission';
+import {
+    CHECK_IN_DESCRIPTION_LIMIT, CHECK_IN_FIX_MAX_AGE_MS, CHECK_IN_LOCATE_TIMEOUT_MS, CHECK_IN_MAX_ACCURACY_M, CHECK_IN_PHOTO_LIMIT,
+    submitCheckIn
+} from '../checkInSubmission';
 import { t } from '../../i18n';
+
+// 定位不够准时说清楚差多少；精度向上取整，免得出现“约 50 米，需要 50 米以内”。其余定位错误用原来的提示
+function locateFailureMessage(error) {
+    if (error?.code !== 'INACCURATE') return error?.message;
+    const required = Number.isFinite(error.required) ? error.required : CHECK_IN_MAX_ACCURACY_M;
+    return Number.isFinite(error.accuracy)
+        ? t('map:checkIn.inaccurate', { accuracy: Math.ceil(error.accuracy), required })
+        : t('map:checkIn.inaccurateUnknown', { required });
+}
 
 const PHOTO_UPLOAD_LIMITS = { maxBytes: 3 * 1024 * 1024, targetBytes: 1024 * 1024, maxDimension: 1600, quality: 0.83 };
 const EMPTY = Object.freeze({ description: '', score: null, photos: [], pending: '', error: '', receipt: null });
@@ -14,6 +26,7 @@ const EMPTY = Object.freeze({ description: '', score: null, photos: [], pending:
  * sessionKey 是这一次打开的身份（地点 + 打开序号），为 null 表示没有打开；变化时清空表单、取消进行中的请求
  * （与旧网页面板卸载时相同）。thumbnails 为真时给已选照片生成小缩略图（原生面板显示用）。
  * photos 每项 { id, file, thumbnail }：id 在这次打开内递增，删除后不会错位。
+ * pending：'photos' 选图中、'locate' 定位中（可以关闭面板，关闭即取消）、'submit' 提交中；closable 为面板此刻能否关闭。
  */
 export default function usePlaceCheckIn({ sessionKey, placeId, backendUrl, token, thumbnails = false, onSuccess }) {
     const [state, setState] = useState(() => ({ key: sessionKey, ...EMPTY }));
@@ -107,14 +120,28 @@ export default function usePlaceCheckIn({ sessionKey, placeId, backendUrl, token
             const { ok, body: result } = await submitCheckIn({
                 retry: !!requestId.current,
                 hasReceipt: !!current.receipt,
-                locate: () => getFreshLocation({ prompt: true, maxAccuracy: 25, signal: active.signal }),
+                locate: async () => {
+                    patch(key, { pending: 'locate' });
+                    try {
+                        return await getFreshLocation({
+                            prompt: true, maxAccuracy: CHECK_IN_MAX_ACCURACY_M, maxAge: CHECK_IN_FIX_MAX_AGE_MS,
+                            timeout: CHECK_IN_LOCATE_TIMEOUT_MS, signal: active.signal
+                        });
+                    } catch (failure) {
+                        throw Object.assign(new Error(locateFailureMessage(failure)), { code: failure.code });
+                    } finally {
+                        patch(key, { pending: 'submit' });
+                    }
+                },
                 send: async (fix) => {
                     if (!isAppActive()) throw new Error(t('map:checkIn.failed'));
                     requestId.current ||= ratingRequestId();
                     const body = new FormData();
                     const location = fix && { lat: fix.lat, lng: fix.lng, coordSystem: fix.coordSystem, source: fix.source,
                         timestamp: fix.timestamp, accuracy: fix.accuracy };
-                    body.append('payload', JSON.stringify({ request_id: requestId.current, description: current.description, score: current.score, fix: location }));
+                    // sent_at：后端按“发送时刻 − 定位时刻”判断定位是否新鲜（同一台手机的时钟）
+                    body.append('payload', JSON.stringify({ request_id: requestId.current, description: current.description, score: current.score,
+                        fix: location, ...(location ? { sent_at: Date.now() } : {}) }));
                     for (const photo of current.photos) body.append('photos', photo.file, photo.file.name);
                     const response = await fetch(`${backendUrl}/places/${encodeURIComponent(placeId)}/check-ins`, {
                         method: 'POST', headers: { Authorization: `Bearer ${token}` }, signal: active.signal, body
@@ -143,6 +170,7 @@ export default function usePlaceCheckIn({ sessionKey, placeId, backendUrl, token
         score: view.score,
         photos: view.photos,
         pending: view.pending,
+        closable: !view.pending || view.pending === 'locate',
         error: view.error,
         receipt,
         // 打卡已成功、只是评分没存上：主按钮改成“重试保存评分”（同一请求编号重放）

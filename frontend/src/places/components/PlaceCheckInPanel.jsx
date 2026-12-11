@@ -7,15 +7,15 @@ import { RATING_TIERS, tierLabel } from '../rating';
 import { CHECK_IN_DESCRIPTION_LIMIT, CHECK_IN_PHOTO_LIMIT } from '../checkInSubmission';
 
 // 地点打卡的网页面板。状态与提交在 usePlaceCheckIn（MapUI 持有），iOS 原生控件接管时改用原生玻璃面板（checkInChromeSheet），
-// 两边是同一份状态。提交或选图期间不能关闭。
+// 两边是同一份状态。提交或选图期间不能关闭；定位期间可以关闭（即取消这次打卡）。
 export default function PlaceCheckInPanel({ open, place, checkIn, onClose }) {
-    const { description, score, photos, pending, error, receipt, retryRating } = checkIn;
+    const { description, score, photos, pending, closable, error, receipt, retryRating } = checkIn;
     const submit = (event) => {
         event.preventDefault();
         checkIn.submit();
     };
     return (
-        <ResponsivePanel open={open && !!place} onClose={pending ? undefined : onClose} title={t('map:checkIn.title')} kind="place-check-in" desktop="center" mobile="sheet">
+        <ResponsivePanel open={open && !!place} onClose={closable ? onClose : undefined} title={t('map:checkIn.title')} kind="place-check-in" desktop="center" mobile="sheet">
             {place && <form onSubmit={submit} style={{ display: 'grid', gap: 14, padding: '0 16px 16px' }}>
                 <p style={{ margin: 0 }}>{place.name}</p>
                 {receipt ? (
@@ -57,7 +57,7 @@ export default function PlaceCheckInPanel({ open, place, checkIn, onClose }) {
                 {error && <div role="alert" style={{ color: 'var(--color-danger)' }}>{error}</div>}
                 {receipt && !retryRating
                     ? <Button type="button" onClick={onClose}>{t('map:checkIn.done')}</Button>
-                    : <Button type="submit" disabled={!!pending}>{pending === 'submit' ? t('map:checkIn.submitting')
+                    : <Button type="submit" disabled={!!pending}>{pending === 'submit' || pending === 'locate' ? t('map:checkIn.submitting')
                         : retryRating ? t('map:checkIn.retryRating') : t('map:checkIn.submit')}</Button>}
             </form>}
         </ResponsivePanel>

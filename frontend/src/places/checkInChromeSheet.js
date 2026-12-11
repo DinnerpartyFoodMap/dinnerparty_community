@@ -18,8 +18,10 @@ export function checkInSheetAction(rowId) {
 }
 
 export function checkInChromeSheet({ place, checkIn }) {
-    const { description, score, photos, pending, error, receipt, retryRating } = checkIn;
+    const { description, score, photos, pending, closable, error, receipt, retryRating } = checkIn;
     const busy = !!pending;
+    // 旧调用方没有 closable 时按原来的规则：忙着就不能关
+    const canClose = closable ?? !busy;
     const reviewed = receipt && Object.keys(receipt.reviews || {}).length > 0;
     const finished = !!receipt && !retryRating;
     return {
@@ -27,8 +29,8 @@ export function checkInChromeSheet({ place, checkIn }) {
         size: 'fit',
         title: t('map:checkIn.title'),
         subtitle: place?.name || t('common:label.unnamedPlace'),
-        // 提交、选图期间不能关闭（与网页面板一致）
-        locked: busy,
+        // 提交、选图期间不能关闭；定位期间可以关闭，即取消（与网页面板一致）
+        locked: !canClose,
         message: error || (receipt ? t('map:checkIn.success') : undefined),
         messageTone: error ? 'danger' : receipt ? 'success' : undefined,
         sections: receipt ? [
@@ -86,7 +88,7 @@ export function checkInChromeSheet({ place, checkIn }) {
             ? { id: 'done', title: t('map:checkIn.done'), tone: 'accent' }
             : {
                 id: 'submit',
-                title: pending === 'submit' ? t('map:checkIn.submitting') : retryRating ? t('map:checkIn.retryRating') : t('map:checkIn.submit'),
+                title: pending === 'submit' || pending === 'locate' ? t('map:checkIn.submitting') : retryRating ? t('map:checkIn.retryRating') : t('map:checkIn.submit'),
                 symbol: sfSymbol('centerLocation'),
                 tone: 'accent',
                 disabled: busy,
