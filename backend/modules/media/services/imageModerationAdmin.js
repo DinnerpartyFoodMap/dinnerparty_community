@@ -10,6 +10,8 @@ const { callbackConfig } = require('./ossModeration');
 const { IMAGE_FIELDS, currentReferences, readJson, withoutObject } = require('./imageReferences');
 const { inferFromHistory, strengthFor } = require('./imageUploaderInference');
 const { cdnVariantUrls } = require('./imageCdnVariants');
+const { clientFor } = require('../../../infrastructure/sqlClient');
+const { deletePhoto } = require('../../community/stores/dinnerAlbumStore');
 
 const sql = db._raw;
 const STATUSES = ['open', 'removed', 'dismissed'];
@@ -57,6 +59,8 @@ function formatItem(row, { refs, uploads }) {
         uploader: upload ? { user_id: upload.user_id, username: user?.username ?? null, deleted: !user, source: upload.source,
             strength: strengthFor(upload.source), request_id: upload.request_id, uploaded_at: date(upload.created_at_ms) } : null,
         places: (refs.places.get(row.object_key) || []).map(({ row: place, fields }) => ({ id: place.id, name: place.name, fields })),
+        dinners: (refs.dinners.get(row.object_key) || []).map(({ dinner_id: id, title, field, photo_id }) =>
+            ({ id, title, field, photo_id })),
         avatar_of: avatar ? { user_id: avatar.id, username: avatar.username } : null
     };
 }
@@ -74,7 +78,7 @@ function pageValue(value, fallback, max) {
 
 const list = sql.transaction((query) => {
     const status = queryChoice(query.status, [...STATUSES, 'all'], 'open');
-    const kind = queryChoice(query.kind, ['place', 'avatar', 'all'], 'all');
+    const kind = queryChoice(query.kind, ['place', 'avatar', 'dinner', 'all'], 'all');
     const risk = queryChoice(query.risk, ['high', 'medium', 'low', 'all'], 'all');
     const page = pageValue(query.page, 1, 1_000_000);
     const pageSize = pageValue(query.pageSize, 20, 100);
@@ -110,8 +114,9 @@ function requireFlag(id) {
 }
 
 function audit(row, adminId, action, associations, placeIds) {
+    const dinnerIds = [...new Set((associations.refs.dinners.get(row.object_key) || []).map(ref => ref.dinner_id))];
     insertAdminAction(adminId, action, associations.uploads.get(row.object_key)?.user_id ?? null,
-        JSON.stringify({ object_key: row.object_key, risk_level: row.risk_level, place_ids: placeIds }));
+        JSON.stringify({ object_key: row.object_key, risk_level: row.risk_level, place_ids: placeIds, dinner_ids: dinnerIds }));
 }
 
 function getItem(id) {
@@ -165,6 +170,10 @@ const removeReferences = sql.transaction((id, adminId) => {
     removeFromRequests(key);
     const clearAvatar = sql.prepare('UPDATE User SET avatar_url = NULL WHERE id = ?');
     for (const avatar of associations.refs.avatars.get(key) || []) clearAvatar.run(avatar.id);
+    const tx = clientFor(sql);
+    for (const { photo_id } of associations.refs.dinners.get(key) || []) {
+        deletePhoto(tx, photo_id);
+    }
     sql.prepare("UPDATE OssImageFlag SET status = 'removed', handled_by = ?, handled_at_ms = ? WHERE id = ?").run(adminId, now, id);
     audit(row, adminId, 'remove-flagged-image', associations, references.map(({ row: place }) => place.id));
     return { flagId: row.id, changed: true };
@@ -178,7 +187,12 @@ function quarantineFlag(id, key) {
         if (['quarantined', 'missing'].includes(current.object_state)) return;
         let state;
         try {
-            state = await storage.moveToQuarantine(key);
+            if (current.kind === 'dinner') {
+                await storage.deleteManagedObject(key, { includeLocal: true });
+                state = 'missing';
+            } else {
+                state = await storage.moveToQuarantine(key);
+            }
         } catch (error) {
             state = 'move_failed';
             logger.error('OSS image quarantine failed', { event: 'media.moderation.move_failed', objectKey: key, error });
@@ -211,7 +225,7 @@ async function finishRemoval(id) {
     try {
         const url = storage.publicUrlForKey(key);
         // 站点没有忽略参数刷新的额度时，按 URL 刷新原图和本站用到的缩略图地址
-        const purge = await esa.purgeImage(url, { variants: cdnVariantUrls(url) });
+        const purge = url ? await esa.purgeImage(url, { variants: cdnVariantUrls(url) }) : null;
         taskId = purge?.taskId ?? null;
         state = taskId ? 'purged' : 'not_configured';
         if (purge?.type === 'file') logger.info('ESA image cache purged by URL', { event: 'media.moderation.cdn_file_purge', objectKey: key });

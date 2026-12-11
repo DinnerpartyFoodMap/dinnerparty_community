@@ -27,6 +27,7 @@ async function fakeCloud() {
     const objects = new Map();
     const purges = [];
     const copied = [];
+    const deleted = [];
     const reads = [];
     const listings = [];
     const copyFailures = new Set();
@@ -66,13 +67,13 @@ async function fakeCloud() {
             objects.set(key, { buffer: Buffer.concat(chunks), type: req.headers['content-type'] });
             return res.writeHead(200, { etag: 'ok' }).end();
         }
-        if (req.method === 'DELETE') { objects.delete(key); return res.writeHead(204).end(); }
+        if (req.method === 'DELETE') { deleted.push(key); objects.delete(key); return res.writeHead(204).end(); }
         if (!objects.has(key)) return missing();
         const { buffer, type } = objects.get(key);
         if (req.method === 'GET') reads.push({ key, process: url.searchParams.get('x-oss-process') });
         return res.writeHead(200, { 'content-type': type, 'content-length': buffer.length }).end(req.method === 'HEAD' ? undefined : buffer);
     }));
-    return { endpoint, objects, purges, copied, reads, listings, copyFailures, failPurge(value) { purgeFails = value; },
+    return { endpoint, objects, purges, copied, deleted, reads, listings, copyFailures, failPurge(value) { purgeFails = value; },
         refuseIgnoreParams(code) { ignoreParamsCode = code; } };
 }
 
@@ -116,6 +117,7 @@ async function main() {
     app.use('/users', require('../../modules/accounts/routes/users'));
     app.use('/place-requests', require('../../modules/places/routes/placeRequests'));
     app.use('/places', require('../../modules/places/routes/places'));
+    app.use('/dinners', require('../../modules/community/routes/dinners'));
     app.use(errorHandler);
     const base = await listen(http.createServer(app));
     const ids = {};
@@ -340,6 +342,64 @@ async function main() {
     assert.equal(afterDelete.items[0].uploader.user_id, ids.departed);
     assert.equal(afterDelete.items[0].uploader.deleted, true);
     assert.equal(afterDelete.items[0].uploader.username, null);
+
+    process.env.ESA_SITE_ID = '123465';
+    cloud.refuseIgnoreParams('QuotaExceeded');
+    const dinner = Number(sql.prepare('INSERT INTO DinnerEvent (title, creator_id, start_time) VALUES (?, ?, ?)')
+        .run('OSS 相册', ids.resident, new Date(Date.now() - 3_600_000).toISOString()).lastInsertRowid);
+    const dinnerPath = `/dinners/${dinner}`;
+    async function uploadDinnerPhoto() {
+        const body = new FormData();
+        body.append('image', new Blob([png], { type: 'image/png' }), 'dinner.png');
+        const response = await request(`${dinnerPath}/photos`, { method: 'POST', who: 'resident', body });
+        const photo = await response.json();
+        assert.equal(response.status, 201, JSON.stringify(photo));
+        return photo;
+    }
+    const dinnerPhoto = await uploadDinnerPhoto();
+    const dinnerKey = storage.objectKeyForUrl(dinnerPhoto.url);
+    assert.match(dinnerKey, /^food\/dinners\//);
+    assert.equal(uploader(dinnerKey).kind, 'dinner');
+    assert.equal((await request(`${dinnerPath}/photos/${dinnerPhoto.id}`, { method: 'DELETE', who: 'resident' })).status, 200);
+    assert.equal(cloud.objects.has(dinnerKey), false);
+    assert.equal(cloud.deleted.at(-1), dinnerKey);
+    assert.deepEqual(JSON.parse(cloud.purges.at(-1).Content).Files,
+        [dinnerPhoto.url, ...require('../../modules/media/services/imageCdnVariants').cdnVariantUrls(dinnerPhoto.url)]);
+    const beforeForeignDelete = cloud.deleted.length;
+    await storage.removeManagedImage('https://elsewhere.example.test/food/not-managed.png');
+    await storage.removeManagedImage(`${imageBase}/food/../elsewhere.png`);
+    assert.equal(cloud.deleted.length, beforeForeignDelete);
+
+    const selectedPhoto = await uploadDinnerPhoto();
+    const savedCard = await request(`${dinnerPath}/card`, {
+        method: 'PUT', who: 'resident', body: { style: 'frame', background_photo_ids: [selectedPhoto.id] }
+    });
+    assert.equal(savedCard.status, 200);
+    const backgroundPath = (await savedCard.json()).memorial_card.backgrounds[0].url;
+    const backgroundResponse = await request(backgroundPath, { who: 'resident' });
+    assert.equal(backgroundResponse.status, 200);
+    assert.equal((await sharp(Buffer.from(await backgroundResponse.arrayBuffer())).metadata()).format, 'jpeg');
+    const backgroundKey = storage.objectKeyForUrl(selectedPhoto.url);
+    assert.equal(cloud.reads.at(-1).key, backgroundKey);
+
+    const report = await uploadDinnerPhoto();
+    const reportKey = storage.objectKeyForUrl(report.url);
+    assert.equal((await callback(scan(reportKey, 'dinner-photo-report', 'high'))).status, 200);
+    assert.equal(flagFor(reportKey).kind, 'dinner');
+    const beforeCopies = cloud.copied.length;
+    const dinnerRemoved = await (await act(flagFor(reportKey), 'remove')).json();
+    assert.equal(dinnerRemoved.status, 'removed');
+    assert.equal(dinnerRemoved.object_state, 'missing');
+    assert.equal(cloud.objects.has(reportKey), false);
+    assert.equal(cloud.deleted.at(-1), reportKey);
+    assert.equal(cloud.copied.length, beforeCopies);
+    assert.equal(sql.prepare('SELECT COUNT(*) FROM DinnerPhoto WHERE id = ?').pluck().get(report.id), 0);
+    const withFailedPurge = await uploadDinnerPhoto();
+    cloud.failPurge(true);
+    assert.equal((await request(dinnerPath, { method: 'DELETE', who: 'resident' })).status, 200);
+    assert.equal(cloud.objects.has(storage.objectKeyForUrl(withFailedPurge.url)), false);
+    assert.equal(cloud.objects.has(backgroundKey), false);
+    cloud.failPurge(false);
 
     for (let attempt = 0; attempt < 25; attempt += 1) {
         const response = await callback(medium, { pathToken: 'invalid' });

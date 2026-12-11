@@ -341,11 +341,13 @@ const USER_REFERENCE_TABLES = [
             title TEXT NOT NULL,
             description TEXT,
             place_name TEXT,
+            place_id INTEGER REFERENCES Place(id) ON DELETE SET NULL,
             start_time DATETIME,
             max_participants INTEGER,
             contact_info TEXT,
             visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public', 'private')),
             share_key TEXT,
+            album_key TEXT,
             qq_group TEXT,
             qq_group_link TEXT,
             accept_proposals INTEGER NOT NULL DEFAULT 1 CHECK (accept_proposals IN (0, 1)),
@@ -722,6 +724,7 @@ function init() {
         // Rebuild legacy tables with integer user references or required dinner scheduling fields.
         migrateUserReferenceColumnsToText();
         require('../modules/community/services/dinnerEvents').initDinnerParticipationSchema(rawDb);
+        require('../modules/community/services/dinnerMemorySchema').initDinnerMemorySchema(rawDb);
         require('../modules/places/services/placeModerationSchema').initPlaceModerationSchema(rawDb);
         require('../modules/community/services/residentCommentSchema').initResidentCommentSchema(rawDb);
         require('../modules/ratings/services/placeRatingSchema').initPlaceRatingSchema(rawDb);

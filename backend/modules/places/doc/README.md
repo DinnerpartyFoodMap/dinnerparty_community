@@ -14,6 +14,12 @@
 
 补充描述和照片分别进入现有地点申请队列，管理员在同一审核页面批准或驳回。批准时以最新地点内容为准追加，描述仍受 1000 字限制，重复段落和照片只采纳一次。待审核照片通过有时效的链接供管理员预览，批准后加入地点卡片的「打卡照片」。地点详情、快照和明细瓦片提供 `checkin_count`。打卡与审核内容的评分作用见 [地点评价](../../ratings/doc/placeRatings.md)。
 
+## 地点下的聚餐
+
+`GET /places/:id/dinners?cursor=&limit=` 可选登录，返回 `{ total, items, next }`。每页默认 10 条，最多 20 条，按开始时间和 ID 倒序。条目包含 `id`、`title`、`start_time`、`visibility`、`photo_count` 和 `cover_url`。封面取最近一张可见照片，没有照片时为 `null`。
+
+聚餐须关联该地点、已经开始，并且有发起人之外的住民加入。公开活动可查，私密活动仅对发起人和已加入成员可查。屏蔽发起人后，该活动从地点列表过滤。照片数和封面采用相册的屏蔽和封禁规则。地点对查看者不可见时返回 404，地点详情的 `dinner_count` 使用相同的活动规则。接口和地点详情共用按地点去重的 `detail` 策略。地点关联的写入规则见 [聚餐活动](../../community/doc/README.md#地点关联纪念卡与相册)。
+
 地点列表 `GET /places/list`（`services/placeList.js`，可选登录）：只给公开地点，可按 `tags`（逗号分隔，命中任一）、`minCost` / `maxCost`（设了范围时没填人均的不显示）与距离（`lat`、`lng`、`radiusKm`，半径只接受 0.5/1/3/5/10 公里）筛选；按综合评价排序：公开平均分以 2 份中性分（2.5）收缩，登录且有口味画像时与口味加权平均（`ratings/services/placeRatings.js` 的 `personalizedAverages`，按观看者缓存 2 分钟）各占一半。返回 `{ items, total, offset, limit, personalized }`，条目只有 id、店名、简介、分类、人均、第一张图和评价，不带经纬度、地址和距离（距离只用来筛选，防止整页抓取拿到坐标）。
 
 新版地图用分层瓦片（见下文“分层瓦片”）绘制标记。`GET /places/overlay`（`no-store`，可选登录）给出自己审核中或未通过的地点，以及屏蔽的住民创建的公开地点 ID。打开卡片时从 `GET /places/:id` 读取描述、图片等详情。

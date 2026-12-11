@@ -11,8 +11,8 @@
 ## 聚餐活动
 
 - `/dinners` 与 `/api/dinners` 提供等价接口。`GET /dinners` 可选登录，返回公开活动和自己发起或已加入的私密活动。搜索 `q` 遵循同一可见范围，匹配标题、说明、地点和发起人。`offset` 用于翻页，每页最多 50 条。默认仅返回开放中活动，含开始时间待定的活动。`include_ended=1` 也返回已关闭或开始时间已到的活动。开放中的排在已结束前；同一组里当前住民发起或已加入的排最前，其余开放中的按开始时间（待定的在后），已结束的按开始时间倒序。每项带 `visibility`，列表省略 `share_key`，响应使用 `Cache-Control: private, no-store`。
-- `POST /dinners` 创建活动，返回发起人视角的详情。`place_name` 和 `start_time` 可分别留空，`accept_proposals` 为布尔值，默认 `true`。`visibility` 接受 `public`（默认）或 `private`，其他值返回 400。私密活动创建时生成唯一随机 `share_key`。旧库在启动时自动补列，旧活动继续公开并保留 ID、原有提案设置和旧联系方式。
-- 私密活动的详情、退出、提案、提案评论、安排和删除允许发起人、已加入成员、有 `manage_comments` 权限的管理员或持正确 key 的请求访问，随后校验各接口的业务权限。key 可置于查询参数 `key` 或 JSON 请求体的 `key`，比较前截掉第一个 `?`、`&` 或 `#` 及其后的内容，兼容 QQ、微信追加的参数。无访问权与活动不存在均优先返回 404 `{ error: '聚餐活动不存在' }`。有访问权的请求写入时仍需登录。发起人及有 `manage_comments` 权限的管理员可删除活动，管理删除记审计。
+- `POST /dinners` 创建活动，返回发起人视角的详情。`place_name` 和 `start_time` 可分别留空，填写的开始时间必须晚于现在。`accept_proposals` 默认 `true`，`visibility` 默认 `public`。私密活动生成独立的 `share_key` 和 `album_key`。相册密钥是 12 位大写字母和数字（`newAlbumKey`，约 62 位随机性），这样纪念卡二维码里的整条链接能用字母数字模式编码；初始化为已有私密活动补发相册密钥，旧格式的相册密钥换成新格式，保留原有分享密钥。
+- 私密活动的详情、退出、提案、提案评论、安排和删除允许发起人、已加入成员、有 `manage_comments` 权限的管理员或持正确 `share_key` 的请求访问，随后校验各接口的业务权限。key 可置于查询参数 `key` 或 JSON 请求体的 `key`，比较前截掉第一个 `?`、`&` 或 `#` 及其后的内容，兼容 QQ、微信追加的参数。无访问权与活动不存在均优先返回 404「聚餐活动不存在」，详情和安排同时返回 `DINNER_NOT_FOUND`。写入仍需登录。发起人及有 `manage_comments` 权限的管理员可删除活动，管理删除记审计。
 - `GET /dinners/:id` 返回 `visibility`、`qq_group`、`qq_group_link`。私密活动仅对发起人和已加入成员返回 `share_key`。活动结束后，有访问权的住民仍可查看详情。`members` 由发起人置顶，其余按名字与 ID 稳定排序。只有发起人、已加入成员及有 `manage_comments` 权限的管理员的 `can_view_proposals` 为 `true`。其他访客的 `members[].proposal` 为 `null`，响应省略 `proposals`，持 key 访问也适用此规则。`can_comment` 仅对未结束活动的发起人和已加入成员为 `true`。
 - 可见的 `members[].proposal` 带按 ID 升序排列的完整 `comments` 数组。每条为 `{ id, author: { id, username }, content, created_at, can_delete }`，`created_at` 为 ISO 8601 UTC，作者、活动发起人和有 `manage_comments` 权限的管理员可删除。兼容字段 `proposals`（发起人）与 `my_proposal`（已加入成员）保留原有结构，不含评论。列表、分享页和 OG 图均不含提案或评论。
 - `PUT /dinners/:id/participants/me` 加入，`DELETE /dinners/:id/participants/me` 退出。发起人自动计入总人数。未加入的住民（含管理员）须凭链接 key 加入私密活动，成功后可免 key 查看。退出后移除列表中的私密活动并撤销该成员的免 key 权限。加入、容量校验和提案变更使用 SQLite 事务。
@@ -27,6 +27,18 @@
 - 更新 QQ 群字段时可传空字符串清空，保存后的加群链接必须配有群号。能访问活动详情的人即可看到 QQ 群联系方式。新建请求忽略 `contact_info`，旧活动的自由文本在群号为空时仍显示，发起人只能用 `contact_info: ''` 清空。
 - `GET /dinners/:id/share` 和 `GET /dinners/:id/og-image` 的私密访问只认查询参数 `key`，登录状态不影响访问。私密响应发送 `Cache-Control: private, no-store`、`X-Robots-Tag: noindex, nofollow` 和 `Referrer-Policy: no-referrer`，分享页同时提供对应的 robots、referrer 元标签。`og:image` 和打开详情页的链接传递 key，前端地址格式为 `/#/dinners/:id?key=<key>`。公开活动继续使用原分享地址与缓存策略。JSON 详情保留 Markdown 原文，分享页正文和链接卡片描述将活动说明转为纯文本并进行 HTML 转义。
 - `node tests/community/test_dinners.js` 覆盖旧库迁移、搜索、并发加入、提案及评论权限、评论限额、安排、私密访问、QQ 群校验、分享页和删除级联。`node tests/community/test_dinners_ui.js` 为聚餐浏览器集成，需 Playwright 与 Edge（支持 `PLAYWRIGHT_MODULE` / `PLAYWRIGHT_CHANNEL`）。
+
+### 地点关联、纪念卡与相册
+
+- 创建和安排可传 `place_id`。仅关联当前公开且名称与提交的 `place_name` 去首尾空白后相同的地点。安排时省略 `place_id` 且名称不变，保留原关联；改名时清空，显式传 `null` 也清空。`PATCH /dinners/:id/place` 允许发起人在开始后修改地点名称及关联，删除地点后 `place_id` 自动置空。
+- 详情返回 `place_id`、`has_started`、`album_open`、`album_closes_at` 和 `album: { photo_count, preview, can_upload }`。`preview` 为最近四张可见照片的 `{ id, url }`。待定时间的关闭时间为 `null`。时间确定后发起人可看 `memorial_card`，其他成员在开始后可看。私密活动只有成员的详情带 `album_key`，列表、分享页和 OG 图均省略。
+- `PUT /dinners/:id/card` 由发起人提交 JSON，包含 `style`（`fade` 或 `frame`）、纯文本 `title` 和 `description`，以及可选的 `background_photo_ids`。标题最多 60 码位，说明折叠空白后最多 200 码位，空串使用活动原文。背景最多选本场相册中四张上传者未被封禁的照片，编号为不重复的正整数，按提交顺序保存。省略编号字段时保留选择，空数组清空选择。参数无效时返回 400 `DINNER_CARD_INVALID`。
+- `memorial_card` 返回 `{ style, title, description, customized, background_photo_ids, backgrounds }`。未保存过的卡片为 `fade`、空标题和说明、`customized: false`。每次读取时跳过已删除照片和被封禁上传者的照片，剩余编号和背景按选择顺序返回。没有有效相册照时，依次使用公开关联地点 `exterior_images` 中最多四张本站托管门面照。无可用背景时 `backgrounds` 为空数组。
+- 每项背景包含 `url` 和 `source`（`album` 或 `place`）。`GET /dinners/:id/card/background/:index` 需要登录，沿用纪念卡的成员与时间规则，按从零开始的序号返回宽度最多 1080 像素的 JPEG。地址包含随选定图片变化的 `v` 参数。无权限或序号越界返回 404。
+- `GET /dinners/:id/album?key=` 返回 `{ dinner, can_view_dinner, can_upload, total, photos }`，按最新上传排序，响应为 `private, no-store`。公开相册对所有人开放。私密相册允许成员、`manage_comments` 管理员及持有 `share_key` 或 `album_key` 的访客，比较时兼容 QQ 追加参数；相册密钥不分大小写（有的扫码器会把链接转成小写）。仅凭相册密钥时 `can_view_dinner: false`，照片省略 `uploader`。相册密钥仅用于读相册。发起人可用 `POST /dinners/:id/album-key/reset` 重置私密相册密钥。公开后两种密钥都清空，旧二维码仍可进入公开相册。
+- 相册、详情预览和地点封面过滤被封禁的上传者，以及观看者屏蔽的上传者。`POST /dinners/:id/photos` 由成员在开始后的七天内上传一张 `image`，返回 201 和照片。单场每人最多 30 张、总计 300 张；每位住民每个北京自然日最多上传 60 张，删除不返还每日额度。先校验权限和额度，再写存储，入库事务中复查并在失败时删除刚写入的图片。照片支持 JPG、PNG、WebP，最大 10 MB。
+- `DELETE /dinners/:id/photos/:photoId` 允许上传者、发起人及 `manage_comments` 管理员删除，关窗后仍可用，返回更新后的相册。管理员删他人的聚餐照片时记 `delete-dinner-photo`。删除聚餐级联删除卡片和照片行，并清理相册图片。注销账号会清理该账号上传的聚餐照片，发起人的聚餐及卡片保留。
+- `npm run test:dinner-album` 覆盖启动迁移、相册密钥与成员权限、图片类型、时间窗、额度并发、删除审计和级联。地点视角的接口见 [地点下的聚餐](../../places/doc/README.md#地点下的聚餐)。
 
 ## 其他社区功能
 

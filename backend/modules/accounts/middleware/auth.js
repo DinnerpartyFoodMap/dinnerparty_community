@@ -39,7 +39,7 @@ async function requireAuth(req, res, next, codedErrors = false, accessError, { c
     const reject = (status, code, error, extra) => {
         // 需要隐藏资源的路由可以先检查匿名访问，再决定是否返回认证错误。
         const denied = checkAnonymousAccess && (status === 401 || code === 'AUTH_USER_NOT_FOUND') && accessError?.(null);
-        if (denied) return res.status(denied.status).json({ error: denied.publicMessage });
+        if (denied) return res.status(denied.status).json({ error: denied.publicMessage, ...(codedErrors && { code: denied.code }) });
         return res.status(status).json(codedErrors ? { error, code } : { error, ...extra });
     };
     const token = extractBearerToken(req);

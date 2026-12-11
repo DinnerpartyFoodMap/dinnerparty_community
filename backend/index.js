@@ -306,7 +306,14 @@ app.use('/uploads', (req, res, next) => {
         }
     }
     return next();
-}, express.static(imageStorage.LOCAL_UPLOAD_DIR, { maxAge: '365d', immutable: true }));
+}, express.static(imageStorage.LOCAL_UPLOAD_DIR, {
+    maxAge: '365d', immutable: true,
+    setHeaders(res, file) {
+        if (path.relative(imageStorage.LOCAL_UPLOAD_DIR, file).split(path.sep)[0] === 'dinners') {
+            res.setHeader('Cache-Control', 'no-store');
+        }
+    }
+}));
 app.get('/uploads/*', (req, res, next) => {
     const target = imageStorage.legacyRedirectUrl(req.params[0]);
     if (!target) return next();

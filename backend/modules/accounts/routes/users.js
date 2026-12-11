@@ -22,7 +22,9 @@ const { reverseGeocodeRegion } = require('../../maps/services/amapRegeo');
 const { getUserProfile, saveProfileWidgets, rejectedPlaceCount, attentionPlaceCount } = require('../services/userProfile');
 const { avatarColumns, withAvatarFields, cleanupAvatarImage } = require('../services/userAvatar');
 const { requireWritableUser } = require('../services/userAccess');
-const { saveAvatarImage, objectKeyForUrl } = require('../../media/services/imageStorage');
+const { saveAvatarImage, objectKeyForUrl, removeManagedImages } = require('../../media/services/imageStorage');
+const { userDinnerPhotoUrls } = require('../../community/stores/dinnerAlbumStore');
+const { deleteAccount } = require('../stores/accountDeletionStore');
 const { recordImageUpload } = require('../../media/services/imageUploads');
 const { isRemovedObject } = require('../../media/services/imageReferences');
 const { hasPermission } = require('../../admin/services/adminPermissions');
@@ -1311,8 +1313,11 @@ router.delete('/me', requireAuth, async (req, res) => {
             console.warn('Failed to delete redis session for user on account delete:', e && e.message);
         }
 
-        const deleted = db._raw.prepare('DELETE FROM User WHERE id = ? RETURNING avatar_url').get(userId);
-        await cleanupAvatarImage(deleted?.avatar_url, userId);
+        const { avatarUrl, photoUrls } = client.write(tx => {
+            const photoUrls = userDinnerPhotoUrls(tx, userId);
+            return { avatarUrl: deleteAccount(tx, userId)?.avatar_url, photoUrls };
+        });
+        await Promise.all([cleanupAvatarImage(avatarUrl, userId), removeManagedImages(photoUrls)]);
         logger.warn('User account deleted', {
             event: 'auth.account.deleted',
             userId

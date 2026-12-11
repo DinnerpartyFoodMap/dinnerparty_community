@@ -1,11 +1,14 @@
 const express = require("express");
 const router = express.Router();
-const { db } = require("../../../infrastructure/database");
+const { db, client } = require("../../../infrastructure/database");
 const requireAdmin = require("../middleware/adminAuth");
 const { hasPermission } = require('../services/adminPermissions');
-const { insertAdminAction } = require("../services/adminAudit");
+const { insertAdminAction, recordAdminAction } = require("../services/adminAudit");
 const { WHITELIST_QQ_PATTERN } = require('../../accounts/services/qqWhitelist');
 const { avatarColumns, withAvatarFields, cleanupAvatarImage } = require('../../accounts/services/userAvatar');
+const { deletionTarget, accountsAtLevel, deleteAccount } = require('../../accounts/stores/accountDeletionStore');
+const { userDinnerPhotoUrls } = require('../../community/stores/dinnerAlbumStore');
+const { removeManagedImages } = require('../../media/services/imageStorage');
 
 const ALLOWED_LEVELS = new Set(["YUYUKO", "YOUMU", "KOMACHI", ""]);
 const SUPER_LEVEL = "YUYUKO";
@@ -84,18 +87,19 @@ const setQqTransaction = db._raw.transaction(({ actingAdminId, userId, qq }) => 
     insertAdminAction(actingAdminId, 'set-qq', userId, JSON.stringify({ from: current, to: qq }));
 });
 
-const deleteUserTransaction = db._raw.transaction(({ actingAdminId, targetId }) => {
-    const target = db._raw.prepare('SELECT id, admin_level, avatar_url FROM User WHERE id = ?').get(targetId);
+function deleteUser(tx, actingAdminId, targetId) {
+    const target = deletionTarget(tx, targetId);
     if (!target) throw adminMutationFailure(404, 'USER_NOT_FOUND', '用户不存在');
     if ((target.admin_level || '') === SUPER_LEVEL) {
-        const count = db._raw.prepare('SELECT COUNT(*) AS cnt FROM User WHERE admin_level = ?').get(SUPER_LEVEL).cnt;
+        const count = accountsAtLevel(tx, SUPER_LEVEL);
         if (count <= 1) throw adminMutationFailure(403, 'LAST_SUPER_ADMIN', '不可删除最后一位 Y 级管理员');
     }
-    db._raw.prepare('DELETE FROM User WHERE id = ?').run(targetId);
+    const photoUrls = userDinnerPhotoUrls(tx, targetId);
+    deleteAccount(tx, targetId);
     // Preserve the deleted UUID in the immutable audit row for traceability.
-    insertAdminAction(actingAdminId, 'delete-user', targetId, null);
-    return target.avatar_url;
-});
+    recordAdminAction(tx, actingAdminId, 'delete-user', targetId, null);
+    return { avatarUrl: target.avatar_url, photoUrls };
+}
 
 // 获取所有用户（仅Y级管理员）
 router.get("/", requireAdmin("manage_users"), (req, res) => {
@@ -191,8 +195,8 @@ router.delete("/:id", requireAdmin("manage_users"), async (req, res) => {
     }
 
     try {
-        const avatarUrl = deleteUserTransaction.immediate({ actingAdminId, targetId });
-        await cleanupAvatarImage(avatarUrl, targetId);
+        const { avatarUrl, photoUrls } = client.write(tx => deleteUser(tx, actingAdminId, targetId));
+        await Promise.all([cleanupAvatarImage(avatarUrl, targetId), removeManagedImages(photoUrls)]);
         return res.json({ success: true });
     } catch (error) {
         return sendMutationError(res, error);

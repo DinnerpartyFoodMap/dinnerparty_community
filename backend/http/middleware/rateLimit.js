@@ -258,7 +258,7 @@ function sendLimited(res, { retryAfter, guest }, { cacheControl = 'no-store' } =
 }
 
 /** 路由中间件：member(req) 给出 distinct 规则的对象；要放在识别观看者（attachViewer / requireAuth）之后 */
-function rateLimit(policy, { member } = {}) {
+function rateLimit(policy, { member, cacheControl } = {}) {
     return async function rateLimitMiddleware(req, res, next) {
         let result;
         try {
@@ -267,7 +267,7 @@ function rateLimit(policy, { member } = {}) {
             logger.warn('Data access limit check failed, request allowed', { event: 'anti_scrape.check_failed', policy, error: error.message });
             return next();
         }
-        if (result.limited) return sendLimited(res, result);
+        if (result.limited) return sendLimited(res, result, { cacheControl });
         return next();
     };
 }
@@ -278,4 +278,13 @@ function resetForTesting() {
     overrideSource = null;
 }
 
-module.exports = { rateLimit, consume, sendLimited, subjectOf, ipPrefix, rulesFor, currentMode, useRedis, DEFAULT_LIMITS, resetForTesting };
+function detailIdMember(prefix = '') {
+    return req => {
+        const raw = req.params.id;
+        const id = Number(raw);
+        return /^\d+$/.test(raw) && Number.isSafeInteger(id) && id > 0 ? `${prefix}${id}` : null;
+    };
+}
+
+module.exports = { rateLimit, consume, sendLimited, subjectOf, ipPrefix, rulesFor, currentMode, useRedis, DEFAULT_LIMITS, resetForTesting,
+    detailIdMember };

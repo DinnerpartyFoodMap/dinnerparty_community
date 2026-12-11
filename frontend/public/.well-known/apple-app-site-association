@@ -15,6 +15,9 @@
           { "/": "/beian*", "exclude": true },
           { "/": "/home*", "exclude": true },
           { "/": "/p/*/card-*", "exclude": true },
+          { "/": "/dinners/*/album*", "exclude": true },
+          { "/": "/A/*", "exclude": true },
+          { "/": "/a/*", "exclude": true },
           { "/": "/*" }
         ]
       }

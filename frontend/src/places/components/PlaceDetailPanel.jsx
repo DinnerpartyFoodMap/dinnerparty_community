@@ -6,6 +6,7 @@ import { useLayoutPolicy } from "../../motion/MotionProvider";
 import { normalizeImageUrl } from "../../map/utils";
 import { imageThumbnailUrl } from "../../platform/runtimeConfig";
 import PlaceDiaryList from "../../journey/PlaceDiaryList";
+import PlaceDinnerList from "../../dinners/PlaceDinnerList";
 import SkinIcon from "../../skins/SkinIcon";
 import Markdown from "../../components/markdown/Markdown";
 import PlaceCommentList from "./PlaceCommentList";
@@ -66,6 +67,7 @@ export function PlaceCardDetails({ place, backendUrl, onReport }) {
         <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--color-border)' }}>
             {place.address && <div style={{ marginBottom: 16, fontSize: 13, color: 'var(--color-text-secondary)' }}>{place.address}</div>}
             <PlaceDiaryList place={place} base={backendUrl} />
+            <PlaceDinnerList place={place} base={backendUrl} />
             <ImageGroup title={t('map:placeDetail.exteriorImages')} images={exteriorImages} onPreview={setPreview} />
             <ImageGroup title={t('common:label.menu')} images={menuImages} onPreview={setPreview} />
             <ImageGroup title={t('map:checkIn.gallery')} images={checkInImages} onPreview={setPreview} />
@@ -103,10 +105,12 @@ function ImageGroup({ title, images, onPreview }) {
 function PlaceDetailBody({ place, onNavigate, isMobile, focus, backendUrl, rating, onOpenRating, onReport, translation, comments, onWriteComment, writeCommentLabel }) {
     const [preview, setPreview] = useState(null);
     const diariesRef = useRef(null);
-    // 从地点小卡的「相关日记」进入时，直接定位到日记区域
+    const dinnersRef = useRef(null);
+    // 从地点小卡的「相关日记」「N 场聚餐」进入时，直接定位到对应区域
     useEffect(() => {
-        if (focus !== 'diaries') return undefined;
-        const timer = setTimeout(() => diariesRef.current && diariesRef.current.scrollIntoView({ block: 'start', behavior: 'smooth' }), 260);
+        const target = focus === 'diaries' ? diariesRef : focus === 'dinners' ? dinnersRef : null;
+        if (!target) return undefined;
+        const timer = setTimeout(() => target.current && target.current.scrollIntoView({ block: 'start', behavior: 'smooth' }), 260);
         return () => clearTimeout(timer);
     }, [focus, place && place.id]);
     const exteriorImages = parseImages(place.exterior_images);
@@ -144,6 +148,7 @@ function PlaceDetailBody({ place, onNavigate, isMobile, focus, backendUrl, ratin
                 </div>
                 {/* 相关公开日记：放在基本信息之后、长图片列表之前；日记照片不混入外观/菜单图库 */}
                 <PlaceDiaryList place={place} sectionRef={diariesRef} base={backendUrl} />
+                <PlaceDinnerList place={place} sectionRef={dinnersRef} base={backendUrl} />
                 {renderImageGroup(t('map:placeDetail.exteriorImages'), exteriorImages)}
                 {renderImageGroup(t('common:label.menu'), menuImages)}
                 {renderImageGroup(t('map:checkIn.gallery'), checkInImages)}

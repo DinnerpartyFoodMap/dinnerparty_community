@@ -27,13 +27,10 @@ const { notBlockedSql } = require('../../accounts/services/userRelations');
 const { commentsForPlace } = require('../../community/services/residentComments');
 const { ownerEditTransitionSync, ownModerationFields, scheduleModeration, checkOwnerEdit, reviewNote, withdrawCreationRequests } = require('../services/placeModeration');
 const { listPlaces } = require('../services/placeList');
-const { rateLimit } = require('../../../http/middleware/rateLimit');
+const { rateLimit, detailIdMember } = require('../../../http/middleware/rateLimit');
+const { placeDinners, countPlaceDinners } = require('../../community/services/dinnerMemories');
 // 防爬限流的计数对象：地点 id（反复看同一家不扣额度）
-function placeIdMember(req) {
-    const raw = req.params.id;
-    const id = Number(raw);
-    return /^\d+$/.test(raw) && Number.isSafeInteger(id) && id > 0 ? String(id) : null;
-}
+const placeIdMember = detailIdMember();
 async function projectRatingViews(rows,viewerId,{map=false,bounds=null}={}){
     const configured=Number(process.env.MAP_EAGER_RATING_LIMIT??100),limit=Number.isSafeInteger(configured)&&configured>=0&&configured<=500?configured:100;
     const visible=rows.filter(r=>!bounds||r.longitude>=bounds.minLng&&r.longitude<=bounds.maxLng&&r.latitude>=bounds.minLat&&r.latitude<=bounds.maxLat);
@@ -55,7 +52,7 @@ function visibleProjectedRows(rows,viewer,detail=false){
     return rows.filter(row=>{const current=currentById.get(row.id);return current&&!(current.creator_id!=null&&blocked.has(String(current.creator_id)))&&(detail?canViewPlace(current,viewer):current.moderation_status==='visible'||String(current.creator_id)===String(viewer?.id));});
 }
 router.use(require('./placeCheckIns'));
-router.use((req,res,next)=>req.method==='GET'&&req.path!=='/regions'&&!req.path.endsWith('/diaries')&&!req.path.endsWith('/edit-context')?require('../../ratings/services/ratingSummaryAdapter').ratingsReadMiddleware(req,res,next):next());
+router.use((req,res,next)=>req.method==='GET'&&req.path!=='/regions'&&!/\/(?:diaries|dinners|edit-context)\/?$/i.test(req.path)?require('../../ratings/services/ratingSummaryAdapter').ratingsReadMiddleware(req,res,next):next());
 
 // 原来的“列出全部地点”（GET /places）：一次给出全部地点的完整行和创建者用户名，前端早已不用，停用（防爬，
 // http/doc/README.md#数据访问限流）。初筛中 / 待复核的地点只给创建者本人（doc/placeModeration.md），
@@ -227,6 +224,17 @@ router.get("/:id/diaries", attachViewer, rateLimit('detail', { member: placeIdMe
     }
 });
 
+router.get('/:id/dinners', attachViewer, rateLimit('detail', { member: placeIdMember }), (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        res.json(placeDinners(req.params.id, req.viewer, req.query));
+    } catch (error) {
+        if (error.publicMessage) return res.status(error.status).json({ code: error.code, error: error.publicMessage });
+        res.locals.unhandledError = error;
+        return res.status(500).json({ code: 'PLACE_DINNERS_FAILED', error: '地点聚餐加载失败，请稍后重试' });
+    }
+});
+
 router.get('/:id/edit-context',requireAuth,(req,res)=>{
     res.set('Cache-Control','no-store');
     const place=db._raw.prepare('SELECT * FROM Place WHERE id=?').get(req.params.id);
@@ -264,7 +272,8 @@ router.get("/:id", attachViewer, rateLimit('detail', { member: placeIdMember }),
         const projected=visibleProjectedRows(await projectRatingViews([row],req.viewer?.id),req.viewer,true)[0];
         if (!projected) return res.status(404).json({ error: '地点不存在', code: 'PLACE_NOT_FOUND' });
         try {
-            res.json({ ...ownModerationFields([projected], req.viewer?.id)[0], comments: commentsForPlace(projected.id, req.viewer?.id) });
+            res.json({ ...ownModerationFields([projected], req.viewer?.id)[0],
+                comments: commentsForPlace(projected.id, req.viewer?.id), dinner_count: countPlaceDinners(projected.id, req.viewer?.id) });
         } catch (error) {
             res.locals.unhandledError = error;
             res.status(500).json({ error: '地点评论读取失败，请稍后重试', code: 'COMMENT_READ_FAILED' });

@@ -34,7 +34,7 @@ const fakeRedis = {
 };
 const express = require('express');
 const limiter = require('../../http/middleware/rateLimit');
-const { rateLimit, consume, ipPrefix, subjectOf, rulesFor, resetForTesting } = limiter;
+const { rateLimit, consume, ipPrefix, subjectOf, rulesFor, resetForTesting, detailIdMember } = limiter;
 limiter.useRedis(fakeRedis);
 
 const guest = (ip = '203.0.113.7') => ({ ip });
@@ -122,12 +122,24 @@ async function main() {
     setLimits({ detail: { guest: [{ distinct: true, limit: 1, per: 'day' }], user: [{ distinct: true, limit: 1, per: 'day' }] } });
     const app = express();
     app.set('trust proxy', 'loopback');
-    app.get('/places/:id', rateLimit('detail', { member: (req) => req.params.id }), (req, res) => res.json({ id: req.params.id }));
+    const success = (req, res) => res.json({ id: req.params.id });
+    app.get(['/places/:id', '/places/:id/dinners'], rateLimit('detail', { member: detailIdMember() }), success);
+    app.get(['/dinners/:id/album', '/api/dinners/:id/album'],
+        rateLimit('detail', { member: detailIdMember('dinner:'), cacheControl: 'private, no-store' }), success);
     const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
     try {
         const base = `http://127.0.0.1:${server.address().port}`;
         const headers = { 'X-Forwarded-For': '192.0.2.10' };
         assert.equal((await fetch(`${base}/places/1`, { headers })).status, 200);
+        assert.equal((await fetch(`${base}/places/01/dinners?cursor=one`, { headers })).status, 200);
+        assert.equal((await fetch(`${base}/places/2/dinners`, { headers })).status, 429);
+        assert.equal((await fetch(`${base}/dinners/1/album`, { headers })).status, 429, '聚餐编号与地点编号分别去重');
+        const albumHeaders = { 'X-Forwarded-For': '192.0.4.10' };
+        assert.equal((await fetch(`${base}/dinners/1/album`, { headers: albumHeaders })).status, 200);
+        assert.equal((await fetch(`${base}/api/dinners/01/album?key=old`, { headers: albumHeaders })).status, 200);
+        const limitedAlbum = await fetch(`${base}/dinners/2/album`, { headers: albumHeaders });
+        assert.equal(limitedAlbum.status, 429);
+        assert.equal(limitedAlbum.headers.get('cache-control'), 'private, no-store');
         const limited = await fetch(`${base}/places/2`, { headers });
         assert.equal(limited.status, 429);
         assert.equal(limited.headers.get('cache-control'), 'no-store');

@@ -47,6 +47,18 @@ export function dinnerReportPrefill(dinner) {
     };
 }
 
+/** 举报聚餐相册里的一张照片：链接直接打开那一张（不带密钥，管理员凭权限能看私密相册） */
+export function dinnerPhotoReportPrefill(dinner, photo) {
+    const id = encodeURIComponent(dinner.id);
+    return {
+        type: 'report',
+        content: t('feedback:dinnerPhotoReport.template', {
+            title: dinner.title || '', id: dinner.id, photo: photo.id,
+            link: buildPublicUrl(`/dinners/${id}/album?photo=${encodeURIComponent(photo.id)}`)
+        })
+    };
+}
+
 /** 举报公开日记：预填标题、作者与公开链接 */
 export function diaryReportPrefill(journey) {
     return {

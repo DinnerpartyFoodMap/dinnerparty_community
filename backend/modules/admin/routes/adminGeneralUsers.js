@@ -1,18 +1,22 @@
 const express = require("express");
 const router = express.Router();
-const { db } = require("../../../infrastructure/database");
+const { db, client } = require("../../../infrastructure/database");
 const requireAdmin = require("../middleware/adminAuth");
-const { insertAdminAction } = require('../services/adminAudit');
+const { recordAdminAction } = require('../services/adminAudit');
 const { avatarColumns, withAvatarFields, cleanupAvatarImage } = require('../../accounts/services/userAvatar');
+const { deletionTarget, deleteAccount } = require('../../accounts/stores/accountDeletionStore');
+const { userDinnerPhotoUrls } = require('../../community/stores/dinnerAlbumStore');
+const { removeManagedImages } = require('../../media/services/imageStorage');
 
-const deleteGeneralUserTransaction = db._raw.transaction(({ id, actingAdminId }) => {
-    const row = db._raw.prepare('SELECT id, admin_level, avatar_url FROM User WHERE id = ?').get(id);
+function deleteGeneralUser(tx, id, actingAdminId) {
+    const row = deletionTarget(tx, id);
     if (!row) return { status: 'missing' };
     if (row.admin_level) return { status: 'admin' };
-    db._raw.prepare('DELETE FROM User WHERE id = ?').run(id);
-    insertAdminAction(actingAdminId, 'delete-user', id, JSON.stringify({ source: 'general-users' }));
-    return { status: 'deleted', avatarUrl: row.avatar_url };
-});
+    const photoUrls = userDinnerPhotoUrls(tx, id);
+    deleteAccount(tx, id);
+    recordAdminAction(tx, actingAdminId, 'delete-user', id, JSON.stringify({ source: 'general-users' }));
+    return { status: 'deleted', avatarUrl: row.avatar_url, photoUrls };
+}
 
 // 列出所有普通用户（需 manage_users_general 权限）
 router.get("/", requireAdmin("manage_users_general"), (req, res) => {
@@ -27,10 +31,10 @@ router.get("/", requireAdmin("manage_users_general"), (req, res) => {
 router.delete("/:id", requireAdmin("manage_users_general"), async (req, res) => {
     const id = req.params.id;
     try {
-        const result = deleteGeneralUserTransaction.immediate({ id, actingAdminId: req.user && req.user.id });
+        const result = client.write(tx => deleteGeneralUser(tx, id, req.user?.id));
         if (result.status === 'missing') return res.status(404).json({ error: '用户不存在' });
         if (result.status === 'admin') return res.status(403).json({ error: '不能删除管理员账号' });
-        await cleanupAvatarImage(result.avatarUrl, id);
+        await Promise.all([cleanupAvatarImage(result.avatarUrl, id), removeManagedImages(result.photoUrls)]);
         return res.json({ success: true });
     } catch (error) {
         res.locals.unhandledError = error;

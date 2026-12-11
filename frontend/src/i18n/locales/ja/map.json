@@ -343,6 +343,7 @@
       }
     },
     "diaryCount": "関連する日記 {{diaryCount}} 件",
+    "dinnerCount": "ここで開かれた食事会 {{count}} 回",
     "exteriorImages": "料理",
     "moreFeatures": "その他の機能",
     "expandMore": "その他の機能を開く",

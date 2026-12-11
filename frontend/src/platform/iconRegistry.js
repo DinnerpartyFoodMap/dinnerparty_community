@@ -47,6 +47,7 @@ const ICONS = Object.freeze({
     report: ['flag', 'flag'],
     hidden: ['visibility_off', 'eye.slash'],
     diaries: ['auto_stories', 'book.pages'],
+    dinners: ['photo_library', 'photo.on.rectangle.angled'],
     comments: ['chat_bubble', 'text.bubble'],
     writeComment: ['add_comment', 'square.and.pencil'],
     details: ['info', 'info.circle'],

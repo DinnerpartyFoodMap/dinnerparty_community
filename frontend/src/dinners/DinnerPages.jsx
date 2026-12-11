@@ -29,6 +29,7 @@ import { dinnerReportPrefill } from '../feedback/feedbackTypes.js';
 import TranslateToggle from '../translation/TranslateToggle';
 import useContentTranslation from '../translation/useContentTranslation.js';
 import { dinnerTexts, translateDinner } from '../translation/contentTranslation.js';
+import { DinnerMemoriesSection } from './DinnerMemoryPages';
 import './dinner.css';
 
 const formatDateTime = value => formatDinnerDateTime(value) || t('dinner:timeTbd');
@@ -48,6 +49,12 @@ function buildShareUrl(id, backendUrl, key = '') {
         return path;
     }
     return `${window.location.origin}${path}`;
+}
+
+/** 地图选中的站内地点 → { id, name }；高德结果或手填返回 null */
+function markedPlaceRef(picked) {
+    const id = Number(picked?.id);
+    return picked?.isMarked !== false && Number.isSafeInteger(id) && id > 0 && picked?.name ? { id, name: String(picked.name).trim() } : null;
 }
 
 function toStartTime(value) {
@@ -201,6 +208,8 @@ export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequi
     const [title, setTitle] = useState('');
     const [description, setDescription] = useState('');
     const [placeName, setPlaceName] = useState('');
+    // 从地图选中的站内地点：聚餐会出现在这家店的详情里；手改地点文字就不再关联
+    const [placeRef, setPlaceRef] = useState(null);
     const [startTime, setStartTime] = useState('');
     const [maxParticipants, setMaxParticipants] = useState('');
     const [isPrivate, setIsPrivate] = useState(false);
@@ -237,6 +246,7 @@ export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequi
                 title,
                 description,
                 place_name: placeName,
+                ...(placeRef && placeRef.name === placeName.trim() ? { place_id: placeRef.id } : {}),
                 start_time: toStartTime(startTime),
                 max_participants: maxParticipants ? Number(maxParticipants) : null,
                 accept_proposals: acceptProposals,
@@ -261,7 +271,8 @@ export function DinnerCreatePage({ backendUrl, token, isAuth, onCreated, onRequi
                 <div className="dinner-card">
                     <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                         <TextInput value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('dinner:create.titlePlaceholder')} aria-label={t('dinner:create.titlePlaceholder')} required maxLength={120} />
-                        <DinnerPlaceField value={placeName} onChange={setPlaceName} label={t('dinner:create.placePlaceholder')}
+                        <DinnerPlaceField value={placeName} onChange={value => { setPlaceName(value); setPlaceRef(null); }}
+                            onPickMarkedPlace={picked => setPlaceRef(markedPlaceRef(picked))} label={t('dinner:create.placePlaceholder')}
                             backendUrl={backendUrl} token={token} onRequireAuth={onRequireAuth} onOpenChange={onMapPickerOpenChange} mapPicker={mapPicker} />
                         <DinnerDateField value={startTime} onChange={setStartTime} label={t('dinner:create.timeOptional')} />
                         <DinnerProposalSwitch checked={acceptProposals} onChange={setAcceptProposals} />
@@ -329,9 +340,13 @@ function DinnerProposalForm({ proposal, busy, onSave, ...pickerProps }) {
 
 function DinnerScheduleForm({ item, busy, onSave, selection, ...pickerProps }) {
     const [place, setPlace] = useState(item.place_name);
+    const [placeRef, setPlaceRef] = useState(() => (item.place_id ? { id: item.place_id, name: item.place_name } : null));
     const [time, setTime] = useState(normalizeInputDateTime(item.start_time));
     useEffect(() => {
-        if (selection?.place !== undefined) setPlace(selection.place);
+        if (selection?.place !== undefined) {
+            setPlace(selection.place);
+            setPlaceRef(selection.placeId ? { id: selection.placeId, name: selection.place } : null);
+        }
         if (selection?.time !== undefined) setTime(normalizeInputDateTime(selection.time));
     }, [selection]);
 
@@ -339,11 +354,14 @@ function DinnerScheduleForm({ item, busy, onSave, selection, ...pickerProps }) {
         event.preventDefault();
         onSave({
             place_name: place,
+            // 不带 place_id 且地点名没变时后端保留原关联，改了名就清掉
+            ...(placeRef && placeRef.name === String(place || '').trim() ? { place_id: placeRef.id } : {}),
             start_time: time === normalizeInputDateTime(item.start_time) ? item.start_time : toStartTime(time)
         });
     }}>
         <h3>{t('dinner:schedule.title')}</h3>
-        <DinnerPlaceField value={place} onChange={setPlace} label={t('dinner:schedule.place')} {...pickerProps} />
+        <DinnerPlaceField value={place} onChange={value => { setPlace(value); setPlaceRef(null); }}
+            onPickMarkedPlace={picked => setPlaceRef(markedPlaceRef(picked))} label={t('dinner:schedule.place')} {...pickerProps} />
         <DinnerDateField value={time} onChange={setTime} label={t('dinner:schedule.time')} />
         <div><Button type="submit" disabled={busy}>{busy ? t('dinner:saving') : t('dinner:schedule.save')}</Button></div>
     </form>;
@@ -454,7 +472,7 @@ function DinnerProposals({ item, canJoin, commentBusy, onOpenPlace, onAdopt, onS
                             {ref && onOpenPlace ? <Button variant="plain" className="dinner-place-link"
                                 aria-label={t('dinner:proposal.openPlace', { name: place })}
                                 onClick={() => onOpenPlace(ref.id, { dinnerId: item.id, proposal: member.id })}>{place}</Button> : <p>{place}</p>}
-                            {canAdopt && <Button onClick={() => onAdopt({ place })}>{t('dinner:proposal.usePlace')}</Button>}
+                            {canAdopt && <Button onClick={() => onAdopt({ place, placeId: ref?.id })}>{t('dinner:proposal.usePlace')}</Button>}
                         </div>;
                     })}
                 </div>}
@@ -472,7 +490,7 @@ function DinnerProposals({ item, canJoin, commentBusy, onOpenPlace, onAdopt, onS
     </section>;
 }
 
-export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initialProposal = '', token, currentUserId, isAdmin, onBackList, onGoHome, onRequireAuth, onOpenPlace, onOpenFeedback, mapPicker }) {
+export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initialProposal = '', token, currentUserId, isAdmin, onBackList, onGoHome, onRequireAuth, onOpenPlace, onOpenMemory, onOpenFeedback, mapPicker }) {
     const confirm = useConfirm();
     const showTip = useTips();
     const session = useRef(null);
@@ -639,6 +657,8 @@ export function DinnerDetailPage({ backendUrl, dinnerId, dinnerKey = '', initial
                         </>}
                     </div>}
                 </section>
+                {!!onOpenMemory && <DinnerMemoriesSection item={item} onOpenCard={() => onOpenMemory('card', item.id)}
+                    onOpenAlbum={() => onOpenMemory('album', item.id, { key: dinnerKey })} />}
                 <section className="dinner-card dinner-form">
                     <h3>{t('dinner:detail.members')}</h3>
                     <ul className="dinner-members">
@@ -703,5 +723,6 @@ export function parseDinnerIdFromPath(pathname) {
 }
 
 export function isDinnerPath(pathname) {
-    return /^\/dinners(?:\/new|\/\d+)?\/?$/.test(String(pathname || ''));
+    // 纪念卡与相册（/dinners/:id/card、/dinners/:id/album）也是聚餐页面
+    return /^\/dinners(?:\/new|\/\d+(?:\/(?:card|album))?)?\/?$/.test(String(pathname || ''));
 }

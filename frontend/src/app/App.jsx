@@ -32,6 +32,8 @@ import { ConfirmProvider } from "../components/feedback/Confirm";
 import { applyDarkMode, applyThemeColors, resolveThemePrimary, resolveThemeSecondary, getSystemPrefersDark, onSystemColorSchemeChange, getThemeColor } from "../theme/theme";
 import useDarkMode from "../theme/useDarkMode";
 import { DinnerCreatePage, DinnerDetailPage, DinnerListPage, isDinnerPath, parseDinnerIdFromPath } from "../dinners/DinnerPages";
+import { DinnerAlbumPage, DinnerCardPage } from "../dinners/DinnerMemoryPages";
+import { dinnerAlbumPath, dinnerCardPath, parseAlbumShortPath, parseDinnerSubpage, readAlbumPhotoParam } from "../dinners/dinnerMemories.js";
 import NativeDinnerHost, { supportsNativeDinners } from '../dinners/NativeDinnerHost';
 import PosterExportPage from "../poster/PosterExportPage";
 import PlaceListPage from "../places/PlaceListPage";
@@ -561,6 +563,12 @@ export default function App() {
             window.location.replace('/home/');
             return;
         }
+        // 纪念卡二维码的短链 /A/<编号>/<密钥> → 相册页（替换这条历史记录，返回不会再跳一次）
+        const shortAlbum = parseAlbumShortPath(pathname);
+        if (shortAlbum) {
+            goPath(dinnerAlbumPath(shortAlbum.id, { key: shortAlbum.key }), { replace: true });
+            return;
+        }
         // 限定页面路径（允许 /, /admin, /settings/*, /dinners*, /posters/new, /places, /users/:id, /users/:id/room）
         if (pathname !== "/" && pathname !== "/admin" && !pathname.startsWith("/settings") && !isDinnerPath(pathname) && pathname !== '/posters/new'
             && pathname !== '/places' && !parseProfileIdFromPath(pathname) && !parseRoomIdFromPath(pathname)) {
@@ -641,6 +649,10 @@ export default function App() {
     const dinnerId = parseDinnerIdFromPath(pathname);
     const showDinnerDetail = Number.isFinite(dinnerId) && dinnerId > 0;
     const showAnyDinnerPage = showDinnerList || showDinnerCreate || showDinnerDetail;
+    // 纪念卡与相册是网页页面（iOS 也用网页），不进原生聚餐页；相册链接里的 key 可能是分享密钥或只看相册的密钥
+    const dinnerSubpage = parseDinnerSubpage(pathname);
+    const albumKey = dinnerSubpage?.page === 'album' ? shareParamValue(getQueryParams().get('key') || '').slice(0, 64) : '';
+    const albumPhoto = dinnerSubpage?.page === 'album' ? readAlbumPhotoParam(getQueryParams()) : null;
     // 私密聚餐的分享密钥：/dinners/:id?key=，分享页跳过来的是 /#/dinners/:id?key=（getQueryParams 两种都读）；
     // QQ / 微信会在后面追加 ?qq_aio_chat_type=2 之类的参数，shareParamValue 截掉
     const dinnerKey = showDinnerDetail ? shareParamValue(getQueryParams().get('key') || '').slice(0, 64) : '';
@@ -665,7 +677,7 @@ export default function App() {
     const nativeProfileFailed = nativeProfileFailedId != null && String(nativeProfileFailedId) === String(profileUserId);
     const nativeProfileActive = !!profileUserId && !showProfileCommunity && !showProfileFavorites && !nativeProfileFailed && supportsNativeProfile();
     const showMapPage = (!showAdminPage || nativeAdminMode) && !showSettingsAny && (!showAnyDinnerPage || nativeDinnerMode) && !showPosterExport && !showPlaceList
-        && (!profileUserId || nativeProfileActive) && !showOtherRoom;
+        && (!profileUserId || nativeProfileActive) && !showOtherRoom && !dinnerSubpage;
     const openPlaceOnMap = useCallback((placeId) => goPath(`/?place=${encodeURIComponent(placeId)}`), [goPath]);
     // 聚餐提案里的站内地点：先把当前这条历史记录改成这场聚餐的详情（带上要重新打开的提案），再去地图，
     // 返回时回到点链接前的提案，而不是聚餐列表（原生聚餐页在列表里点进详情时网页地址还是 /dinners）。
@@ -675,6 +687,23 @@ export default function App() {
         if (path) navigate(path, { replace: true });
         return openPlaceOnMap(placeId);
     }, [dinnerId, dinnerKey, openPlaceOnMap]);
+    // 聚餐详情 → 纪念卡 / 相册。原生聚餐页结束后才跳：先把当前历史记录改成这场聚餐的详情，返回时重新打开它
+    const openDinnerMemory = useCallback((page, id, { key = '' } = {}) => {
+        if (!Number.isSafeInteger(id) || id <= 0) return undefined;
+        const back = dinnerReturnPath({ dinnerId: id }, { dinnerId, dinnerKey });
+        if (back && getCurrentPath() !== back.split('?')[0]) navigate(back, { replace: true });
+        return goPath(page === 'card' ? dinnerCardPath(id) : dinnerAlbumPath(id, { key }));
+    }, [dinnerId, dinnerKey, goPath]);
+    const backToDinner = useCallback((id) => {
+        if (canGoBack()) window.history.back();
+        else goPath(`/dinners/${id}`);
+    }, [goPath]);
+    // 地点详情里「在这里办过的聚餐」点开相册（PlaceDinnerList 发事件，不经地图组件层层传递）
+    useEffect(() => {
+        const open = event => { const id = Number(event.detail?.dinnerId); if (Number.isSafeInteger(id) && id > 0) goPath(dinnerAlbumPath(id)); };
+        window.addEventListener('dinner:open-album', open);
+        return () => window.removeEventListener('dinner:open-album', open);
+    }, [goPath]);
     const openProfile = useCallback((userId) => { if (userId) goPath(`/users/${encodeURIComponent(userId)}`); }, [goPath]);
     // room：iOS 原生小伙伴页的“起名”“编辑”带过来，网页小伙伴页打开后直接弹出对应表单
     const openCompanion = useCallback((room = null) => {
@@ -934,6 +963,34 @@ export default function App() {
             />
         );
 
+        if (dinnerSubpage?.page === 'card') return (
+            <DinnerCardPage
+                key={`card-${dinnerSubpage.id}`}
+                backendUrl={BACKEND_URL}
+                dinnerId={dinnerSubpage.id}
+                token={token}
+                onBack={() => backToDinner(dinnerSubpage.id)}
+                onGoHome={() => goPath('/')}
+                onRequireAuth={() => setShowAuth(true)}
+            />
+        );
+
+        if (dinnerSubpage?.page === 'album') return (
+            <DinnerAlbumPage
+                key={`album-${dinnerSubpage.id}`}
+                backendUrl={BACKEND_URL}
+                dinnerId={dinnerSubpage.id}
+                dinnerKey={albumKey}
+                initialPhoto={albumPhoto}
+                token={token}
+                currentUserId={user && user.id}
+                onOpenDinner={() => goPath(`/dinners/${dinnerSubpage.id}${albumKey ? `?key=${encodeURIComponent(albumKey)}` : ''}`)}
+                onGoHome={() => goPath('/')}
+                onOpenPlace={openPlaceOnMap}
+                onOpenFeedback={openFeedback}
+            />
+        );
+
         if (showDinnerDetail) return (
             <DinnerDetailPage
                 backendUrl={BACKEND_URL}
@@ -941,6 +998,7 @@ export default function App() {
                 dinnerKey={dinnerKey}
                 initialProposal={dinnerProposal}
                 onOpenPlace={openPlaceFromDinner}
+                onOpenMemory={openDinnerMemory}
                 onOpenFeedback={openFeedback}
                 token={token}
                 currentUserId={user && user.id}
@@ -1294,7 +1352,7 @@ export default function App() {
 
                         {nativeDinnerActive && <NativeDinnerHost
                             backendUrl={BACKEND_URL} token={token} dinnerId={dinnerId} dinnerKey={dinnerKey} create={showDinnerCreate}
-                            proposal={dinnerProposal} onOpenPlace={openPlaceFromDinner} onOpenFeedback={openFeedback}
+                            proposal={dinnerProposal} onOpenPlace={openPlaceFromDinner} onOpenMemory={openDinnerMemory} onOpenFeedback={openFeedback}
                             currentUserId={user?.id} isAdmin={isAdmin} dark={dark} themeColor={getThemeColor()}
                             onBack={backFromProfile} onAuth={authFromDinner} onUnavailable={() => setNativeDinnerFailed(true)}
                         />}

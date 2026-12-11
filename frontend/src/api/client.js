@@ -252,6 +252,14 @@ function normalizeDinner(item) {
         is_organizer: item.is_organizer === true,
         my_proposal: item.my_proposal ?? null,
         accept_proposals: item.accept_proposals !== false && item.accept_proposals !== 0,
+        // 纪念卡与相册：地点关联、开始与上传窗口；memorial_card 只给发起人（定了时间后）和成员（开始后）
+        place_id: Number.isSafeInteger(Number(item.place_id)) && Number(item.place_id) > 0 ? Number(item.place_id) : null,
+        has_started: item.has_started === true,
+        album_open: item.album_open === true,
+        album_closes_at: item.album_closes_at || null,
+        album_key: typeof item.album_key === 'string' ? item.album_key : '',
+        memorial_card: item.memorial_card && typeof item.memorial_card === 'object' ? item.memorial_card : null,
+        album: item.album && typeof item.album === 'object' ? item.album : null,
         // 提案与评论只给聚餐内的人（和管理员）看；旧后端不带这个字段，仍按能看处理
         can_view_proposals: item.can_view_proposals !== false,
         can_comment: item.can_comment === true,
@@ -331,6 +339,60 @@ export function deleteDinnerComment(backendUrl, token, id, commentId) {
 
 export function saveDinnerSchedule(backendUrl, token, id, schedule) {
     return changeDinner(backendUrl, token, id, 'schedule', 'PATCH', schedule);
+}
+
+/** 开始后也能给聚餐补站内地点关联（仅发起人）：{ place_name, place_id } */
+export function linkDinnerPlace(backendUrl, token, id, link) {
+    return changeDinner(backendUrl, token, id, 'place', 'PATCH', link);
+}
+
+/** 私密聚餐换一个相册密钥，旧纪念卡上的二维码失效 */
+export function resetDinnerAlbumKey(backendUrl, token, id) {
+    return changeDinner(backendUrl, token, id, 'album-key/reset', 'POST');
+}
+
+async function dinnerResponse(res, fallback) {
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(data.error || fallback), { status: res.status, code: data.code });
+    return data;
+}
+
+/** 保存纪念卡：{ style, title, description, background_photo_ids? }（背景是相册照片的编号，最多 4 张，按顺序拼图） */
+export function saveDinnerCard(backendUrl, token, id, card) {
+    return changeDinner(backendUrl, token, id, 'card', 'PUT', card);
+}
+
+/** 聚餐相册：公开聚餐不用登录；私密聚餐凭成员身份或链接里的密钥（分享密钥、相册密钥都行） */
+export async function fetchDinnerAlbum(backendUrl, id, { token, key, signal } = {}) {
+    const res = await fetch(`${backendUrl}/dinners/${id}/album${dinnerKeyQuery(key)}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined, signal, cache: 'no-store'
+    });
+    return dinnerResponse(res, t('dinner:album.loadFailed'));
+}
+
+export async function uploadDinnerPhoto(backendUrl, token, id, file, { signal } = {}) {
+    const form = new FormData();
+    form.append('image', file, file.name || 'photo.jpg');
+    const res = await fetch(`${backendUrl}/dinners/${id}/photos`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form, signal });
+    return dinnerResponse(res, t('dinner:album.uploadFailed'));
+}
+
+export async function deleteDinnerPhoto(backendUrl, token, id, photoId) {
+    const res = await fetch(`${backendUrl}/dinners/${id}/photos/${encodeURIComponent(photoId)}`, {
+        method: 'DELETE', headers: { Authorization: `Bearer ${token}` }
+    });
+    return dinnerResponse(res, t('dinner:album.deleteFailed'));
+}
+
+/** 地点详情里「在这里办过的聚餐」：已开始、关联到这家店的聚餐（公开的 + 自己的私密聚餐） */
+export async function fetchPlaceDinners(backendUrl, placeId, { token, cursor, limit, signal } = {}) {
+    const params = new URLSearchParams();
+    if (cursor) params.set('cursor', cursor);
+    if (limit) params.set('limit', String(limit));
+    const res = await fetch(`${backendUrl}/places/${placeId}/dinners${params.size ? `?${params}` : ''}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined, signal, cache: 'no-store'
+    });
+    return dinnerResponse(res, t('dinner:placeDinners.loadFailed'));
 }
 
 export async function deleteDinner(backendUrl, token, id) {

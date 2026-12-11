@@ -1,15 +1,16 @@
 const express = require("express");
-const { randomBytes } = require("node:crypto");
 const router = express.Router();
 const { db } = require("../../../infrastructure/database");
-const { requireAuth, attachViewer } = require("../../accounts/middleware/auth");
+const { requireAuth, requireAuthWithCode, attachViewer } = require("../../accounts/middleware/auth");
 const { hasPermission } = require("../../admin/services/adminPermissions");
 const { insertAdminAction } = require("../../admin/services/adminAudit");
 const { markdownToPlainText } = require("../../places/services/markdownText");
 const {
     DINNER_NOT_FOUND, listDinners, findAccessibleDinner, dinnerDetail, setParticipation, saveProposal,
-    addProposalComment, deleteProposalComment, setSchedule
+    addProposalComment, deleteProposalComment, setSchedule, setDinnerPlace, startDinner
 } = require("../services/dinnerEvents");
+const { deleteDinnerWithImages } = require('../services/dinnerMemories');
+const { removeManagedImages } = require('../../media/services/imageStorage');
 const { normalizeQqGroup, normalizeQqGroupLink, QQ_GROUP_REQUIRED } = require("../services/qqGroup");
 
 const TITLE_MAX = 120;
@@ -119,19 +120,21 @@ function dinnerKeys(req) {
     return [req.query.key, req.body?.key];
 }
 
-function dinnerNotFound(res) {
+function dinnerNotFound(res, codedErrors = false) {
     res.set('Cache-Control', 'private, no-store');
-    return res.status(404).json({ error: DINNER_NOT_FOUND });
+    return res.status(404).json({ error: DINNER_NOT_FOUND, ...(codedErrors && { code: 'DINNER_NOT_FOUND' }) });
 }
 
-function requireDinnerAuth(req, res, next, { allowModerator = true } = {}) {
+function requireDinnerAuth(req, res, next, { allowModerator = true, codedErrors = false } = {}) {
     res.set('Cache-Control', 'private, no-store');
-    return requireAuth(req, res, next, false, user => {
+    return requireAuth(req, res, next, codedErrors, user => {
         const row = findAccessibleDinner(db._raw, req.params.id, user, { keys: dinnerKeys(req), allowModerator });
-        if (!row) return { status: 404, publicMessage: DINNER_NOT_FOUND };
+        if (!row) return { status: 404, code: 'DINNER_NOT_FOUND', publicMessage: DINNER_NOT_FOUND };
         req.dinner = row;
     }, { checkAnonymousAccess: true }).catch(next);
 }
+
+router.use(require('./dinnerMemories'));
 
 router.get("/", attachViewer, (req, res) => {
     res.set('Cache-Control', 'private, no-store');
@@ -146,48 +149,46 @@ router.get("/", attachViewer, (req, res) => {
 router.get("/:id", attachViewer, (req, res) => {
     res.set('Cache-Control', 'private, no-store');
     const detail = dinnerDetail(db._raw, req.params.id, req.viewer, dinnerKeys(req));
-    if (!detail) return dinnerNotFound(res);
+    if (!detail) return dinnerNotFound(res, true);
     return res.json(detail);
 });
 
-router.post("/", requireAuth, (req, res) => {
+router.post("/", requireAuthWithCode, (req, res) => {
+    const invalid = error => res.status(400).json({ code: 'DINNER_INVALID', error });
     const {
-        title, description, place_name, start_time, max_participants,
+        title, description, place_name, place_id, start_time, max_participants,
         accept_proposals = true, visibility = 'public', qq_group, qq_group_link
     } = req.body || {};
-    if (typeof accept_proposals !== 'boolean') return res.status(400).json({ error: '接受提案必须是布尔值' });
-    if (visibility !== 'public' && visibility !== 'private') return res.status(400).json({ error: '可见范围无效' });
+    if (typeof accept_proposals !== 'boolean') return invalid('接受提案必须是布尔值');
+    if (visibility !== 'public' && visibility !== 'private') return invalid('可见范围无效');
 
     const t = sanitizeText(title, { required: true, max: TITLE_MAX, field: "标题" });
-    if (t.error) return res.status(400).json({ error: t.error });
+    if (t.error) return invalid(t.error);
 
     const d = sanitizeText(description, { required: false, max: DESCRIPTION_MAX, field: "活动说明" });
-    if (d.error) return res.status(400).json({ error: d.error });
+    if (d.error) return invalid(d.error);
 
     const p = sanitizeText(place_name, { max: PLACE_MAX, field: "聚餐地点" });
-    if (p.error) return res.status(400).json({ error: p.error });
+    if (p.error) return invalid(p.error);
 
-    const s = normalizeStartTime(start_time);
-    if (s.error) return res.status(400).json({ error: s.error });
+    const s = normalizeStartTime(start_time, { future: true });
+    if (s.error) return res.status(400).json({ code: 'DINNER_START_TIME_INVALID', error: s.error });
 
     const m = normalizeMaxParticipants(max_participants);
-    if (m.error) return res.status(400).json({ error: m.error });
+    if (m.error) return invalid(m.error);
 
     const group = normalizeQqGroup(qq_group);
     const groupLink = normalizeQqGroupLink(qq_group_link);
-    if (group.error || groupLink.error) return res.status(400).json({ error: group.error || groupLink.error });
-    if (groupLink.value && !group.value) return res.status(400).json({ error: QQ_GROUP_REQUIRED });
+    if (group.error || groupLink.error) return invalid(group.error || groupLink.error);
+    if (groupLink.value && !group.value) return invalid(QQ_GROUP_REQUIRED);
 
-    const shareKey = visibility === 'private' ? randomBytes(16).toString('base64url') : null;
-    const sql = db._raw;
-    const { lastInsertRowid } = sql.prepare(`INSERT INTO DinnerEvent
-        (title, description, place_name, start_time, max_participants, creator_id, accept_proposals,
-         visibility, share_key, qq_group, qq_group_link, updated_time)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`)
-        .run(t.value, d.value, p.value || null, s.value, m.value, req.user.id, Number(accept_proposals),
-            visibility, shareKey, group.value, groupLink.value);
+    const detail = startDinner(db._raw, {
+        title: t.value, description: d.value, placeName: p.value || null, placeId: place_id,
+        startTime: s.value, maxParticipants: m.value, creatorId: req.user.id, acceptProposals: Number(accept_proposals),
+        visibility, qqGroup: group.value, qqGroupLink: groupLink.value
+    });
     res.set('Cache-Control', 'private, no-store');
-    return res.status(201).json(dinnerDetail(sql, lastInsertRowid, req.user));
+    return res.status(201).json(detail);
 });
 
 function sendChange(res, result, status = 200) {
@@ -233,25 +234,28 @@ router.delete('/:id/comments/:commentId', requireDinnerAuth, (req, res) =>
     sendChange(res, deleteProposalComment(db._raw, req.params.id, req.user, dinnerKeys(req),
         req.params.commentId, insertAdminAction)));
 
-router.patch('/:id/schedule', requireDinnerAuth, (req, res) => {
-    const { place_name, start_time, accept_proposals, visibility, qq_group, qq_group_link, contact_info } = req.body || {};
+router.patch('/:id/schedule', (req, res, next) => requireDinnerAuth(req, res, next, { codedErrors: true }), (req, res) => {
+    const invalid = error => res.status(400).json({ code: 'DINNER_SCHEDULE_INVALID', error });
+    const { place_name, place_id, start_time, accept_proposals, visibility, qq_group, qq_group_link, contact_info } = req.body || {};
     if (accept_proposals !== undefined && typeof accept_proposals !== 'boolean') {
-        return res.status(400).json({ error: '接受提案必须是布尔值' });
+        return invalid('接受提案必须是布尔值');
     }
-    if ([place_name, start_time, accept_proposals, visibility, qq_group, qq_group_link, contact_info].every(value => value === undefined)) {
-        return res.status(400).json({ error: '请填写时间、地点、接受提案设置、可见范围或联系方式' });
+    if ([place_name, place_id, start_time, accept_proposals, visibility, qq_group, qq_group_link, contact_info].every(value => value === undefined)) {
+        return invalid('请填写时间、地点、接受提案设置、可见范围或联系方式');
     }
-    if (visibility === 'private') return res.status(400).json({ error: '公开聚餐不能改为私密' });
-    if (visibility !== undefined && visibility !== 'public') return res.status(400).json({ error: '可见范围无效' });
-    if (contact_info !== undefined && contact_info !== '') return res.status(400).json({ error: '旧联系方式只能清空' });
+    if (visibility === 'private') return invalid('公开聚餐不能改为私密');
+    if (visibility !== undefined && visibility !== 'public') return invalid('可见范围无效');
+    if (contact_info !== undefined && contact_info !== '') return invalid('旧联系方式只能清空');
     const place = sanitizeText(place_name, { max: PLACE_MAX, field: '聚餐地点' });
     const time = normalizeStartTime(start_time, { future: true });
-    if (place.error || time.error) return res.status(400).json({ error: place.error || time.error });
+    if (place.error) return invalid(place.error);
+    if (time.error) return res.status(400).json({ code: 'DINNER_START_TIME_INVALID', error: time.error });
     const group = normalizeQqGroup(qq_group);
     const groupLink = normalizeQqGroupLink(qq_group_link);
-    if (group.error || groupLink.error) return res.status(400).json({ error: group.error || groupLink.error });
+    if (group.error || groupLink.error) return invalid(group.error || groupLink.error);
     return sendChange(res, setSchedule(db._raw, req.params.id, req.user, dinnerKeys(req), {
         place: place_name === undefined ? undefined : place.value || null,
+        placeId: place_id,
         time: time.value === null && start_time === undefined ? undefined : time.value,
         acceptProposals: accept_proposals,
         visibility,
@@ -261,7 +265,24 @@ router.patch('/:id/schedule', requireDinnerAuth, (req, res) => {
     }));
 });
 
-router.delete("/:id", requireDinnerAuth, (req, res) => {
+router.patch('/:id/place', (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    return requireAuthWithCode(req, res, next);
+}, (req, res) => {
+    const { place_name, place_id } = req.body || {};
+    const place = sanitizeText(place_name, { max: PLACE_MAX, field: '聚餐地点' });
+    if (place.error) return res.status(400).json({ code: 'DINNER_PLACE_INVALID', error: place.error });
+    try {
+        return sendChange(res, setDinnerPlace(db._raw, req.params.id, req.user, {
+            place: place_name === undefined ? undefined : place.value || null, placeId: place_id
+        }));
+    } catch (error) {
+        res.locals.unhandledError = error;
+        return res.status(500).json({ code: 'DINNER_REQUEST_FAILED', error: '聚餐地点更新失败，请稍后重试' });
+    }
+});
+
+router.delete("/:id", requireDinnerAuth, async (req, res) => {
     const row = req.dinner;
     const isCreator = row.creator_id === req.user.id;
     // 删别人的饭局按内容管理处理：走权限表（manage_comments），并记审计
@@ -270,17 +291,13 @@ router.delete("/:id", requireDinnerAuth, (req, res) => {
         return res.status(403).json({ error: "仅活动发起人或管理员可删除该聚餐" });
     }
 
-    db.run("DELETE FROM DinnerEvent WHERE id = ?", [row.id], (error) => {
-        if (error) return res.status(500).json({ error: error.message });
-        if (asModerator) {
-            try {
-                insertAdminAction(req.user.id, "delete-dinner", row.creator_id, JSON.stringify({ dinner_id: row.id, title: row.title }));
-            } catch (auditError) {
-                res.locals.unhandledError = auditError;
-            }
-        }
+    try {
+        await removeManagedImages(deleteDinnerWithImages(row, req.user, asModerator));
         return res.json({ success: true, id: row.id });
-    });
+    } catch (error) {
+        res.locals.unhandledError = error;
+        return res.status(500).json({ code: 'DINNER_REQUEST_FAILED', error: '聚餐删除失败，请稍后重试' });
+    }
 });
 
 function setPrivateShareHeaders(res) {

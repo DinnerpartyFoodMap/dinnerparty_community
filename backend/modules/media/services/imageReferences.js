@@ -2,6 +2,9 @@
 
 const storage = require('./imageStorage');
 const logger = require('../../../infrastructure/logger');
+const { clientFor } = require('../../../infrastructure/sqlClient');
+const { eachPhotoReference } = require('../../community/stores/dinnerAlbumStore');
+const moderation = require('../stores/imageModerationStore');
 
 const IMAGE_FIELDS = ['exterior_images', 'menu_images'];
 
@@ -27,8 +30,8 @@ function withoutObject(value, key) {
     return typeof value === 'string' ? JSON.stringify(kept) : kept;
 }
 
-function isRemovedObject(key, sql = require('../../../infrastructure/database').db._raw) {
-    return Boolean(key && sql.prepare("SELECT 1 FROM OssImageFlag WHERE object_key = ? AND status = 'removed'").get(key));
+function isRemovedObject(key, tx = require('../../../infrastructure/database').client) {
+    return Boolean(key && moderation.isRemovedObject(tx, key));
 }
 
 function filterRemovedImageUrls(urls) {
@@ -50,7 +53,8 @@ function append(map, key, entry) {
 function currentReferences(sql, keys = null) {
     const places = new Map();
     const avatars = new Map();
-    if (keys && !keys.size) return { places, avatars };
+    const dinners = new Map();
+    if (keys && !keys.size) return { places, avatars, dinners };
     for (const row of sql.prepare(`SELECT id, name, creator_id, created_time, exterior_images, menu_images FROM Place
         WHERE exterior_images IS NOT NULL OR menu_images IS NOT NULL`).iterate()) {
         const fieldsByKey = new Map();
@@ -63,7 +67,12 @@ function currentReferences(sql, keys = null) {
         const key = storage.objectKeyForUrl(row.avatar_url);
         if (key && (!keys || keys.has(key))) append(avatars, key, row);
     }
-    return { places, avatars };
+    const tx = clientFor(sql);
+    eachPhotoReference(tx, row => {
+        const key = storage.objectKeyForUrl(row.url);
+        if (key && (!keys || keys.has(key))) append(dinners, key, { ...row, field: 'photo' });
+    });
+    return { places, avatars, dinners };
 }
 
-module.exports = { IMAGE_FIELDS, readJson, referencedKeys, withoutObject, isRemovedObject, filterRemovedImageUrls, currentReferences };
+module.exports = { IMAGE_FIELDS, readJson, imageList, referencedKeys, withoutObject, isRemovedObject, filterRemovedImageUrls, currentReferences };

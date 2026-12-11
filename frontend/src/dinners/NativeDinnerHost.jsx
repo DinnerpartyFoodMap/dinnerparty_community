@@ -14,6 +14,7 @@ import { QQ_GROUP_TOOL_URL, validateQqGroupFields } from './qqGroup.js';
 import { markdownToNativeInline, markdownToPlainText } from '../components/markdown/markdownText.js';
 import { removeQueryParams } from '../platform/navigation.js';
 import { DINNER_PROPOSAL_PARAM } from './dinnerReturn.js';
+import { dinnerCardState } from './dinnerMemories.js';
 import {
     DINNER_COMMENT_PREVIEW, dinnerCommentErrorText, dinnerProposalsMode, formatDinnerCommentTime, normalizeDinnerComment, ownProposalCommentCount
 } from './dinnerComments.js';
@@ -75,6 +76,8 @@ function dinnerLabels() {
         commentDelete: t('dinner:comments.delete'), confirmDeleteComment: t('dinner:comments.confirmDelete'),
         reportDinner: t('dinner:detail.reportNative')
     });
+    // 纪念卡与相册（2026-12-11）：原生详情只放入口，页面是网页
+    Object.assign(labels, { memoriesTitle: t('dinner:memories.title') });
     for (let number = 1; number <= 3; number += 1) {
         labels[`proposalPlace${number}`] = t('dinner:proposal.place', { number });
         labels[`proposalTime${number}`] = t('dinner:proposal.time', { number });
@@ -101,6 +104,16 @@ function qqFields(values) {
 
 function shareLink(backendUrl, id, key) {
     return `${backendUrl.replace(/\/+$/, '')}/dinners/${id}/share${key ? `?key=${encodeURIComponent(key)}` : ''}`;
+}
+
+/** 原生详情里的纪念卡、相册两行和发起人的提示（与网页 DinnerMemoriesSection 同一套状态） */
+function nativeMemories(item) {
+    const card = dinnerCardState(item);
+    return {
+        cardLabel: card === 'prepare' ? t('dinner:memories.prepareCard') : card === 'ready' ? t('dinner:memories.openCard') : '',
+        albumLabel: item.has_started && item.album ? t('dinner:memories.albumTitle', { count: item.album.photo_count || 0 }) : '',
+        memoriesHint: card === 'needsTime' ? t('dinner:memories.needsTime') : card === 'prepare' ? t('dinner:memories.cardPrepare') : ''
+    };
 }
 
 function nativeDinner(item, backendUrl, currentUserId, isAdmin, linkKey = '') {
@@ -146,6 +159,9 @@ function nativeDinner(item, backendUrl, currentUserId, isAdmin, linkKey = '') {
             ? t('dinner:detail.participantsLimited', { count: item.participant_count, max: item.max_participants })
             : t('dinner:detail.participants', { count: item.participant_count }),
         isEnded: !!item.is_ended, isOrganizer: item.is_organizer, isJoined: item.is_joined,
+        // 站内地点关联（正式安排保存时回传）与纪念卡、相册入口：标签为空就不显示那一行
+        placeId: item.place_id || 0,
+        ...nativeMemories(item),
         isFull: item.max_participants != null && item.participant_count >= item.max_participants,
         canDelete: item.is_organizer || (!!currentUserId && (item.creator_id === String(currentUserId) || isAdmin)),
         myProposal: item.my_proposal ? toProposal(item.my_proposal) : null,
@@ -198,7 +214,8 @@ function createDetailPresenter(present, backendUrl, token, signal) {
 }
 
 function schedule(values) {
-    return { place_name: values.place, start_time: values.start };
+    // 新版原生页在地图选中站内地点时带 placeId；不带时后端按地点名有没有变决定保留还是清掉关联
+    return { place_name: values.place, start_time: values.start, ...(validId(values.placeId) ? { place_id: values.placeId } : {}) };
 }
 
 /**
@@ -276,9 +293,9 @@ async function dinnerAction({ type, values = {} }, backendUrl, token, signal, pr
     }
 }
 
-export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKey = '', proposal = '', create, dark, themeColor, currentUserId, isAdmin, onBack, onAuth, onUnavailable, onOpenPlace, onOpenFeedback, mapPicker: MapPicker = FullScreenMapPicker }) {
-    const callbacks = useRef({ onBack, onAuth, onUnavailable, onOpenPlace, onOpenFeedback });
-    callbacks.current = { onBack, onAuth, onUnavailable, onOpenPlace, onOpenFeedback };
+export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKey = '', proposal = '', create, dark, themeColor, currentUserId, isAdmin, onBack, onAuth, onUnavailable, onOpenPlace, onOpenMemory, onOpenFeedback, mapPicker: MapPicker = FullScreenMapPicker }) {
+    const callbacks = useRef({ onBack, onAuth, onUnavailable, onOpenPlace, onOpenMemory, onOpenFeedback });
+    callbacks.current = { onBack, onAuth, onUnavailable, onOpenPlace, onOpenMemory, onOpenFeedback };
     const latestTheme = useRef(null);
     latestTheme.current = { ...nativeThemeColors(), primary: themeColor, dark };
     const nativeSession = useRef(null);
@@ -367,6 +384,11 @@ export default function NativeDinnerHost({ backendUrl, token, dinnerId, dinnerKe
                 // 提案里的站内地点：回地图打开这家店；新版带上是哪场聚餐、谁的提案，返回时回到这份提案
                 else if (result.action === 'openPlace' && validId(result.placeId) && callbacks.current.onOpenPlace) {
                     callbacks.current.onOpenPlace(result.placeId, { dinnerId: resultDinnerId, proposal: result.proposal });
+                }
+                // 纪念卡、相册：结束原生页，网页打开对应页面，返回时回到这场聚餐
+                else if ((result.action === 'openCard' || result.action === 'openAlbum') && resultDinnerId && callbacks.current.onOpenMemory) {
+                    callbacks.current.onOpenMemory(result.action === 'openCard' ? 'card' : 'album', resultDinnerId,
+                        { key: resultDinnerId === dinnerId ? dinnerKey : '' });
                 }
                 else callbacks.current.onBack();
             } catch {

@@ -46,6 +46,7 @@ import useRandomFood from '../discovery/hooks/useRandomFood';
 import { randomFoodChromeSheet } from '../discovery/randomFoodSheet';
 import { Exposure } from '../journey/feedback';
 import { usePlaceDiaryCount } from '../journey/PlaceDiaryList';
+import { placeDinnerCount } from '../dinners/PlaceDinnerList';
 import { buildPublicUrl, getRuntimeConfig, imageThumbnailUrl } from '../platform/runtimeConfig';
 import { shareContent, copyText } from '../platform/share';
 import { openExternal } from '../platform/navigation';
@@ -411,6 +412,9 @@ export default function MapUI(props) {
     // 地点小卡上的「相关日记 N 篇」：只统计仍公开的日记，按篇计数
     const diaryCount = usePlaceDiaryCount(selectedPlace && selectedPlace.isMarked !== false && !pickerMode ? selectedPlace.id : null, backendUrl);
     const openDiaries = () => { setDetailFocus('diaries'); setDetailOpen(true); };
+    // 「在这里办过的聚餐 N 场」：数量随地点详情下发
+    const dinnerCount = pickerMode ? 0 : placeDinnerCount(selectedPlace);
+    const openDinners = () => { setDetailFocus('dinners'); setDetailOpen(true); };
     // 评价：小卡显示汇总，点开评价面板查看分布、按口味加权并选择自己的评价
     const ratingPlaceId = selectedPlace && selectedPlace.isMarked !== false && !pickerMode ? selectedPlace.id : null;
     const placeRating = usePlaceRating({ backendUrl, token: isAuthenticated ? token : null, placeId: ratingPlaceId, onSummary: onRatingSummary });
@@ -1462,6 +1466,7 @@ export default function MapUI(props) {
                             ...(moderationFixable ? { keepsOpen: true } : { disabled: true })
                         },
                         diaryCount > 0 && { id: 'diaries', title: t('map:ui.diaryCount', { diaryCount }), symbol: sfSymbol('diaries'), keepsOpen: true },
+                        dinnerCount > 0 && { id: 'dinners', title: t('map:ui.dinnerCount', { count: dinnerCount }), symbol: sfSymbol('dinners'), keepsOpen: true },
                         !unmarked && isAdmin && { id: 'comments', title: t('map:editEvidence.history'), symbol: sfSymbol('comments'), keepsOpen: true },
                         canOpenModifier && {
                             id: 'modifier',
@@ -1627,6 +1632,7 @@ export default function MapUI(props) {
                 case 'moderation': if (moderationFixable) openManagePanel?.(); break;
                 case 'comments': if (isAdmin) openCommentPanel?.(); break;
                 case 'diaries': openDiaries(); break;
+                case 'dinners': openDinners(); break;
                 case 'checkIn': openCheckIn(); break;
                 case 'comment': openCommentForm(); break;
                 case 'rate':
@@ -2327,6 +2333,15 @@ export default function MapUI(props) {
                     style={{ marginTop: 6, padding: 0, border: 0, background: 'transparent', color: 'var(--theme-primary)', fontSize: 13, cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 3 }}
                 >
                     {tx('map:ui.diaryCount', { diaryCount })}
+                </button>
+            )}
+            {dinnerCount > 0 && (
+                <button
+                    type="button"
+                    onClick={openDinners}
+                    style={{ display: 'block', marginTop: 6, padding: 0, border: 0, background: 'transparent', color: 'var(--theme-primary)', fontSize: 13, cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 3 }}
+                >
+                    {t('map:ui.dinnerCount', { count: dinnerCount })}
                 </button>
             )}
 

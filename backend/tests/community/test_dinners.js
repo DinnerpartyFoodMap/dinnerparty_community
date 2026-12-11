@@ -41,9 +41,11 @@ async function testPrivateDinners(call, { organizer, member, outsider, moderator
     const { input: qqGroupHtml, value: qqGroupLink } = qqLinkCases.valid[1];
     const title = '仅邀请火锅';
     const base = { title, description, qq_group: ' 12345 ', qq_group_link: qqGroupHtml, contact_info: '忽略此字段' };
-    assert.deepEqual((await call('POST', '', organizer, { ...base, visibility: 'hidden' })).data, { error: '可见范围无效' });
+    assert.deepEqual((await call('POST', '', organizer, { ...base, visibility: 'hidden' })).data,
+        { code: 'DINNER_INVALID', error: '可见范围无效' });
     const groupRequired = { error: '填写加群链接时请同时填写 QQ 群号' };
-    assert.deepEqual((await call('POST', '', organizer, { ...base, qq_group: '' })).data, groupRequired);
+    assert.deepEqual((await call('POST', '', organizer, { ...base, qq_group: '' })).data,
+        { ...groupRequired, code: 'DINNER_INVALID' });
     const created = await call('POST', '', organizer, { ...base, visibility: 'private' });
     assert.equal(created.status, 201, JSON.stringify(created.data));
     const { id, share_key: key } = created.data;
@@ -85,16 +87,18 @@ async function testPrivateDinners(call, { organizer, member, outsider, moderator
     // 即使活动结束、请求体缺失或账号被封禁，无访问权时仍先返回相同的 404。
     db._raw.prepare("UPDATE DinnerEvent SET status = 'closed' WHERE id = ?").run(id);
     for (const [method, suffix] of routes) {
+        const expected = suffix === '/schedule' || (method === 'GET' && suffix === '')
+            ? { ...notFound, code: 'DINNER_NOT_FOUND' } : notFound;
         for (const token of [undefined, outsider, banned]) {
             for (const query of ['', `?key=${'x'.repeat(key.length)}`]) {
                 const result = await call(method, `${event}${suffix}${query}`, token);
                 assert.equal(result.status, 404, `${method} ${suffix} ${JSON.stringify(result.data)}`);
-                assert.deepEqual(result.data, notFound);
+                assert.deepEqual(result.data, expected);
             }
         }
         const missing = await call(method, `/999999${suffix}`, outsider);
         assert.equal(missing.status, 404);
-        assert.deepEqual(missing.data, notFound);
+        assert.deepEqual(missing.data, expected);
     }
     assert.equal((await call('PUT', `${event}/participants/me${eventQuery}`, outsider)).status, 409);
     assert.equal((await call('PUT', `${event}/participants/me${eventQuery}`, banned)).status, 403);
@@ -151,7 +155,8 @@ async function testPrivateDinners(call, { organizer, member, outsider, moderator
 
     const schedule = `${event}/schedule`;
     assert.equal((await call('PATCH', schedule, organizer, { contact_info: '新自由文本' })).status, 400);
-    assert.deepEqual((await call('PATCH', schedule, organizer, { qq_group: '' })).data, groupRequired);
+    assert.deepEqual((await call('PATCH', schedule, organizer, { qq_group: '' })).data,
+        { ...groupRequired, code: 'DINNER_SCHEDULE_INVALID' });
     const replacementLink = qqLinkCases.valid[3].value;
     const changed = await call('PATCH', schedule, organizer, { qq_group: '123456', qq_group_link: replacementLink });
     assert.equal(changed.status, 200);
@@ -175,7 +180,7 @@ async function testPrivateDinners(call, { organizer, member, outsider, moderator
     assert.equal(dbTimestamp.get(id).updated_time, '2000-01-01');
     const rejected = await call('PATCH', schedule, organizer, { visibility: 'private' });
     assert.equal(rejected.status, 400);
-    assert.deepEqual(rejected.data, { error: '公开聚餐不能改为私密' });
+    assert.deepEqual(rejected.data, { code: 'DINNER_SCHEDULE_INVALID', error: '公开聚餐不能改为私密' });
 
     const publicShare = await call('GET', `${event}/share`);
     const publicOg = await call('GET', `${event}/og-image`);
@@ -204,7 +209,8 @@ async function testPrivateDinners(call, { organizer, member, outsider, moderator
     const deleted = await call('DELETE', `/${second.data.id}`, moderator);
     assert.equal(deleted.status, 200);
     assert.deepEqual(deleted.data, { success: true, id: second.data.id });
-    assert.deepEqual((await call('GET', `/${second.data.id}?key=${second.data.share_key}`)).data, notFound);
+    assert.deepEqual((await call('GET', `/${second.data.id}?key=${second.data.share_key}`)).data,
+        { ...notFound, code: 'DINNER_NOT_FOUND' });
     assert.deepEqual(JSON.parse(db._raw.prepare("SELECT details FROM AdminAudit WHERE action = 'delete-dinner'").get().details),
         { dinner_id: second.data.id, title: '私密删除测试' });
 }

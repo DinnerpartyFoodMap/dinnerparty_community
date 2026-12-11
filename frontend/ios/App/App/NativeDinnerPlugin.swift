@@ -190,6 +190,11 @@ private final class NativeDinnerSession: ObservableObject {
         onClose?(["action": "openPlace", "placeId": placeID, "dinnerId": dinnerID, "proposal": memberID])
     }
 
+    /// 纪念卡 / 相册：结束聚餐页，网页打开对应页面；返回时网页重新打开这场聚餐
+    func openMemory(_ action: String, dinnerID: Int) {
+        onClose?(["action": action, "dinnerId": dinnerID])
+    }
+
     func reopenProposal(_ memberID: String, dinnerID: Int) { pendingProposal = (dinnerID, memberID) }
 
     func hasPendingProposal(for dinnerID: Int) -> Bool { pendingProposal?.dinnerID == dinnerID }
@@ -394,6 +399,12 @@ private struct NativeDinner: Identifiable {
     let commentPreview: Int
     /// 清空自己的提案前的确认（提案下有评论时才有）
     let clearProposalConfirm: String
+    /// 正式地点关联的站内地点（0 = 没有关联）；保存安排时地点名没变就带回去
+    let placeId: Int
+    /// 纪念卡、相册入口的文字（空 = 不显示那一行）和发起人的提示；页面是网页
+    let cardLabel: String
+    let albumLabel: String
+    let memoriesHint: String
 
     init?(_ value: JSObject) {
         guard let id = value["id"] as? Int, let title = value["title"] as? String else { return nil }
@@ -438,6 +449,10 @@ private struct NativeDinner: Identifiable {
         canReport = value["canReport"] as? Bool ?? false
         commentPreview = max((value["commentPreview"] as? NSNumber)?.intValue ?? 3, 1)
         clearProposalConfirm = value["clearProposalConfirm"] as? String ?? ""
+        placeId = (value["placeId"] as? NSNumber)?.intValue ?? 0
+        cardLabel = value["cardLabel"] as? String ?? ""
+        albumLabel = value["albumLabel"] as? String ?? ""
+        memoriesHint = value["memoriesHint"] as? String ?? ""
     }
 }
 
@@ -802,6 +817,8 @@ private struct NativeDinnerCreate: View {
     @State private var title = ""
     @State private var description = ""
     @State private var place = ""
+    /// 地图选中的站内地点：聚餐会出现在这家店的详情里
+    @State private var placeRef: NativeDinnerPlaceRef?
     @State private var start: Date?
     @State private var max = ""
     @State private var isPrivate = false
@@ -816,7 +833,7 @@ private struct NativeDinnerCreate: View {
         Form {
             Section {
                 TextField(session.text("titleField"), text: $title)
-                NativeDinnerPlaceField(session: session, title: session.text("placeField"), place: $place)
+                NativeDinnerPlaceField(session: session, title: session.text("placeField"), place: $place, placeRef: $placeRef)
                 Toggle(session.text("acceptProposals"), isOn: $acceptProposals)
                 NativeDinnerDateField(session: session, title: session.text("timeField"), date: $start)
             }.listRowBackground(FM.bgSurface)
@@ -857,7 +874,7 @@ private struct NativeDinnerCreate: View {
         defer { busy = false }
         do {
             let payload = try await session.request("create", values: ["title": title, "description": description,
-                "place": place, "start": nativeDinnerISO(start), "max": max, "acceptProposals": acceptProposals,
+                "place": place, "placeId": placeRef?.id ?? 0, "start": nativeDinnerISO(start), "max": max, "acceptProposals": acceptProposals,
                 "isPrivate": isPrivate, "qqGroup": qqGroup, "qqGroupLink": qqGroupLink])
             guard let item = payload["item"] as? JSObject, let id = item["id"] as? Int else {
                 throw NativeDinnerError(message: "")
@@ -885,6 +902,7 @@ private struct NativeDinnerDetail: View {
     @State private var confirmLeave = false
     @State private var visible = false
     @State private var schedulePlace = ""
+    @State private var schedulePlaceRef: NativeDinnerPlaceRef?
     @State private var scheduleTime: Date?
     @State private var places = Array(repeating: "", count: 3)
     @State private var placeRefs: [NativeDinnerPlaceRef?] = Array(repeating: nil, count: 3)
@@ -910,6 +928,7 @@ private struct NativeDinnerDetail: View {
             Form {
                 if let item {
                     summary(item)
+                    if !item.cardLabel.isEmpty || !item.albumLabel.isEmpty || !item.memoriesHint.isEmpty { memories(item) }
                     members(item)
                     proposals(item)
                     if !item.isEnded && item.isOrganizer { schedule(item) }
@@ -1104,7 +1123,11 @@ private struct NativeDinnerDetail: View {
                         }
                         if canAdopt {
                             Spacer()
-                            Button(session.text("usePlace")) { schedulePlace = place; adoptionToast = UUID() }
+                            Button(session.text("usePlace")) {
+                                schedulePlaceRef = member.proposal?.placeRefs[index]
+                                schedulePlace = place
+                                adoptionToast = UUID()
+                            }
                                 .modifier(NativeDinnerPrimaryButton(size: .small)).fixedSize()
                         }
                     }
@@ -1181,6 +1204,22 @@ private struct NativeDinnerDetail: View {
         }
     }
 
+    /// 纪念卡与聚餐相册：两行入口，点了结束原生页、由网页打开；发起人还没定时间或在提前准备时显示提示
+    private func memories(_ item: NativeDinner) -> some View {
+        Section {
+            if !item.cardLabel.isEmpty {
+                Button(item.cardLabel) { session.openMemory("openCard", dinnerID: item.id) }
+            }
+            if !item.albumLabel.isEmpty {
+                Button(item.albumLabel) { session.openMemory("openAlbum", dinnerID: item.id) }
+            }
+        } header: {
+            Text(session.text("memoriesTitle"))
+        } footer: {
+            if !item.memoriesHint.isEmpty { Text(item.memoriesHint) }
+        }.listRowBackground(FM.bgSurface)
+    }
+
     /// 举报这场聚餐：网页打开意见反馈（预填聚餐标题、编号和链接），反馈页叠在聚餐页上；没登录先登录
     private func report(_ dinner: NativeDinner) {
         guard session.canWrite else { session.login(dinnerID: id); return }
@@ -1190,10 +1229,11 @@ private struct NativeDinnerDetail: View {
     @ViewBuilder
     private func schedule(_ dinner: NativeDinner) -> some View {
         Section(session.text("schedule")) {
-            NativeDinnerPlaceField(session: session, title: session.text("schedulePlace"), place: $schedulePlace)
+            NativeDinnerPlaceField(session: session, title: session.text("schedulePlace"), place: $schedulePlace, placeRef: $schedulePlaceRef)
             NativeDinnerDateField(session: session, title: session.text("scheduleTime"), date: $scheduleTime)
             Button(session.text(busy ? "saving" : "saveSchedule")) {
-                Task { await change("schedule", values: ["place": schedulePlace, "start": nativeDinnerISO(scheduleTime)], success: "scheduleSaved") }
+                Task { await change("schedule", values: ["place": schedulePlace, "placeId": schedulePlaceRef?.id ?? 0,
+                                                         "start": nativeDinnerISO(scheduleTime)], success: "scheduleSaved") }
             }.modifier(NativeDinnerPrimaryButton()).disabled(busy)
         }.listRowBackground(FM.bgSurface)
     }
@@ -1255,6 +1295,7 @@ private struct NativeDinnerDetail: View {
         guard resetDrafts else { return }
         qqGroupDraft = dinner.qqGroup
         qqLinkDraft = dinner.qqGroupLinkText
+        schedulePlaceRef = dinner.placeId > 0 ? NativeDinnerPlaceRef(id: dinner.placeId, name: dinner.place) : nil
         schedulePlace = dinner.place
         scheduleTime = dinner.start
         let suggestedPlaces = dinner.myProposal?.places ?? []

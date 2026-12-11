@@ -43,6 +43,9 @@
     "dinnerReport": {
         "template": "通報する食事会：{{title}}（番号 {{id}}）\n{{link}}\n\n通報の理由："
     },
+    "dinnerPhotoReport": {
+        "template": "通報する食事会アルバムの写真：{{title}}（食事会番号 {{id}}、写真番号 {{photo}}）\n{{link}}\n\n通報の理由（ご自身が写っていて公開を望まない場合も、その旨をお書きください）："
+    },
     "diaryReport": {
         "template": "通報する日記：{{title}}（作者 {{author}}）\n{{link}}\n\n通報の理由：",
         "untitled": "無題の日記"

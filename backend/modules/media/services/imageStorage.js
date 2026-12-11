@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const sharp = require('sharp');
 const { backendPath } = require('../../../infrastructure/paths');
+const logger = require('../../../infrastructure/logger');
 
 // UPLOADS_DIR 仅供测试指向临时目录
 const LOCAL_UPLOAD_DIR = process.env.UPLOADS_DIR ? path.resolve(process.env.UPLOADS_DIR) : backendPath('uploads');
@@ -144,7 +145,9 @@ function objectKeyForUrl(url) {
 }
 
 function kindForObjectKey(key) {
-    return key.startsWith(`${config.prefix}/avatars/`) ? 'avatar' : 'place';
+    if (key.startsWith(`${config.prefix}/avatars/`)) return 'avatar';
+    if (key.startsWith(`${config.prefix}/dinners/`)) return 'dinner';
+    return 'place';
 }
 
 /** uploads 下的相对路径（`文件名` 或 `目录/文件名`），每段只含安全字符 */
@@ -215,7 +218,7 @@ function stripJpegMetadata(buffer) {
  * - JPEG 带旋转方向（未经前端处理的原图）：按方向摆正后重新编码，保留色彩配置
  * - PNG / WebP 带元数据或旋转方向：重新编码（PNG 无损）；GIF、动图原样保留
  */
-async function prepareImage(buffer) {
+async function prepareImage(buffer, { still = false } = {}) {
     let meta;
     try {
         meta = await sharp(buffer, { animated: true }).metadata();
@@ -232,7 +235,8 @@ async function prepareImage(buffer) {
         return { buffer: output, format };
     }
     const animated = (meta.pages || 1) > 1;
-    if (meta.format === 'gif' || animated || !(rotated || meta.exif || meta.xmp || meta.iptc)) return { buffer, format };
+    if (meta.format === 'gif' || (!still && animated)
+        || !(animated || rotated || meta.exif || meta.xmp || meta.iptc || (still && meta.comments?.length))) return { buffer, format };
     const image = sharp(buffer).rotate().keepIccProfile();
     const output = await (meta.format === 'png' ? image.png() : image.webp({ quality: REENCODE_QUALITY })).toBuffer();
     return { buffer: output, format };
@@ -325,14 +329,16 @@ async function* listManagedObjects() {
  * 保存一张已校验格式的图片，返回写入数据库的地址。
  * 本地模式返回 /uploads/<文件名>（前端拼接 API 地址）；OSS 模式返回自有域名的完整地址。
  */
-async function saveImage(buffer, format) {
-    const filename = newFilename(format.ext);
+async function saveImage(buffer, format, { kind = 'place' } = {}) {
+    const dinner = kind === 'dinner';
+    const filename = dinner ? `dinners/${crypto.randomUUID()}.${format.ext}` : newFilename(format.ext);
     if (config.enabled) {
-        await putObject(filename, buffer, format.contentType);
+        await putObject(filename, buffer, format.contentType, dinner ? { cacheControl: 'no-store' } : undefined);
         return publicUrlFor(filename);
     }
-    await fs.promises.mkdir(LOCAL_UPLOAD_DIR, { recursive: true });
-    await fs.promises.writeFile(path.join(LOCAL_UPLOAD_DIR, filename), buffer, { flag: 'wx' });
+    const target = path.join(LOCAL_UPLOAD_DIR, filename);
+    await fs.promises.mkdir(path.dirname(target), { recursive: true });
+    await fs.promises.writeFile(target, buffer, { flag: 'wx' });
     return `/uploads/${filename}`;
 }
 
@@ -360,6 +366,88 @@ async function removeAvatarImage(url) {
     return true;
 }
 
+/** 只从配置的上传目录或 OSS 读取本站图片，兼容已迁移到 OSS 的旧 uploads 地址。 */
+async function readManagedImage(url) {
+    const name = localUploadName(typeof url === 'string' ? url.split(/[?#]/, 1)[0] : url);
+    if (isSafeName(name)) {
+        try {
+            return await fs.promises.readFile(await resolvedLocalImagePath(name, { followFile: true }));
+        } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+        }
+    }
+    const key = objectKeyForUrl(url);
+    if (!key || !config.enabled) return null;
+    try {
+        const { content } = await getClient().get(key, { timeout: 10000 });
+        return Buffer.from(content);
+    } catch (error) {
+        if (isMissingObject(error)) return null;
+        throw error;
+    }
+}
+
+async function deleteManagedObject(key, { includeLocal = false } = {}) {
+    if (!isManagedObjectKey(key)) return false;
+    const name = key.slice(config.prefix.length + 1);
+    if (includeLocal && isSafeName(name)) await unlinkLocalImage(name);
+    if (!config.enabled) return false;
+    try {
+        await getClient().delete(key, { timeout: 10000 });
+    } catch (error) {
+        if (!isMissingObject(error)) throw error;
+    }
+    return true;
+}
+
+async function resolvedLocalImagePath(name, { followFile = false } = {}) {
+    const root = await fs.promises.realpath(LOCAL_UPLOAD_DIR);
+    const target = path.join(root, name);
+    const resolved = await fs.promises.realpath(followFile ? target : path.dirname(target));
+    const relative = path.relative(root, resolved);
+    if (path.isAbsolute(relative) || relative === '..' || relative.startsWith(`..${path.sep}`)) {
+        throw new Error('图片不在本站上传目录内');
+    }
+    return followFile ? resolved : path.join(resolved, path.basename(target));
+}
+
+async function unlinkLocalImage(name) {
+    try {
+        await fs.promises.unlink(await resolvedLocalImagePath(name));
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+    }
+}
+
+/** 在调用方提交业务变更后删除图片，并尽力刷新原图与缩略图的缓存。 */
+async function removeManagedImage(url) {
+    const key = objectKeyForUrl(url);
+    if (!key) return;
+    const localName = localUploadName(url.split(/[?#]/, 1)[0]);
+    if (isSafeName(localName)) {
+        try {
+            await unlinkLocalImage(localName);
+        } catch (error) {
+            logger.error('Local image delete failed', { event: 'media.delete.local_failed', key, error });
+        }
+    }
+    try {
+        if (!await deleteManagedObject(key)) return;
+        const publicUrl = publicUrlForKey(key);
+        const { cdnVariantUrls } = require('./imageCdnVariants');
+        await require('../../../infrastructure/aliyunEsa').purgeImage(publicUrl, { variants: cdnVariantUrls(publicUrl) });
+    } catch (error) {
+        logger.error('OSS image delete or purge failed', { event: 'media.delete.oss_failed', key, error });
+    }
+}
+
+async function removeManagedImages(urls) {
+    const unique = [...new Set(urls.filter(Boolean))];
+    for (let offset = 0; offset < unique.length; offset += 10) {
+        await Promise.all(unique.slice(offset, offset + 10).map(removeManagedImage));
+    }
+}
+
 /** 本地已没有的历史 /uploads/<相对路径>：OSS 模式下跳转到 OSS 上的同名文件。 */
 function legacyRedirectUrl(name) {
     if (!config.enabled || !config.publicBaseUrl || !isSafeName(name)) return null;
@@ -381,6 +469,10 @@ module.exports = {
     saveImage,
     saveAvatarImage,
     removeAvatarImage,
+    readManagedImage,
+    deleteManagedObject,
+    removeManagedImage,
+    removeManagedImages,
     putObject,
     readObject,
     headObject,
