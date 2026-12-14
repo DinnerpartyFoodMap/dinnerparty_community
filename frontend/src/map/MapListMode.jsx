@@ -3,6 +3,7 @@ import ScrollableView from '../components/layout/ScrollableView';
 import AnchoredPopover from '../components/overlay/AnchoredPopover';
 import { MapScopeMenu, radiusText } from './MapCenterMenu';
 import PlaceListView from '../places/PlaceListView';
+import InlineHint from '../components/feedback/InlineHint';
 import { t } from '../i18n/index.js';
 import '../places/placeList.css';
 
@@ -12,8 +13,9 @@ import '../places/placeList.css';
  * 标签 / 人均与地图共用同一份筛选；中心与距离合成一个无边框按钮（“我的位置 · 3 公里内”），点开后在同一个菜单里选：
  * 中心默认是定位到的位置（还没定位时是打开列表时的地图中心），也可以在全屏地图上自己选（与修改地点位置同一个选点界面）。
  * 点列表里的地点回到地图并打开它；hidden 时（从列表打开的地点卡片还开着）列表保留在下面，关掉卡片后原样回来。
+ * intro：第一次进入列表时标题下的一句说明（MapUI 用 useFeatureIntro 管理）。
  */
-export default function MapListMode({ backendUrl, token, filter, locatedCenter, getMapCenter, onPickCenter, onOpenPlace, hidden = false, insets = {} }) {
+export default function MapListMode({ backendUrl, token, filter, locatedCenter, getMapCenter, onPickCenter, onOpenPlace, hidden = false, intro = null, insets = {} }) {
     const [radiusKm, setRadiusKm] = useState(3);
     // 'auto'：定位到的位置，没定位时是地图中心；'map'：地图中心；'custom'：在地图上选的点
     const [centerChoice, setCenterChoice] = useState('auto');
@@ -56,6 +58,7 @@ export default function MapListMode({ backendUrl, token, filter, locatedCenter, 
             <ScrollableView className="fm-map-list__scroll" style={{ height: '100%', boxSizing: 'border-box', padding: `${insets.top ?? 16}px 16px ${insets.bottom ?? 24}px` }}>
                 <div className="fm-place-list">
                     <h2 className="fm-map-list__title">{t('places:list.title')}</h2>
+                    {intro && <InlineHint style={{ marginBottom: 12 }}>{intro}</InlineHint>}
                     <PlaceListView backendUrl={backendUrl} token={token} filter={filter} distance={distance} onOpenPlace={onOpenPlace}>
                         <div className="fm-map-list__distance">
                             <button

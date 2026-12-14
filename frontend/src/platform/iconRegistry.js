@@ -51,6 +51,8 @@ const ICONS = Object.freeze({
     comments: ['chat_bubble', 'text.bubble'],
     writeComment: ['add_comment', 'square.and.pencil'],
     details: ['info', 'info.circle'],
+    // 行内提示条（功能第一次打开时的说明）
+    hint: ['info', 'info.circle'],
     addPhoto: ['add_photo_alternate', 'photo.badge.plus'],
     photo: ['image', 'photo'],
     riskWarning: ['warning', 'exclamationmark.triangle'],

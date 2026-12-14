@@ -444,6 +444,15 @@ private struct NativeAlongRouteView: View {
                               onClose: { model.requestClose() }) {
                 Color.clear
             }
+            // 标题下常驻一行说明（与网页面板的副标题相同；顺路吃没有首次说明）。整行宽度、可换行，不塞进标题行
+            Text(model.text("subtitle", "沿高德行程找饭联已收录地点"))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     NativeSheetGroup(model.text("shareLink", "高德行程分享"), footer: model.trip) {

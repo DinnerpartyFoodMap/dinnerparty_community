@@ -633,6 +633,7 @@ struct MapChromeMenuPanel: View {
         case "accent": return accent
         case "warning": return FM.warning
         case "danger", "exclude": return FM.danger
+        case "info": return FM.info
         default: return nil
         }
     }
@@ -644,6 +645,7 @@ struct MapChromeMenuPanel: View {
         case "accent": return accent.fmReadableText
         case "warning": return FM.warningText
         case "danger", "exclude": return FM.dangerText
+        case "info": return FM.infoText
         default: return nil
         }
     }

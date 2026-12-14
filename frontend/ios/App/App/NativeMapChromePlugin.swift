@@ -473,7 +473,8 @@ public class NativeMapChromePlugin: CAPPlugin, CAPBridgedPlugin {
                 footnote: rawStyle == "footnote",
                 chips: rawStyle == "chips",
                 menu: rawStyle == "menu",
-                rows: parseRows(rawSection["rows"], budget: &budget),
+                // 提示块的行是完整句子（功能的首次说明），上限放宽（nativeMapChrome.js 的 NOTE_TITLE_LIMIT 相同）
+                rows: parseRows(rawSection["rows"], budget: &budget, titleLimit: style == "note" ? 200 : 60),
                 range: rawStyle == "range" ? parseRange(rawSection["range"]) : nil,
                 style: style,
                 field: field
@@ -518,7 +519,7 @@ public class NativeMapChromePlugin: CAPPlugin, CAPBridgedPlugin {
         )
     }
 
-    private static func parseRows(_ raw: JSValue?, budget: inout Int) -> [MapChromeSheetRow] {
+    private static func parseRows(_ raw: JSValue?, budget: inout Int, titleLimit: Int = 60) -> [MapChromeSheetRow] {
         var rows: [MapChromeSheetRow] = []
         var seen = Set<String>()
         for rawRow in ((raw as? JSArray) ?? []).compactMap({ $0 as? JSObject }) {
@@ -526,7 +527,7 @@ public class NativeMapChromePlugin: CAPPlugin, CAPBridgedPlugin {
             budget -= 1
             rows.append(MapChromeSheetRow(
                 id: rowId,
-                title: clip(rawRow["title"], 60) ?? rowId,
+                title: clip(rawRow["title"], titleLimit) ?? rowId,
                 subtitle: clip(rawRow["subtitle"], 80),
                 symbol: clip(rawRow["symbol"], 64),
                 tone: rawRow["tone"] as? String,

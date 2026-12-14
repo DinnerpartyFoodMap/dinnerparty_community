@@ -5,6 +5,7 @@ import { materialIcon } from '../../platform/iconRegistry.js';
 import RangeSlider from '../../components/forms/RangeSlider';
 import SelectInput from '../../components/forms/SelectInput';
 import TextInput from '../../components/forms/TextInput';
+import InlineHint from '../../components/feedback/InlineHint';
 import { loadCategoryAliases, loadCategoryDirectory } from '../categoryDirectory';
 import { tagSearchView } from '../categoryMatch';
 import { loadPlaceRegions, peekPlaceRegions, regionPath } from '../placeRegions';
@@ -20,8 +21,9 @@ const TAG_TONES = { include: 'success', exclude: 'danger' };
 /**
  * 筛选内容：标签（常用在前，可展开全部，可搜索）与人均拉杆。value / onChange 是 placeFilter.js 的筛选对象，改动立即生效。
  * 点一下标签变绿（包含，多个绿色命中任一即可），再点变红（排除，命中任一就不显示），再点取消。
+ * intro：地图上第一次打开筛选时最上面的一句说明（MapUI 传入；/places 页没有地图搜索，不传）。
  */
-export default function PlaceFilterPanel({ backendUrl, value = DEFAULT_PLACE_FILTER, onChange }) {
+export default function PlaceFilterPanel({ backendUrl, value = DEFAULT_PLACE_FILTER, onChange, intro = null }) {
     const [categories, setCategories] = useState([]);
     const [loadError, setLoadError] = useState('');
     const [showAll, setShowAll] = useState(false);
@@ -82,6 +84,7 @@ export default function PlaceFilterPanel({ backendUrl, value = DEFAULT_PLACE_FIL
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, color: 'var(--color-text-primary)' }}>
+            {intro && <InlineHint>{intro}</InlineHint>}
             <section>
                 <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, margin: '0 0 8px' }}>
                     <h3 style={{ margin: 0, fontSize: 15 }}>{t('places:filter.regionTitle')}</h3>

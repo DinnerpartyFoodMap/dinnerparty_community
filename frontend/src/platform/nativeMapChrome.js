@@ -60,9 +60,12 @@ export const NATIVE_DRAWER_EVENTS = Object.freeze(['select']);
 // 操作指引的目标：上滑展开更多功能（工具栏本身）
 export const NATIVE_TOUR_DRAWER = 'drawer';
 const SHEET_ROW_LIMIT = 300;
-const SHEET_TONES = ['danger', 'muted', 'warning', 'accent', 'include', 'exclude', 'link', 'success'];
+const SHEET_TONES = ['danger', 'muted', 'warning', 'accent', 'include', 'exclude', 'link', 'success', 'info'];
 const SHEET_MESSAGE_TONES = ['loading', 'danger', 'success'];
 const SECTION_STYLES = ['footnote', 'chips', 'menu', 'stat', 'note', 'bars', 'grid', 'photos'];
+// 面板行标题的长度上限；note 提示块的行放完整句子，上限放宽（NativeMapChromePlugin.swift 相同）
+const ROW_TITLE_LIMIT = 60;
+const NOTE_TITLE_LIMIT = 200;
 const SHEET_ACTION_LIMIT = 6;
 const SHEET_SIZES = ['fit', 'list', 'card'];
 
@@ -465,12 +468,14 @@ function sanitizeSections(list, budget) {
     return (Array.isArray(list) ? list : []).slice(0, 8).map((section, index) => {
         const range = section && section.style === 'range' ? sanitizeRange(section.range) : null;
         const field = section && section.style === 'input' ? sanitizeField(section.field) : null;
+        const style = range ? 'range' : field ? 'input' : (section && SECTION_STYLES.includes(section.style) ? section.style : 'list');
         return {
             id: clipText(section && section.id, 32) || `section-${index}`,
             title: clipText(section && section.title, 40),
             footer: clipText(section && section.footer, 120),
-            style: range ? 'range' : field ? 'input' : (section && SECTION_STYLES.includes(section.style) ? section.style : 'list'),
-            rows: sanitizeSheetRows(section && section.rows, budget),
+            style,
+            // 提示块的行是完整句子（功能的首次说明），日文比中文长，60 字会断在半句
+            rows: sanitizeSheetRows(section && section.rows, budget, style === 'note' ? NOTE_TITLE_LIMIT : ROW_TITLE_LIMIT),
             ...(range ? { range } : null),
             ...(field ? { field } : null)
         };
@@ -554,7 +559,7 @@ function sanitizeImageURL(value) {
     } catch { return undefined; }
 }
 
-function sanitizeSheetRows(list, budget) {
+function sanitizeSheetRows(list, budget, titleLimit = ROW_TITLE_LIMIT) {
     const seen = new Set();
     const rows = [];
     for (const row of Array.isArray(list) ? list : []) {
@@ -571,7 +576,7 @@ function sanitizeSheetRows(list, budget) {
         const value = Number(row.value);
         rows.push({
             id,
-            title: clipText(row.title, 60) || id,
+            title: clipText(row.title, titleLimit) || id,
             subtitle,
             ...(subtitleEmphasis && subtitle?.includes(subtitleEmphasis) ? { subtitleEmphasis } : null),
             symbol: clipText(row.symbol, 64),

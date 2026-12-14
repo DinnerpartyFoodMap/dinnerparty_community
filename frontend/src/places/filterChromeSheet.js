@@ -38,7 +38,7 @@ function regionMenu(level, title, options, selected) {
  * 面板快照。categories 为分类目录（常用在前）；showAll 为展开全部标签；loading / error 为目录读取状态；
  * tagQuery 为标签搜索框里的文字，aliases 为已并入的旧标签（GET /categories/aliases）。
  */
-export function filterChromeSheet({ filter, categories = [], regions = [], showAll = false, loading = false, error = '', tagQuery = '', aliases = [] }) {
+export function filterChromeSheet({ filter, categories = [], regions = [], showAll = false, loading = false, error = '', tagQuery = '', aliases = [], intro = null }) {
     const value = normalizePlaceFilter(filter);
     const picked = [...value.tags, ...value.excludeTags];
     const view = tagSearchView({ categories, picked, showAll, query: tagQuery, aliases });
@@ -73,7 +73,11 @@ export function filterChromeSheet({ filter, categories = [], regions = [], showA
         });
     }
     const sections = [];
-    // 地区：选了省才出现市，选了市才出现区（原生面板最多 8 段）
+    // 第一次打开时最上面的一句说明（MapUI 的 useFeatureIntro），与网页面板的行内提示条相同
+    if (intro) {
+        sections.push({ id: 'intro', style: 'note', rows: [{ id: 'intro', title: intro, symbol: sfSymbol('hint'), tone: 'info' }] });
+    }
+    // 地区：选了省才出现市，选了市才出现区（原生面板最多 8 段：说明 + 省 / 市 / 区 + 标签搜索 + 标签 + 人均 = 7）
     const [provinceNode, cityNode] = regionPath(regions, value);
     if (regions.length || value.province) {
         sections.push(regionMenu('province', t('places:filter.regionProvince'), regions, value.province));

@@ -8,6 +8,8 @@ import {
 import { regionBounds, regionPath } from '../../../src/places/placeRegions.js';
 import { needsUpdate } from '../../../src/platform/appUpdate.js';
 import { applyFilterSheetRow, filterChromeSheet } from '../../../src/places/filterChromeSheet.js';
+import { sanitizeSheet } from '../../../src/platform/nativeMapChrome.js';
+import { sfSymbol } from '../../../src/platform/iconRegistry.js';
 
 // 规整：去重、min > max 互换、拉杆两端等于不设
 assert.deepEqual(normalizePlaceFilter({ tags: ['火锅店', ' 火锅店 ', '', 3], minCost: 80, maxCost: 30 }), { tags: ['火锅店'], excludeTags: [], minCost: 30, maxCost: 80, province: null, city: null, district: null });
@@ -166,6 +168,21 @@ assert.deepEqual([change.filter.province, change.filter.city], ['广东省', '�
 assert.equal(applyFilterSheetRow(change.filter, 'region:province:').filter.province, null);
 assert.equal(applyFilterSheetRow(change.filter, 'region:planet:地球'), null);
 assert.equal(filterChromeSheet({ filter: EMPTY_PLACE_FILTER, categories: directory }).sections.some((section) => section.style === 'menu'), false, 'no region menus without region data');
+// 第一次打开时的说明：最上面一段 info 提示块；最多 8 段（说明 + 省 / 市 / 区 + 标签搜索 + 标签 + 人均 = 7）；没有说明时不出现
+const introText = '地域・タグ・予算で店を絞り込めます。検索で「1人 50元以内の焼肉」と入力しても、自動で絞り込まれます。';
+const districtFilter = { ...EMPTY_PLACE_FILTER, province: '广东省', city: '广州市', district: '天河区' };
+sheet = filterChromeSheet({ filter: districtFilter, categories: directory, regions, intro: introText });
+assert.deepEqual(sheet.sections[0], { id: 'intro', style: 'note', rows: [{ id: 'intro', title: introText, symbol: sfSymbol('hint'), tone: 'info' }] });
+assert.deepEqual(sheet.sections.map((section) => section.id), ['intro', 'region-province', 'region-city', 'region-district', 'tagSearch', 'tags', 'cost']);
+const sanitized = sanitizeSheet(sheet);
+assert.equal(sanitized.sections.length, 7, 'every section survives the 8-section limit');
+assert.equal(sanitized.sections[0].rows[0].title, introText);
+assert.equal(sanitized.sections[0].rows[0].tone, 'info');
+const longIntro = introText + introText;
+assert.ok(longIntro.length > 60 && longIntro.length <= 200);
+assert.equal(sanitizeSheet({ ...sheet, sections: [{ id: 'intro', style: 'note', rows: [{ id: 'intro', title: longIntro }] }] }).sections[0].rows[0].title, longIntro, 'note rows keep full sentences (not cut at 60)');
+assert.ok(sanitizeSheet({ ...sheet, sections: [{ id: 'list', rows: [{ id: 'r', title: longIntro }] }] }).sections[0].rows[0].title.length <= 60, 'ordinary rows are still cut at 60');
+assert.equal(filterChromeSheet({ filter: EMPTY_PLACE_FILTER, categories: directory }).sections.some((section) => section.id === 'intro'), false, 'no intro section unless MapUI passes one');
 
 // App 更新：服务器构建号更大时才提示；读不出本机构建号时不提示
 assert.equal(needsUpdate('23', { build: 24 }), true);

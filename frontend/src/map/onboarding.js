@@ -39,7 +39,7 @@ export function rememberOnboardingSeen() {
 
 /**
  * 指引涵盖找店、店卡和日记。iOS 另提供打开更多功能的引导。
- * 筛选、列表、顺路吃等其他功能不在这里挨个介绍，第一次用到时提示一句（featureIntro.js）。
+ * 筛选、列表不在这里挨个介绍，第一次打开时面板里有一条行内提示（featureIntro.js）；顺路吃靠面板副标题。
  * target 是 data-tour 的取值；“打开店卡”没有目标，居中显示。
  * iOS 原生玻璃工具栏（variant 'native'）网页指不到原生按钮：步骤带 native（{ target, drawer }，见 nativeMapChrome.js 的 sanitizeTour），
  * 由原生画高亮圈并回传位置；where 是写给用户看的位置，只有原生布局需要（网页的高亮框已经指明了位置）。

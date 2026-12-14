@@ -66,7 +66,7 @@ import { useMapChrome } from './useMapChrome';
 import { nextNativeSheetIdentity } from '../platform/nativeMapChrome';
 import MapOnboarding from './MapOnboarding';
 import { buildOnboardingSteps, readOnboardingSeen, rememberOnboardingSeen } from './onboarding';
-import { takeFeatureIntro } from './featureIntro';
+import { useFeatureIntro } from './featureIntro';
 import { getOverlayEntries, subscribeOverlays } from '../components/overlay/overlayStack';
 import { ExhibitionPanel } from './MapExhibition';
 import { exhibitionChromeSheet, exhibitionRandomOrigin, exhibitionVenue } from './exhibition';
@@ -646,12 +646,9 @@ export default function MapUI(props) {
         else if (listMode) closePopup?.();
         else setListMode(true);
     };
-    // 指引之外的功能：第一次打开时提示一句它能做什么
-    useEffect(() => {
-        const opened = filterOpen ? 'filter' : (listMode ? 'listView' : (alongRouteOpen ? 'alongRoute' : null));
-        const intro = opened && takeFeatureIntro(opened);
-        if (intro) showTip?.(intro, { duration: 6000 });
-    }, [filterOpen, listMode, alongRouteOpen]);
+    // 指引之外的功能：第一次打开时在面板最上面说一句它能做什么（featureIntro.js）。
+    // 列表以真正露出为准：店卡开着时进入列表，列表在卡片下面，不算看过
+    const listIntro = useFeatureIntro('listView', listShown && !pickerMode);
     // 离开地图页（住民主页、设置等）时收起筛选面板：地图常驻，面板不能盖在别的页面上
     useEffect(() => {
         if (!chromeOwner) setFilterOpen(false);
@@ -1344,6 +1341,8 @@ export default function MapUI(props) {
         // 住民的地点列表：选中其中一个地点后让位给地点卡片
         : (userFilter && userPlacesOpen && !pickerMode) ? 'userPlaces'
         : null;
+    // 筛选的首次说明：网页面板与原生面板都在 openSheetId 为 filter 时露出（随机美食开着时让位）
+    const filterIntro = useFeatureIntro('filter', openSheetId === 'filter');
     // 每次打开面板分配新 token：用户在原生侧关闭后，同一 token 的旧快照不会再弹出，迟到的事件也不会作用到新面板
     const sheetTokenRef = useRef({ id: null, token: 0 });
     sheetTokenRef.current = nextNativeSheetIdentity(sheetTokenRef.current, openSheetId, exhibition?.id);
@@ -1363,7 +1362,7 @@ export default function MapUI(props) {
     } else if (openSheetId === 'random') {
         chromeSheet = randomFoodChromeSheet(randomFood, { centerOptions: randomCenterOptions });
     } else if (openSheetId === 'filter') {
-        chromeSheet = filterChromeSheet({ filter: placeFilter, categories: filterDirectory.list, regions: filterRegions, showAll: filterShowAll, loading: filterDirectory.loading, error: filterDirectory.error, tagQuery: filterTagQuery, aliases: filterAliases });
+        chromeSheet = filterChromeSheet({ filter: placeFilter, categories: filterDirectory.list, regions: filterRegions, showAll: filterShowAll, loading: filterDirectory.loading, error: filterDirectory.error, tagQuery: filterTagQuery, aliases: filterAliases, intro: filterIntro });
     } else if (openSheetId === 'exhibition') {
         chromeSheet = exhibitionChromeSheet(exhibition, { iconUrl: exhibitionIconSource(exhibition.icon_url, backendUrl) });
     } else if (openSheetId === 'place') {
@@ -3702,6 +3701,7 @@ export default function MapUI(props) {
                     getMapCenter={props.getMapCenter}
                     onPickCenter={props.onPickListCenter}
                     hidden={!listShown}
+                    intro={listIntro}
                     onOpenPlace={(placeId) => props.onFocusPlaceFromList?.(placeId)}
                     insets={{
                         top: isNarrow ? 16 : 76,
@@ -3730,6 +3730,7 @@ export default function MapUI(props) {
                     backendUrl={backendUrl}
                     value={placeFilter}
                     onChange={(next) => onPlaceFilterChange?.(next)}
+                    intro={filterIntro}
                 />
             </ResponsivePanel>
 

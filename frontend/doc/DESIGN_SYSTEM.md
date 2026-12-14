@@ -256,7 +256,7 @@ iOS 原生：半屏面板用 `NativeSheetHeader`；地图玻璃面板、店卡�
 
 ### 7.8 提示与反馈
 
-- 行内提示条：圆角 md，tone 10% 底（`color-mix`），左侧图标，15 号字。
+- 行内提示条：圆角 md，tone 10% 底（`color-mix`），左侧图标，15 号字。网页 `components/feedback/InlineHint.jsx`（文字用 `--color-<tone>-text`，底混 transparent，玻璃面板里不变成实色块）；iOS 原生面板用 `note` 提示块（行 `tone`，含 `info`）。功能的首次说明用它，不用 toast。
 - Toast：胶囊或 md 圆角，e3，屏幕底部安全区上方 16。
 - 加载中 / 空 / 出错：`components/feedback/StateMessage.jsx`（居中的图标 + footnote 说明，出错时带 secondary「重试」），后台各分区与皮肤页在用。
 - AI 标签：保持 `AiLabel` 现样式（徽章规格）。

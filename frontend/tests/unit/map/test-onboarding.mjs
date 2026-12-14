@@ -3,7 +3,7 @@ import { localeText } from '../../support/locale-text.mjs';
 import {
     ONBOARDING_VERSION, buildOnboardingSteps, nativeTourRect, parseOnboardingSeen, placeOnboardingCard, spotlightFor, unionBox
 } from '../../../src/map/onboarding.js';
-import { FEATURE_INTRO_KEY, takeFeatureIntro } from '../../../src/map/featureIntro.js';
+import { FEATURE_INTRO_KEY, peekFeatureIntro, takeFeatureIntro } from '../../../src/map/featureIntro.js';
 
 // 已看过：只认当前版本，缺失或损坏的记录都要再显示
 assert.equal(parseOnboardingSeen(JSON.stringify({ version: ONBOARDING_VERSION })), true);
@@ -59,7 +59,28 @@ assert.equal(takeFeatureIntro('unknown', introStorage), null);
 const seenElsewhere = memoryStorage();
 seenElsewhere.setItem(FEATURE_INTRO_KEY, JSON.stringify(['listView']));
 assert.equal(takeFeatureIntro('listView', seenElsewhere), null, 'remembered across sessions');
-assert.ok(takeFeatureIntro('alongRoute', { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } }), 'storage errors still show the intro');
+// 顺路吃没有首次说明（面板标题下常驻副标题）
+assert.equal(peekFeatureIntro('alongRoute', memoryStorage()), null);
+assert.equal(takeFeatureIntro('alongRoute', memoryStorage()), null);
+
+// peek 只读：面板露出的第一帧就要有文字，但只有提交后 take 才记为看过
+{
+    const { FEATURE_INTRO_KEY: key, peekFeatureIntro: peek, takeFeatureIntro: take } = await import('../../../src/map/featureIntro.js?peek');
+    const storage = memoryStorage();
+    const text = peek('filter', storage);
+    assert.ok(text, 'peek returns the intro before it is seen');
+    assert.equal(peek('filter', storage), text, 'peek does not consume');
+    assert.equal(storage.getItem(key), null, 'peek does not write storage');
+    assert.equal(take('filter', storage), text, 'take returns the same text');
+    assert.equal(peek('filter', storage), null, 'seen after take');
+    const remembered = memoryStorage();
+    remembered.setItem(key, JSON.stringify(['listView']));
+    assert.equal(peek('listView', remembered), null, 'peek honours the stored record');
+    const throwing = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
+    assert.ok(peek('listView', throwing), 'storage errors still show the intro');
+    assert.ok(take('listView', throwing), 'storage errors still show the intro once');
+    assert.equal(peek('listView', throwing), null, 'then not again in this session');
+}
 
 // 浏览器可能在读取 localStorage 属性时就抛异常，仍应显示介绍并在当前会话中去重。
 const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -69,7 +90,7 @@ Object.defineProperty(globalThis, 'localStorage', {
 });
 try {
     const { takeFeatureIntro: takeBlockedIntro } = await import('../../../src/map/featureIntro.js?blocked-storage');
-    for (const id of ['filter', 'listView', 'alongRoute']) {
+    for (const id of ['filter', 'listView']) {
         let intro;
         assert.doesNotThrow(() => { intro = takeBlockedIntro(id); }, `${id} tolerates a blocked storage getter`);
         assert.ok(intro, `${id} still shows its first-use intro`);
