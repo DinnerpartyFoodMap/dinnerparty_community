@@ -70,7 +70,7 @@ final class MapChromeSheetPresenter: NSObject {
             // 已经不在屏幕上（下滑由代理处理，这里兜底其他途径）
             clearPresented()
         }
-        let desired = model.presentedCard
+        let desired = model.layout.isPad ? nil : model.presentedCard
         if let controller = shownController, let presented {
             if let desired, desired.id == presented.id, desired.style == presented.style {
                 // 同一面板原地更新：内容由 SwiftUI 观察模型刷新，这里只更新停靠高度
@@ -115,7 +115,6 @@ final class MapChromeSheetPresenter: NSObject {
         }
         self.controller = controller
         presented = sheet
-        model.cardExpanded = false
         let id = beginTransition()
         host.present(controller, animated: true) { [weak self] in
             self?.endTransition(id)
@@ -130,7 +129,8 @@ final class MapChromeSheetPresenter: NSObject {
             min(max(model.cardSummaryHeight, context.maximumDetentValue * MapChromeSheetPresenter.compactFraction), context.maximumDetentValue)
         }
         sheet.detents = [compact, .large()]
-        sheet.selectedDetentIdentifier = Self.compactDetent
+        // 跨过 iPad 分屏断点只切换容器，同一个地点仍保留原来的展开状态。
+        sheet.selectedDetentIdentifier = model.cardExpanded ? .large : Self.compactDetent
         // 第一段不压暗：地图仍可拖动、点选其他地点；全屏详情为模态
         sheet.largestUndimmedDetentIdentifier = Self.compactDetent
         sheet.prefersGrabberVisible = true
@@ -168,7 +168,6 @@ final class MapChromeSheetPresenter: NSObject {
     private func clearPresented() {
         controller = nil
         presented = nil
-        model.cardExpanded = false
     }
 }
 
@@ -1212,7 +1211,9 @@ private struct MapChromeRowButtonStyle: ButtonStyle {
 struct MapChromePlaceCard: View {
     @ObservedObject var model: MapChromeModel
     let sheet: MapChromeSheet
+    var inline = false
     let onToggleExpand: () -> Void
+    @State private var bodyHeight: CGFloat = 0
     @State private var preview: MapChromeImagePreviewItem?
 
     /// 摘要上方留给系统拖动条的距离
@@ -1225,6 +1226,19 @@ struct MapChromePlaceCard: View {
     private var groupFill: Color { Color(uiColor: .tertiarySystemFill) }
 
     var body: some View {
+        Group {
+            if inline {
+                inlineBody
+            } else {
+                sheetBody
+            }
+        }
+        .fullScreenCover(item: $preview) { item in
+            MapChromeImagePreview(item: item, closeLabel: model.text("closePreview", "关闭大图"))
+        }
+    }
+
+    private var sheetBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 summary
@@ -1244,16 +1258,45 @@ struct MapChromePlaceCard: View {
         // 第一段不滚动：上滑手势交给面板本身，展开到全屏详情
         .scrollDisabled(!model.cardExpanded)
         .scrollBounceBehavior(.basedOnSize)
-        .fullScreenCover(item: $preview) { item in
-            MapChromeImagePreview(item: item, closeLabel: model.text("closePreview", "关闭大图"))
+    }
+
+    /// iPad 上固定标题与关闭入口，操作和详情在卡片内滚动。短内容按实高收拢。
+    private var inlineBody: some View {
+        let shape = RoundedRectangle(cornerRadius: MapChromeMenuPanel.cornerRadius, style: .continuous)
+        return VStack(spacing: 12) {
+            header
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .fixedSize(horizontal: false, vertical: true)
+                .simultaneousGesture(DragGesture(minimumDistance: 16).onEnded { value in
+                    let dy = value.predictedEndTranslation.height
+                    if dy < -64 && !model.cardExpanded { onToggleExpand() }
+                    if dy > 64 {
+                        if model.cardExpanded { onToggleExpand() } else { model.dismissSheet() }
+                    }
+                })
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    summary
+                    details
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { bodyHeight = $0 })
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: bodyHeight > 0 ? bodyHeight : nil)
         }
+        .clipShape(shape)
+        .chromeGlass(shape)
+        .accessibilityAction(.escape) { model.dismissSheet() }
     }
 
     // MARK: 摘要
 
     private var summary: some View {
         VStack(spacing: 16) {
-            header
+            if !inline { header }
             if let time = sheet.exhibitionTime {
                 Label(time.text, systemImage: "calendar")
                     .font(.subheadline)
@@ -1293,9 +1336,22 @@ struct MapChromePlaceCard: View {
                 }
             }
             .frame(width: 52, height: 52)
-            headerTitle
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
+            VStack(spacing: 3) {
+                if inline {
+                    Button(action: onToggleExpand) {
+                        Image(systemName: model.cardExpanded ? "chevron.compact.down" : "chevron.compact.up")
+                            .font(.headline)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 80, height: 16)
+                            .contentShape(Rectangle().inset(by: -14))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(model.cardExpanded ? model.text("collapse", "收起") : model.text("expand", "展开")))
+                }
+                headerTitle
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
             NativeCloseButton(label: model.text("close", "关闭")) {
                 model.dismissSheet()
             }
@@ -1309,7 +1365,7 @@ struct MapChromePlaceCard: View {
         } else {
             Text(sheet.title)
                 .font(.title3.weight(.bold))
-                .lineLimit(1)
+                .lineLimit(inline ? 2 : 1)
                 .minimumScaleFactor(0.8)
         }
     }
@@ -1462,10 +1518,16 @@ struct MapChromePlaceCard: View {
                     if let action = sheet.detailAction {
                         translateButton(action)
                     }
-                    Text(detailText)
-                        .font(.body)
-                        .foregroundStyle(sheet.detail == nil ? Color.secondary : Color.primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if sheet.detail == nil && sheet.messageTone == "loading" {
+                        // 快照里的地点还在补全简介：先转圈，不闪「暂无描述」
+                        ProgressView()
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    } else {
+                        Text(detailText)
+                            .font(.body)
+                            .foregroundStyle(sheet.detail == nil ? Color.secondary : Color.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     if let caption = sheet.caption {
                         captionLabel(caption)
                             .padding(.top, 4)

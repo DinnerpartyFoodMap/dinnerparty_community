@@ -338,7 +338,8 @@ class NativeMapTouch {
         this.liveCount = live.length;
         // 走动的元素放在前面：网页区域有条数上限，超出时先丢网格里的
         this._send(true, rect, [...liveTouchHoles({ rect, elements: live }), ...holes]);
-        // 工具栏、状态栏挡住的边距：苹果地图标志与“法律信息”放在边距之内
+        // 工具栏、状态栏挡住的边距：苹果地图标志与“法律信息”放在边距之内。
+        // 左右不传：iPad 横屏左列的列表在“法律信息”上方，挡不到它；传了 MapKit 会按变窄的区域重新缩放，开关列表时地图放大又缩回
         const insets = getMapSafeInsets(canvas);
         const key = `${Math.round(insets.top)}|${Math.round(insets.bottom)}`;
         if (key !== this.lastInsets) {

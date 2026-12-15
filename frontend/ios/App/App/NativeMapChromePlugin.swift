@@ -741,6 +741,7 @@ public class NativeMapChromePlugin: CAPPlugin, CAPBridgedPlugin {
         }
         var slots: [[String: Any]] = []
         for (id, rect) in model.frames {
+            if id == "card" && model.inlineCard == nil { continue }
             if id == "searchField" && !model.searchExpanded { continue }
             if id == "searchResults" && model.presentedSearchResults == nil { continue }
             var entry = css(rect)
@@ -769,6 +770,9 @@ public class NativeMapChromePlugin: CAPPlugin, CAPBridgedPlugin {
                 "left": Double(insets.left / zoom)
             ]
         ]
+        if model.layout.isPad {
+            payload["tablet"] = ["side": model.layout.isSide]
+        }
         if let tour = model.tour {
             // 指引目标的位置在 slots 的 "tour" 里；step 让网页只认领当前一步的位置
             payload["tour"] = ["step": tour.step, "drawerOpen": model.drawerOpen] as [String: Any]

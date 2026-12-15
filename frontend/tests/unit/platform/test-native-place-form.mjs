@@ -130,6 +130,10 @@ assert.ok(swift.includes('notifyListeners("placeFormEvent"'), 'event name');
 for (const method of ['open', 'close', 'respond']) assert.ok(swift.includes(`CAPPluginMethod(name: "${method}"`), method);
 for (const action of ['submitted', 'deleted', 'cancel', 'pickPosition']) assert.ok(swift.includes(`"${action}"`), `native finishes with ${action}`);
 for (const type of ['upload', 'submit', 'delete']) assert.ok(swift.includes(`"${type}"`), `native sends ${type}`);
+// 评论可以不写：评论为空时「提交」也要能点（只留评价、清空旧评论都从这里走）
+assert.match(swift, /let enabled = model\.isComment \|\| !\(model\.trimmedName\.isEmpty/);
+// 确认气泡挂在触发它的按钮上（iPad 的箭头指向挂载的视图）
+assert.match(swift, /\.nativeCloseConfirmation\([\s\S]*\$model\.confirmDiscard/);
 const registered = readFileSync(new URL('../../../ios/App/App/FoodMapBridgeViewController.swift', import.meta.url), 'utf8');
 assert.ok(registered.includes('registerPluginInstance(NativePlaceFormPlugin())'));
 const project = readFileSync(new URL('../../../ios/App/App.xcodeproj/project.pbxproj', import.meta.url), 'utf8');

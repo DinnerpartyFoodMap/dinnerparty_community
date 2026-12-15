@@ -759,6 +759,8 @@ export default function App() {
     }, [goPath]);
     useEffect(() => {
         if (pathname !== '/settings') settingsBackWaiter.current?.();
+        // 进了网页子页（主题皮肤、手机号）主页已经收起：侧滑回到设置时层级编号又对得上，不清掉会在设置页底下重开主页
+        if (pathname.startsWith('/settings/')) settingsOverProfile.current = null;
     }, [pathname]);
     // 原生住民设置叠在原生主页之上：同一个 NativeProfileHost 保持挂载，主页会话不中断
     const stackedProfileId = nativeSettingsActive && settingsOverProfile.current

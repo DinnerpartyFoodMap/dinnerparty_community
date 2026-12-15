@@ -291,3 +291,40 @@
     color: var(--theme-primary-text);
     font-weight: var(--weight-semibold);
 }
+
+/* iPad 竖屏列表为右侧原生浮动按钮留出触摸空间。横屏跟随左侧工具栏，保留整列地图。 */
+@media (min-width: 600px) {
+    :root[data-platform='ios'] .fm-map-list:not([data-side]) .fm-place-list {
+        margin-inline: auto 70px;
+        max-width: none;
+    }
+    :root[data-platform='ios'] .fm-map-list .fm-place-list__grid {
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
+    }
+    /* 按卡片本身的宽度处理标题和评分，兼容 mini 竖屏双列与横屏侧栏。 */
+    :root[data-platform='ios'] .fm-map-list .fm-place-card {
+        grid-template-columns: auto minmax(0, 1fr);
+        container: map-card / inline-size;
+        position: relative;
+    }
+    :root[data-platform='ios'] .fm-map-list .fm-place-card__title::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+    }
+    :root[data-platform='ios'] .fm-map-list .fm-place-card__description a {
+        position: relative;
+    }
+    @container map-card (max-width: 370px) {
+        .fm-place-card__image {
+            width: 80px;
+            height: 80px;
+            align-self: center;
+        }
+        .fm-place-card__score {
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 0;
+        }
+    }
+}

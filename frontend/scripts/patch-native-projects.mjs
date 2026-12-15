@@ -5,7 +5,7 @@
 //   node scripts/patch-native-projects.mjs ios        # 只处理 iOS
 //
 // Android：定位权限与高德定位 SDK（依赖、Key、插件注册）、外部链接/地图应用可见性（<queries>）、Android 11/12 照片选择器回补
-// iOS：相机/相册/定位用途说明、只支持 iPhone 竖屏与 arm64、开发区域简体中文、出口合规声明、隐私清单（PrivacyInfo.xcprivacy）、通用链接（App.entitlements）、SPM 版本兼容
+// iOS：相机/相册/定位用途说明、iPhone 竖屏、iPad 横竖屏与 arm64、开发区域简体中文、出口合规声明、隐私清单（PrivacyInfo.xcprivacy）、通用链接（App.entitlements）、SPM 版本兼容
 
 import { existsSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -246,15 +246,18 @@ function patchIos() {
         return text.slice(0, index) + block + text.slice(index);
     });
 
-    // Capacitor 模板默认 iPhone + iPad、横竖屏、armv7、开发区域 en；本项目只做了 iPhone 竖屏，界面是简体中文
+    // iPhone 保留竖屏，iPad 同时支持两种横屏与两种竖屏（含分屏窗口）。
     patchFile(plist, 'iOS 设备、方向与开发区域', (text) => {
         const nl = text.includes('\r\n') ? '\r\n' : '\n';
         const array = (...items) => `<array>${items.map((item) => `${nl}\t\t<string>${item}</string>`).join('')}${nl}\t</array>`;
         return text
             .replace(/(<key>CFBundleDevelopmentRegion<\/key>\s*<string>)[^<]*(<\/string>)/, '$1zh-Hans$2')
             .replace(/(<key>UIRequiredDeviceCapabilities<\/key>\s*)<array>[\s\S]*?<\/array>/, `$1${array('arm64')}`)
-            .replace(/(<key>UISupportedInterfaceOrientations<\/key>\s*)<array>[\s\S]*?<\/array>/, `$1${array('UIInterfaceOrientationPortrait')}`)
-            .replace(/\s*<key>UISupportedInterfaceOrientations~ipad<\/key>\s*<array>[\s\S]*?<\/array>/, '');
+            .replace(/\s*<key>UISupportedInterfaceOrientations~ipad<\/key>\s*<array>[\s\S]*?<\/array>/, '')
+            .replace(/(<key>UISupportedInterfaceOrientations<\/key>\s*)<array>[\s\S]*?<\/array>/,
+                `$1${array('UIInterfaceOrientationPortrait')}${nl}\t<key>UISupportedInterfaceOrientations~ipad</key>${nl}\t` +
+                array('UIInterfaceOrientationPortrait', 'UIInterfaceOrientationPortraitUpsideDown',
+                    'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'));
     });
 
     const privacyTarget = resolve(root, 'ios/App/App/PrivacyInfo.xcprivacy');
@@ -265,8 +268,8 @@ function patchIos() {
     const pbxproj = resolve(root, 'ios/App/App.xcodeproj/project.pbxproj');
     // 早期手工写入可能带 UTF-8 BOM；Xcode 的 project loader 会因此拒绝打开工程。
     patchFile(pbxproj, 'iOS 工程去除 BOM', (text) => (text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text));
-    patchFile(pbxproj, 'iOS 只面向 iPhone、开发区域简体中文', (text) => text
-        .replace(/TARGETED_DEVICE_FAMILY = "1,2";/g, 'TARGETED_DEVICE_FAMILY = 1;')
+    patchFile(pbxproj, 'iOS 面向 iPhone 与 iPad、开发区域简体中文', (text) => text
+        .replace(/TARGETED_DEVICE_FAMILY = 1;/g, 'TARGETED_DEVICE_FAMILY = "1,2";')
         .replace(/developmentRegion = en;/, 'developmentRegion = "zh-Hans";')
         .replace(/(knownRegions = \(\s*)en,/, '$1"zh-Hans",'));
     patchFile(pbxproj, 'iOS 隐私清单加入工程', (text) => {

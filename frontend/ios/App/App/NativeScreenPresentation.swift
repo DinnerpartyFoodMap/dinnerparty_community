@@ -1,6 +1,34 @@
 import SwiftUI
 import UIKit
 
+extension View {
+    /// iPad 上限制单列的行长。放在整页底色以内，系统导航栏和背景仍铺满窗口。
+    @ViewBuilder
+    func nativePageColumn(maxWidth: CGFloat = 760) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            frame(maxWidth: maxWidth).frame(maxWidth: .infinity)
+        } else {
+            self
+        }
+    }
+}
+
+/// 按页面实际可用宽度分栏，适配旋转、窗口缩放和窄分屏。每栏至少能容纳约 400pt 的卡片。
+struct NativeAdaptivePage<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            GeometryReader { geometry in
+                content(geometry.size.width >= 880 && typeSize <= .xxLarge)
+            }
+        } else {
+            content(false)
+        }
+    }
+}
+
 /// 两档只限制触摸起点，完成距离仍按整页宽度计算；不能用 began 时已移动的位置判断起点。
 enum NativeBackGestureRegion {
     static let map: CGFloat = 24
@@ -37,6 +65,7 @@ enum NativeBackGestureRegion {
 final class NativeScreenTransitionDelegate: NSObject, UIViewControllerTransitioningDelegate {
     var interaction: UIPercentDrivenInteractiveTransition?
     var onDismissalEnd: ((Bool) -> Void)?
+    var fullscreen = false
 
     func animationController(forPresented presented: UIViewController, presenting: UIViewController,
                              source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
@@ -54,6 +83,7 @@ final class NativeScreenTransitionDelegate: NSObject, UIViewControllerTransition
     func presentationController(forPresented presented: UIViewController, presenting: UIViewController?,
                                 source: UIViewController) -> UIPresentationController? {
         let controller = NativeScreenPresentationController(presentedViewController: presented, presenting: presenting)
+        controller.fullscreen = fullscreen
         controller.onDismissalEnd = { [weak self] completed in self?.onDismissalEnd?(completed) }
         return controller
     }
@@ -61,9 +91,11 @@ final class NativeScreenTransitionDelegate: NSObject, UIViewControllerTransition
 
 final class NativeScreenPresentationController: UIPresentationController {
     var onDismissalEnd: ((Bool) -> Void)?
+    var fullscreen = false
 
     // 在上一页的呈现上下文中铺满内容。跟手移动由页面自己负责，外层始终露出仍在绘制的上一页。
-    override var shouldPresentInFullscreen: Bool { false }
+    // 从半屏面板上弹出时（日记子页）上下文只有面板那么大，要铺满窗口（fullscreen）
+    override var shouldPresentInFullscreen: Bool { fullscreen }
     override var shouldRemovePresentersView: Bool { false }
 
     override var frameOfPresentedViewInContainerView: CGRect {
@@ -157,11 +189,22 @@ final class NativeScreenPresenter: NSObject, UIGestureRecognizerDelegate {
     var onEdgeBack: (() -> Bool)?
     /// 侧滑拖回、退场取消：插件恢复为“未在关闭”
     var onDismissCancelled: (() -> Void)?
+    /// 退场由这里自己移动页面，滑完再移除。系统转场播放期间整个窗口都收不到触摸，
+    /// 这样退场的 0.3 秒里就能点下面露出来的上一页
+    var slidesManually = false
+    /// 自己移动时：已经确定关闭、页面还在滑走（点返回，或侧滑松手后不再回弹）
+    var onLeaving: (() -> Void)?
+    private var sliding = false
     /// 关闭完成，包括系统发起的退场。
     var onDismissed: (() -> Void)?
     /// 只在根页启用：子页的左边缘侧滑是系统导航的跟手返回，两个手势不能同时响应
     var edgeEnabled = true {
         didSet { gesture?.isEnabled = edgeEnabled }
+    }
+    /// 铺满窗口（从半屏面板上弹出时用）；默认铺满上一页的呈现上下文
+    var presentsInFullscreen: Bool {
+        get { transition.fullscreen }
+        set { transition.fullscreen = newValue }
     }
 
     override init() {
@@ -190,6 +233,7 @@ final class NativeScreenPresenter: NSObject, UIGestureRecognizerDelegate {
         self.gesture = gesture
         self.host = host
         tracking = false
+        sliding = false
         transition.interaction = nil
         presenter.present(host, animated: !UIAccessibility.isReduceMotionEnabled, completion: completion)
     }
@@ -197,6 +241,12 @@ final class NativeScreenPresenter: NSObject, UIGestureRecognizerDelegate {
     /// 关闭整页。侧滑驱动时始终带动画（跟手）；被拖回时不执行 completion。
     func dismiss(_ host: UIViewController, animated: Bool, completion: @escaping () -> Void) {
         guard let presenter = host.presentingViewController else { completion(); return }
+        if slidesManually {
+            // 侧滑刚开始（handleEdge）：先跟手，松手后再决定
+            if animated && tracking { return }
+            if animated && !UIAccessibility.isReduceMotionEnabled { slideAway(velocity: 0); return }
+            onLeaving?()
+        }
         let interactive = transition.interaction != nil
         presenter.dismiss(animated: animated && (interactive || !UIAccessibility.isReduceMotionEnabled)) { [weak host] in
             // 交互退场取消时 UIKit 也可能回调：页面仍在就不算关闭
@@ -205,9 +255,40 @@ final class NativeScreenPresenter: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
+    /// 从现在的位置滑到右边以外，期间触摸穿过它；滑完移除，关闭完成照常由 onDismissed 通知
+    private func slideAway(velocity: CGFloat) {
+        guard let host, let presenter = host.presentingViewController, !sliding else { return }
+        sliding = true
+        host.presentationController?.containerView?.isUserInteractionEnabled = false
+        onLeaving?()
+        let view = host.view!
+        let width = max(1, view.bounds.width)
+        let remaining = max(0, width - view.transform.tx)
+        // 松手时接着手指的速度走完；点返回时与系统转场同样的时长和曲线
+        let dragged = view.transform.tx > 0
+        let duration = dragged ? min(0.34, max(0.12, Double(remaining / max(velocity, width / 0.34)))) : 0.34
+        UIView.animate(withDuration: duration, delay: 0,
+                       options: [dragged ? .curveEaseOut : .curveEaseInOut, .beginFromCurrentState]) {
+            view.transform = CGAffineTransform(translationX: width, y: 0)
+        } completion: { _ in
+            presenter.dismiss(animated: false)
+        }
+    }
+
+    private func slideBack() {
+        guard let view = host?.view else { return }
+        sliding = true
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+            view.transform = .identity
+        } completion: { [weak self] _ in
+            self?.sliding = false
+            self?.onDismissCancelled?()
+        }
+    }
+
     private var canBeginInteraction: Bool {
         guard let host else { return false }
-        return host.presentingViewController != nil && host.presentedViewController == nil && host.transitionCoordinator == nil
+        return !sliding && host.presentingViewController != nil && host.presentedViewController == nil && host.transitionCoordinator == nil
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -225,11 +306,18 @@ final class NativeScreenPresenter: NSObject, UIGestureRecognizerDelegate {
 
     @objc private func handleEdge(_ gesture: UIPanGestureRecognizer) {
         guard gesture === self.gesture, let view = gesture.view else { return }
-        let distance = max(0, gesture.translation(in: view).x)
+        // 自己移动页面时手势所在的视图也在动，按窗口坐标算距离
+        let distance = min(view.bounds.width, max(0, gesture.translation(in: slidesManually ? nil : view).x))
         let progress = NativeBackGestureRegion.interactiveProgress(distance: distance, width: view.bounds.width)
         switch gesture.state {
         case .began:
             guard canBeginInteraction else { return }
+            if slidesManually {
+                tracking = true
+                guard onEdgeBack?() == true else { tracking = false; return }
+                view.transform = CGAffineTransform(translationX: distance, y: 0)
+                return
+            }
             let interaction = UIPercentDrivenInteractiveTransition()
             interaction.completionCurve = .easeOut
             transition.interaction = interaction
@@ -242,8 +330,22 @@ final class NativeScreenPresenter: NSObject, UIGestureRecognizerDelegate {
             interaction.update(progress)
         case .changed:
             guard tracking else { return }
-            transition.interaction?.update(progress)
+            if slidesManually {
+                view.transform = CGAffineTransform(translationX: distance, y: 0)
+            } else {
+                transition.interaction?.update(progress)
+            }
         case .ended:
+            if tracking && slidesManually {
+                tracking = false
+                let velocity = gesture.velocity(in: nil).x
+                if NativeBackGestureRegion.commits(distance: distance, width: view.bounds.width, velocity: velocity) {
+                    slideAway(velocity: velocity)
+                } else {
+                    slideBack()
+                }
+                return
+            }
             guard tracking, let interaction = transition.interaction else { return }
             tracking = false
             interaction.update(progress)
@@ -255,7 +357,7 @@ final class NativeScreenPresenter: NSObject, UIGestureRecognizerDelegate {
         case .cancelled, .failed:
             guard tracking else { return }
             tracking = false
-            transition.interaction?.cancel()
+            if slidesManually { slideBack() } else { transition.interaction?.cancel() }
         default:
             break
         }
@@ -265,6 +367,13 @@ final class NativeScreenPresenter: NSObject, UIGestureRecognizerDelegate {
 
 /// 住民主页是桥接控制器上的全屏子页。只有子页位移，底下的地图 / 列表始终保留原来的视图层级。
 final class NativeContainedScreenPresenter: NSObject, UIGestureRecognizerDelegate {
+    private static let pages = NSHashTable<UIView>.weakObjects()
+    /// 这个视图是否在嵌入显示的整页里（容器自己的侧滑返回据此让开）
+    static func contains(_ view: UIView?) -> Bool {
+        guard let view else { return false }
+        return pages.allObjects.contains { view.isDescendant(of: $0) }
+    }
+
     private weak var host: UIViewController?
     private weak var gesture: UIPanGestureRecognizer?
     private var tracking = false
@@ -291,6 +400,7 @@ final class NativeContainedScreenPresenter: NSObject, UIGestureRecognizerDelegat
         gesture.isEnabled = edgeEnabled
         view.addGestureRecognizer(gesture)
         self.gesture = gesture
+        Self.pages.add(view)
         view.transform = animate ? CGAffineTransform(translationX: view.bounds.width, y: 0) : .identity
         parent.view.addSubview(view)
         host.didMove(toParent: parent)

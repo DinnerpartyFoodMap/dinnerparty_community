@@ -1,5 +1,22 @@
 import SwiftUI
 
+/// 主地图和选点页共用窗口断点。用键盘出现前的窗口尺寸，避免输入时在两种布局之间跳动。
+struct NativeMapLayout: Equatable {
+    let size: CGSize
+    var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad && size.width >= 600 }
+    var isSide: Bool { isPad && size.width >= 960 && size.width > size.height }
+    var edgeInset: CGFloat { isPad ? 24 : 12 }
+    // 横屏底栏贴左，为 Apple 地图的法律信息留下底边。
+    var bottomInset: CGFloat { isSide ? 24 : (isPad ? 16 : 4) }
+
+    var panelWidth: CGFloat {
+        if isSide { return min(440, (size.width * 0.38).rounded()) }
+        // 竖屏卡片与右侧 50pt 按钮列之间至少留 12pt。
+        if isPad { return min(520, size.width - 2 * (edgeInset + 50 + 12)) }
+        return max(0, min(624, size.width - 2 * edgeInset))
+    }
+}
+
 /// 整页内容分组使用品牌不透明表面；玻璃只用于地图浮层。
 struct NativePageCard<Content: View>: View {
     let padding: CGFloat
@@ -524,6 +541,21 @@ struct NativeCloseButton: View {
 }
 
 /// 导航栏里隐藏系统附加的共享玻璃底，避免与统一关闭钮叠加。
+/// 整页根页自己画的返回钮（住民设置、住民主页、管理后台、聚餐）：与二级页的系统返回钮同色。
+/// iOS 26 起系统返回钮是单色的（SwiftUI .tint、UIKit tintColor 都不影响），根页也用正文色，侧滑回根页时箭头不再变色；
+/// 更早的系统里系统返回继承导航栈的主色文字色，根页沿用 primaryText。
+struct NativeRootBackStyle: ViewModifier {
+    let primaryText: Color
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.tint(Color.primary).foregroundStyle(Color.primary)
+        } else {
+            content.tint(primaryText).foregroundStyle(primaryText)
+        }
+    }
+}
+
 struct NativeCloseToolbarItem: ToolbarContent {
     let label: String
     var disabled = false
@@ -541,6 +573,23 @@ struct NativeCloseToolbarItem: ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             NativeCloseButton(label: label, action: action)
                 .disabled(disabled)
+        }
+    }
+}
+
+extension View {
+    /// 关闭前的确认：iPad 上是带箭头的气泡，箭头指向挂载的视图，所以挂在右上角关闭钮的位置，不挂在整个表单上。
+    func nativeCloseConfirmation<Actions: View, Message: View>(
+        _ title: String, isPresented: Binding<Bool>,
+        @ViewBuilder actions: () -> Actions, @ViewBuilder message: () -> Message
+    ) -> some View {
+        overlay(alignment: .topTrailing) {
+            Color.clear
+                .frame(width: 44, height: 44)
+                .padding(12)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .confirmationDialog(title, isPresented: isPresented, titleVisibility: .visible, actions: actions, message: message)
         }
     }
 }

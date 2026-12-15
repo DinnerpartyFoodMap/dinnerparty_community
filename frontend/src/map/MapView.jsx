@@ -1100,6 +1100,13 @@ export default function MapView({
         } catch (e) {
             if (e?.code === 'rate_limited') showTip(t('map:main.detailLimited'));
             else console.warn('补全地点详情失败', e);
+            // 卡片不再显示“加载中”，按已有的标记字段显示
+            const current = selectedPlaceRef.current;
+            if (current?.marker_only === true && !current.detail_failed && String(current.id) === String(place.id)) {
+                const failed = { ...current, detail_failed: true };
+                selectedPlaceRef.current = failed;
+                setSelectedPlace(failed);
+            }
             return place;
         }
         const selected = selectedPlaceRef.current;
@@ -1331,7 +1338,7 @@ export default function MapView({
         const height = container?.clientHeight || window.innerHeight;
         const insets = getMapSafeInsets(container);
         const [lng, lat] = coordinate;
-        const center = centerForScreenTarget({ lng, lat, zoom: targetZoom, targetX: width / 2, targetY: insets.top + (height - insets.top - insets.bottom) / 2, width, height });
+        const center = centerForScreenTarget({ lng, lat, zoom: targetZoom, targetX: (width + insets.left - insets.right) / 2, targetY: insets.top + (height - insets.top - insets.bottom) / 2, width, height });
         armSkipAutoSearch();
         try {
             if (typeof map.setZoomAndCenter === 'function') map.setZoomAndCenter(targetZoom, center, false);
@@ -1427,7 +1434,7 @@ export default function MapView({
         const width = container?.clientWidth || window.innerWidth;
         const height = container?.clientHeight || window.innerHeight;
         const insets = getMapSafeInsets(container);
-        const screen = { targetX: width / 2, targetY: insets.top + (height - insets.top - insets.bottom) / 2, width, height };
+        const screen = { targetX: (width + insets.left - insets.right) / 2, targetY: insets.top + (height - insets.top - insets.bottom) / 2, width, height };
         Object.assign(request, {
             targetZoom, requestedZoom: targetZoom, maxZoom, screen,
             previousZoom: currentZoom, attempts: 0, phase: 'waiting', timer: 0
@@ -1764,12 +1771,12 @@ export default function MapView({
             if (fitBounds.count === 1) {
                 mapRef.current.setZoomAndCenter(16, [fitBounds.minLng, fitBounds.minLat]);
             } else if (isNativeMap(mapRef.current)) {
-                mapRef.current.setBounds(fitBounds, false, [insets.top + pad, pad, insets.bottom + pad, pad]);
+                mapRef.current.setBounds(fitBounds, false, [insets.top + pad, insets.right + pad, insets.bottom + pad, insets.left + pad]);
             } else {
                 mapRef.current.setBounds(
                     new window.AMap.Bounds([fitBounds.minLng, fitBounds.minLat], [fitBounds.maxLng, fitBounds.maxLat]),
                     false,
-                    [insets.top + pad, pad, insets.bottom + pad, pad]
+                    [insets.top + pad, insets.right + pad, insets.bottom + pad, insets.left + pad]
                 );
             }
         } catch (e) {

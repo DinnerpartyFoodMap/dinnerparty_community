@@ -51,6 +51,8 @@ final class MapChromeHostingController<Content: View>: UIHostingController<Conte
             view.overrideUserInterfaceStyle = mapInterfaceStyle
         }
         // 玻璃底和全屏底色属于 UIKit 容器。只设置 view/controller 的 override，避免呈现控制器的 traitOverrides。
+        // 呈现前不能读 presentationController：读取会按当时的呈现方式提前创建它，之后再设 modalPresentationStyle 不生效（UIKit 断言）
+        guard presentingViewController != nil else { return }
         if let container = presentationController?.containerView, container.overrideUserInterfaceStyle != mapInterfaceStyle {
             container.overrideUserInterfaceStyle = mapInterfaceStyle
         }
@@ -65,7 +67,7 @@ final class MapChromeHostingController<Content: View>: UIHostingController<Conte
 /// - 按压反馈、形变与布局留在原生线程；网页只下发按钮快照并接收动作与输入事件。
 /// - 控件位置由始终参与布局的透明占位决定：即使控件尚未显示，网页也能先拿到占用区域完成握手。
 /// - 住民菜单、我的收藏、随机美食只替换共享玻璃内的内容，不创建第二块转场玻璃；
-///   地点卡片仍由 MapChromeSheetPresenter 以 UIKit 系统面板呈现，见 MapChromeSheets.swift。
+///   地点卡片在 iPad 上方悬浮，窄窗口由 MapChromeSheetPresenter 呈现。
 struct MapChromeView: View {
     @ObservedObject var model: MapChromeModel
     @Namespace private var glassNamespace
@@ -79,13 +81,22 @@ struct MapChromeView: View {
     /// 拖动工具栏的手势进行中（松手或被系统取消时自动归位），同步给模型随布局回传
     @GestureState private var drawerDragging = false
     /// 更多功能内容的自然高度
-    @State private var drawerContentHeight: CGFloat = 0
+    @State private var drawerNaturalHeight: CGFloat = 0
+    private var drawerContentHeight: CGFloat {
+        guard UIDevice.current.userInterfaceIdiom == .pad, toolbarTop > 0 else { return drawerNaturalHeight }
+        // 窄分屏的按钮列跟随抽屉上移，必须先给它留位。宽窗的按钮列独立停靠在右侧。
+        let column = model.layout.isPad || model.floatingItems.isEmpty
+            ? 0 : CGFloat(model.floatingItems.count) * 50 + model.floatingGap
+        return min(drawerNaturalHeight, max(0, toolbarTop - model.safeTop - 20 - column))
+    }
     /// 工具栏占位的顶边（根坐标系）：菜单面板的高度上限由它决定
     @State private var toolbarTop: CGFloat = 0
     @State private var toolbarWidth: CGFloat = 0
     /// 操作指引“更多功能”一步：工具栏自动露出的一截更多功能（示意上滑），与手指示意同一节拍
     @State private var tourPeek: CGFloat = 0
     @State private var tourHintCycle = 0
+    /// 搜索中打开过面板：外壳保留到面板收起动画结束
+    @State private var searchPanelShell = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let coordinateSpaceName = "mapChromeRoot"
@@ -132,110 +143,18 @@ struct MapChromeView: View {
         let editing = searching && model.accountItem != nil && (searchFocused || focusPending || model.hasPendingFocusRequest)
         let revealed = drawerRevealed
         let panel = showing ? model.presentedPanel : nil
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            // 菜单与工具栏分别合成：菜单只调整同一块玻璃的外框，不让系统猜测匹配对象。
-            Group {
-                VStack(alignment: .trailing, spacing: model.floatingGap) {
-                    if !model.floatingItems.isEmpty {
-                        // v12：列表 / 地图切换、筛选与定位共用一个竖向圆角矩形（只有一个按钮时就是圆形）。
-                        // 占位逐个记录位置（地图安全区、操作指引都按按钮算），玻璃画在整组上
-                        VStack(spacing: 0) {
-                            ForEach(model.floatingItems) { item in
-                                Color.clear
-                                    .frame(width: 50, height: 50)
-                                    .onGeometryChange(for: CGRect.self, of: { proxy in
-                                        proxy.frame(in: .named(Self.coordinateSpaceName))
-                                    }, action: { rect in
-                                        model.setFrame(item.id, rect)
-                                    })
-                            }
-                        }
-                        .overlay(alignment: .bottomTrailing) {
-                            // 搜索展开时让位给搜索结果
-                            if showing && !searching {
-                                ChromeGlassContainer(spacing: 0) {
-                                    MapChromeMorphingPanel(model: model, panel: panel, width: toolbarWidth, maxHeight: panelMaxHeight) {
-                                        VStack(spacing: 0) {
-                                            ForEach(model.floatingItems) { item in
-                                                floatingButton(item)
-                                            }
-                                        }
-                                    }
-                                    // 新会话不能使用旧账号的退场内容。
-                                    .id(model.sessionId)
-                                }
-                                // 离页、搜索或网页浮层接管时直接移除材质，不留下正在淡出的玻璃。
-                                .transition(.identity)
-                            }
-                        }
-                        // 上滑更多功能时随抽屉顶边一起上移，始终停在抽屉上方。
-                        // 不靠淡出让位：GlassEffectContainer 里的玻璃淡出并不可靠，残留的玻璃会叠在抽屉上。
-                        .padding(.bottom, revealed)
-                    }
-                    // 工具栏占位始终参与布局：App 启动后即知道它的位置，握手不依赖按钮下发后的几何回调。
-                    // 更多功能从占位向上展开（溢出占位），不改变占位与网页的底部占用高度。
-                    Color.clear
-                        .frame(height: Self.dockHeight)
-                        .frame(maxWidth: 624)
-                        .onGeometryChange(for: CGRect.self, of: { proxy in
-                            proxy.frame(in: .named(Self.coordinateSpaceName))
-                        }, action: { rect in
-                            model.setFrame("toolbar", rect)
-                            toolbarTop = rect.minY
-                            toolbarWidth = rect.width
-                        })
-                        .background(alignment: .bottom) {
-                            if swipeHinting {
-                                // 上滑示意的指引位置取占位（不随露出的一截跳动），向上多留出露出部分与手指的高度
-                                Color.clear
-                                    .frame(height: Self.dockHeight + Self.tourHintRise)
-                                    .onGeometryChange(for: CGRect.self, of: { proxy in
-                                        proxy.frame(in: .named(Self.coordinateSpaceName))
-                                    }, action: { rect in
-                                        model.setFrame("tour", rect)
-                                    })
-                            }
-                        }
-                        .overlay(alignment: .bottom) {
-                            if showing && !model.toolbarItems.isEmpty {
-                                // 搜索与工具栏仍在自己的容器内融合、分离。
-                                ChromeGlassContainer(spacing: 8) {
-                                    if searching {
-                                        searchBar(showBack: !editing, editing: editing)
-                                    } else {
-                                        dock(revealed: revealed)
-                                    }
-                                }
-                            }
-                        }
-                        .overlay(alignment: .top) {
-                            if let results = model.presentedSearchResults, toolbarTop > 40 {
-                                // 结果框在工具栏上方独立布局，不改变工具栏位置或键盘避让。
-                                Color.clear.frame(height: 0)
-                                    .overlay(alignment: .bottom) {
-                                        MapChromeSearchResultsView(results: results, accent: accent,
-                                            maxHeight: min((toolbarTop + Self.dockHeight) * 0.6, toolbarTop - 40)) { type, rowId, token in
-                                            model.sendSearchResult(type, rowId: rowId, token: token)
-                                        }
-                                        .onGeometryChange(for: CGRect.self, of: { proxy in
-                                            proxy.frame(in: .named(Self.coordinateSpaceName))
-                                        }, action: { model.setFrame("searchResults", $0) })
-                                        .onDisappear { model.clearFrame("searchResults") }
-                                    }
-                                    .offset(y: -8)
-                            }
-                        }
-                        .overlay(alignment: .top) {
-                            if showing && swipeHinting && !searching {
-                                MapChromeSwipeHint(color: accent, cycle: tourHintCycle, animated: !reduceMotion)
-                            }
-                        }
-                }
+        let layout = model.layout
+        ZStack(alignment: .bottomTrailing) {
+            toolbar(showing: showing, searching: searching, editing: editing, revealed: revealed)
+                .frame(maxWidth: .infinity, alignment: layout.isSide ? .leading : .center)
+            if !model.floatingItems.isEmpty {
+                // 横屏左右分区，右侧按钮固定。窄窗口的按钮跟随抽屉上移，避免遮挡内容。
+                floatingColumn(showing: showing, searching: searching, panel: panel)
+                    .padding(.bottom, layout.isSide ? 0 : Self.dockHeight + model.floatingGap + (layout.isPad ? 0 : revealed))
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 4)
+        .padding(.horizontal, layout.edgeInset)
+        .padding(.bottom, layout.bottomInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         // 占位本身不接收触摸；可见控件由 PassThroughHostView 按区域放行。
         // 操作指引期间读屏只读网页的指引卡片（原生控件仍显示，但不可操作）
@@ -264,6 +183,137 @@ struct MapChromeView: View {
         .onChange(of: drawerDragging) { _, dragging in
             model.setDrawerDragging(dragging)
         }
+        .onChange(of: model.searchExpanded && model.presentedPanel != nil, initial: true) { _, open in
+            if open { searchPanelShell = true }
+        }
+        .onChange(of: model.searchExpanded) { _, searching in
+            // 进入搜索时没有面板：不能留下上一次的外壳（会露出没有按钮的空玻璃）
+            if searching && model.presentedPanel == nil { searchPanelShell = false }
+        }
+    }
+
+    private func floatingColumn(showing: Bool, searching: Bool, panel: MapChromeSheet?) -> some View {
+        // v12：列表 / 地图切换、筛选与定位共用一个竖向圆角矩形（只有一个按钮时就是圆形）。
+        // 占位逐个记录位置（地图安全区、操作指引都按按钮算），玻璃画在整组上
+        VStack(spacing: 0) {
+            ForEach(model.floatingItems) { item in
+                Color.clear
+                    .frame(width: 50, height: 50)
+                    .onGeometryChange(for: CGRect.self, of: { proxy in
+                        proxy.frame(in: .named(Self.coordinateSpaceName))
+                    }, action: { rect in
+                        model.setFrame(item.id, rect)
+                    })
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            // 搜索展开时按钮组让位给搜索结果；搜索中打开的面板（店卡的评价、打卡）仍从这里展开，
+            // 收起动画结束前保留外壳（searchPanelShell），收起时缩进右下角，不露出按钮组
+            if showing && (!searching || panel != nil || searchPanelShell) {
+                ChromeGlassContainer(spacing: 0) {
+                    MapChromeMorphingPanel(model: model, panel: panel, width: toolbarWidth, maxHeight: panelMaxHeight,
+                                           buttonsHidden: searching, onCollapsed: { searchPanelShell = false }) {
+                        VStack(spacing: 0) {
+                            ForEach(model.floatingItems) { item in
+                                floatingButton(item)
+                            }
+                        }
+                    }
+                    // 新会话不能使用旧账号的退场内容。
+                    .id(model.sessionId)
+                }
+                // 离页、搜索或网页浮层接管时直接移除材质，不留下正在淡出的玻璃。
+                .transition(.identity)
+            }
+        }
+    }
+
+    private func toolbar(showing: Bool, searching: Bool, editing: Bool, revealed: CGFloat) -> some View {
+        // 工具栏占位始终参与布局：App 启动后即知道它的位置，握手不依赖按钮下发后的几何回调。
+        // 更多功能从占位向上展开（溢出占位），不改变占位与网页的底部占用高度。
+        Color.clear
+            .frame(height: Self.dockHeight)
+            .frame(maxWidth: model.layout.isPad ? model.layout.panelWidth : 624)
+            .onGeometryChange(for: CGRect.self, of: { proxy in
+                proxy.frame(in: .named(Self.coordinateSpaceName))
+            }, action: { rect in
+                model.setFrame("toolbar", rect)
+                toolbarTop = rect.minY
+                toolbarWidth = rect.width
+            })
+            .background(alignment: .bottom) {
+                if swipeHinting {
+                    // 上滑示意的指引位置取占位（不随露出的一截跳动），向上多留出露出部分与手指的高度
+                    Color.clear
+                        .frame(height: Self.dockHeight + Self.tourHintRise)
+                        .onGeometryChange(for: CGRect.self, of: { proxy in
+                            proxy.frame(in: .named(Self.coordinateSpaceName))
+                        }, action: { rect in
+                            model.setFrame("tour", rect)
+                        })
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if showing && !model.toolbarItems.isEmpty {
+                    // 搜索与工具栏仍在自己的容器内融合、分离。
+                    ChromeGlassContainer(spacing: 8) {
+                        if searching {
+                            searchBar(showBack: !editing, editing: editing)
+                        } else {
+                            dock(revealed: revealed)
+                        }
+                    }
+                }
+            }
+            .overlay(alignment: .top) {
+                if let results = model.presentedSearchResults, toolbarTop > 40 {
+                    // 结果框在工具栏上方独立布局，不改变工具栏位置或键盘避让。
+                    Color.clear.frame(height: 0)
+                        .overlay(alignment: .bottom) {
+                            MapChromeSearchResultsView(results: results, accent: accent,
+                                maxHeight: min((toolbarTop + Self.dockHeight) * 0.6, toolbarTop - 40)) { type, rowId, token in
+                                model.sendSearchResult(type, rowId: rowId, token: token)
+                            }
+                            .onGeometryChange(for: CGRect.self, of: { proxy in
+                                proxy.frame(in: .named(Self.coordinateSpaceName))
+                            }, action: { model.setFrame("searchResults", $0) })
+                            .onDisappear { model.clearFrame("searchResults") }
+                        }
+                        .offset(y: -8)
+                }
+            }
+            .overlay(alignment: .top) {
+                if showing && swipeHinting && !searching {
+                    MapChromeSwipeHint(color: accent, cycle: tourHintCycle, animated: !reduceMotion)
+                }
+            }
+            .overlay(alignment: .top) {
+                if let card = model.inlineCard, toolbarTop > 0 {
+                    Color.clear.frame(height: 0)
+                        .overlay(alignment: .bottom) {
+                            MapChromePlaceCard(model: model, sheet: card, inline: true) {
+                                withAnimation(animation) { model.cardExpanded.toggle() }
+                            }
+                            .id(card.id + card.title)
+                            .tint(accent)
+                            .onGeometryChange(for: CGRect.self, of: {
+                                $0.frame(in: .named(Self.coordinateSpaceName))
+                            }, action: { model.setFrame("card", $0) })
+                            .frame(height: cardHeight, alignment: .bottom)
+                        }
+                        .offset(y: -model.floatingGap)
+                }
+            }
+            .onChange(of: model.inlineCard == nil) { _, hidden in
+                if hidden { model.clearFrame("card") }
+            }
+    }
+
+    private var cardHeight: CGFloat {
+        let available = max(1, toolbarTop - model.floatingGap - model.safeTop - 16)
+        // 竖屏摘要露出简介和地址，横屏可多看一段详情。展开仍保留地图和底栏。
+        let preview: CGFloat = model.layout.isSide ? 500 : min(380, model.layout.size.height * 0.34)
+        return model.cardExpanded ? available : min(available, preview)
     }
 
     /// 操作指引“更多功能”一步的上滑示意：手指从拖动条往上划，工具栏随之露出一截更多功能再落回，循环到这一步结束。
@@ -294,6 +344,10 @@ struct MapChromeView: View {
     private var panelMaxHeight: CGFloat {
         guard toolbarTop > 0 else { return 420 }
         let available = toolbarTop - model.floatingGap
+        if model.layout.isPad {
+            let extra = model.layout.isSide ? Self.dockHeight + model.floatingGap : 0
+            return min(680, max(160, available + extra - model.safeTop - 16))
+        }
         return max(220, min(available - 80, available * 0.75))
     }
 
@@ -306,14 +360,14 @@ struct MapChromeView: View {
             grabber
             dockRow
                 .frame(height: Self.dockHeight - Self.grabberHeight)
-            drawerContent
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self, of: { proxy in
-                    proxy.size.height
-                }, action: { height in
-                    drawerContentHeight = height
-                    model.setDrawerContentHeight(height)
-                })
+            Group {
+                if drawerNaturalHeight > drawerContentHeight {
+                    ScrollView { measuredDrawer }
+                } else {
+                    measuredDrawer
+                }
+            }
+                .onChange(of: drawerContentHeight) { _, height in model.setDrawerContentHeight(height) }
                 .frame(height: revealed, alignment: .top)
                 .clipped()
                 .opacity(drawerContentHeight > 0 ? min(1, revealed / max(drawerContentHeight * 0.6, 1)) : 0)
@@ -338,7 +392,7 @@ struct MapChromeView: View {
         }, action: { rect in
             model.setFrame("drawer", rect)
         })
-        .highPriorityGesture(drawerGesture, including: model.drawerAvailable ? .all : .subviews)
+        .highPriorityGesture(drawerGesture, including: model.drawerAvailable && !(open && drawerNaturalHeight > drawerContentHeight) ? .all : .subviews)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(model.text("mainActions", "地图主要操作")))
     }
@@ -375,6 +429,8 @@ struct MapChromeView: View {
         }
         .buttonStyle(.plain)
         .disabled(!available)
+        // 内容需要滚动时，抽屉本身不接管竖向手势，仍可拖动顶部拉杆收起。
+        .simultaneousGesture(drawerGesture, isEnabled: available && model.drawerOpen && drawerNaturalHeight > drawerContentHeight)
         .accessibilityLabel(Text(model.drawerOpen ? model.text("collapseDrawer", "收起更多功能") : model.text("expandDrawer", "展开更多功能")))
         .accessibilityHidden(!available)
     }
@@ -414,6 +470,12 @@ struct MapChromeView: View {
         .padding(.bottom, 4)
     }
 
+    private var measuredDrawer: some View {
+        drawerContent
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { drawerNaturalHeight = $0 })
+    }
+
     private var drawerContent: some View {
         VStack(alignment: .leading, spacing: 16) {
             ForEach(model.drawer?.sections ?? []) { section in
@@ -430,10 +492,11 @@ struct MapChromeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 主要功能：每行四个圆形图标
+    /// 主要功能：iPad 宽度允许时把五个常用入口放在一行，避免末行只剩一个。
     private func tileSection(_ section: MapChromeSheetSection) -> some View {
-        let groups = stride(from: 0, to: section.rows.count, by: 4).map { start in
-            Array(section.rows[start..<min(start + 4, section.rows.count)])
+        let columns = model.layout.isPad && toolbarWidth >= 400 && section.rows.count == 5 ? 5 : 4
+        let groups = stride(from: 0, to: section.rows.count, by: columns).map { start in
+            Array(section.rows[start..<min(start + columns, section.rows.count)])
         }
         return VStack(alignment: .leading, spacing: 12) {
             if let title = section.title {
@@ -448,7 +511,7 @@ struct MapChromeView: View {
                     ForEach(group) { row in
                         drawerTile(row)
                     }
-                    ForEach(0..<(4 - group.count), id: \.self) { _ in
+                    ForEach(0..<(columns - group.count), id: \.self) { _ in
                         Color.clear
                             .frame(height: 1)
                             .frame(maxWidth: .infinity)
@@ -502,7 +565,7 @@ struct MapChromeView: View {
                     Label(row.title, systemImage: row.symbol ?? "link")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: model.layout.isPad ? 44 : 30, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -867,6 +930,10 @@ private struct MapChromeMorphingPanel<Buttons: View>: View {
     let panel: MapChromeSheet?
     let width: CGFloat
     let maxHeight: CGFloat
+    /// 搜索中：不显示按钮组，外壳收起时缩到右下角（0 尺寸）而不是按钮组大小
+    let buttonsHidden: Bool
+    /// 收起动画结束（外壳已缩回）
+    let onCollapsed: () -> Void
     let buttons: Buttons
     @State private var expanded = false
     /// 右侧按钮组：面板打开时立即隐去，收起时等外壳完全缩回右侧后再淡入（不跟着外壳一起变形，避免先跑到面板左侧）
@@ -878,11 +945,14 @@ private struct MapChromeMorphingPanel<Buttons: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(model: MapChromeModel, panel: MapChromeSheet?, width: CGFloat, maxHeight: CGFloat,
+         buttonsHidden: Bool = false, onCollapsed: @escaping () -> Void = {},
          @ViewBuilder buttons: () -> Buttons) {
         self.model = model
         self.panel = panel
         self.width = width
         self.maxHeight = maxHeight
+        self.buttonsHidden = buttonsHidden
+        self.onCollapsed = onCollapsed
         self.buttons = buttons()
     }
 
@@ -894,16 +964,19 @@ private struct MapChromeMorphingPanel<Buttons: View>: View {
         let content = panel ?? closingPanel
         let panelWidth = max(50, width)
         let buttonHeight = CGFloat(model.floatingItems.count) * 50
-        let height = expanded && panelHeight > 0 ? panelHeight : buttonHeight
+        let collapsedWidth: CGFloat = buttonsHidden ? 0 : 50
+        let collapsedHeight = buttonsHidden ? 0 : buttonHeight
+        let height = expanded && panelHeight > 0 ? panelHeight : collapsedHeight
         let shape = RoundedRectangle(cornerRadius: expanded ? MapChromeMenuPanel.cornerRadius : 25, style: .continuous)
+        let buttonsVisible = buttonsShown && !buttonsHidden
         Color.clear
-            .frame(width: expanded ? panelWidth : 50, height: height)
+            .frame(width: expanded ? panelWidth : collapsedWidth, height: height)
             .overlay(alignment: .bottomTrailing) {
                 buttons
                     .frame(width: 50, height: buttonHeight)
-                    .opacity(buttonsShown ? 1 : 0)
-                    .allowsHitTesting(panel == nil && !expanded && buttonsShown)
-                    .accessibilityHidden(panel != nil || expanded || !buttonsShown)
+                    .opacity(buttonsVisible ? 1 : 0)
+                    .allowsHitTesting(panel == nil && !expanded && buttonsVisible)
+                    .accessibilityHidden(panel != nil || expanded || !buttonsVisible)
             }
             .overlay(alignment: .bottomTrailing) {
                 if let content {
@@ -956,6 +1029,7 @@ private struct MapChromeMorphingPanel<Buttons: View>: View {
                 guard revision == current, !expanded else { return }
                 closingPanel = nil
                 panelHeight = 0
+                onCollapsed()
                 // 外壳已经缩回按钮大小：此时按钮就在最终位置，直接淡入
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { buttonsShown = true }
             }

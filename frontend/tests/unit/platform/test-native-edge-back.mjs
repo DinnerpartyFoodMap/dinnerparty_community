@@ -30,6 +30,10 @@ assert.match(presentation, /touch\.location\(in: view\)\.x - view\.bounds\.minX/
 assert.match(presentation, /x >= 0 && x <= min\(width, view\.bounds\.width\)/);
 assert.match(bridge, /body\["region"\] as\? String\) == "content"[\s\S]*NativeBackGestureRegion\.content : NativeBackGestureRegion\.map/);
 assert.match(bridge, /shouldReceive touch: UITouch[\s\S]*width: startWidth/);
+// Pages embedded in the bridge (profile, dinners) own their back gestures; the map gesture must not close the whole page from a child page.
+assert.match(bridge, /!NativeContainedScreenPresenter\.contains\(touch\.view\)\s*&& NativeBackGestureRegion\.accepts/);
+assert.match(presentation, /static func contains\(_ view: UIView\?\) -> Bool/);
+assert.match(presentation, /Self\.pages\.add\(view\)/);
 assert.match(bridge, /maximumNumberOfTouches = 1/);
 const gesture = between(bridge, '@objc private func handleEdgeBack(', 'private func flushEdgeBackProgress()');
 const began = between(gesture, 'case .began:', 'case .changed:');
@@ -119,7 +123,17 @@ assert.match(between(profile, 'func openSettings() {', '\n    }\n'), /session\.r
 // Translate only the foreground page. UIKit's containing view stays clear over the live previous page.
 const screenController = between(presentation, 'final class NativeScreenPresentationController', 'final class NativeScreenSlideAnimator');
 assert.match(screenController, /override var shouldRemovePresentersView: Bool\s*\{\s*false\s*\}/);
-assert.match(screenController, /override var shouldPresentInFullscreen: Bool\s*\{\s*false\s*\}/, 'the presentation stays in the context of the previous view');
+assert.match(screenController, /var fullscreen = false/, 'the default stays in the context of the previous view');
+assert.match(screenController, /override var shouldPresentInFullscreen: Bool\s*\{\s*fullscreen\s*\}/);
+const transitionDelegate = between(presentation, 'final class NativeScreenTransitionDelegate', 'final class NativeScreenPresentationController');
+assert.match(transitionDelegate, /var fullscreen = false/);
+assert.match(transitionDelegate, /controller\.fullscreen = fullscreen/);
+const diary = read('NativeJourneyPlugin');
+assert.match(diary, /tablet \? \.formSheet : \.pageSheet/);
+const tabletEntry = between(diary, 'if tablet {', '} else if let sheet = host.sheetPresentationController');
+assert.doesNotMatch(tabletEntry, /detachedStack = true/, 'iPad keeps child pages in the resizable form');
+assert.match(diary, /guard let model, model\.detachedStack[\s\S]*presentSub\(model: model, from: host\)/);
+assert.match(diary, /presenter\.presentsInFullscreen = true/, 'the detached diary stack covers the window above the iPhone sheet');
 assert.match(screenController, /containerView\.backgroundColor = \.clear/);
 assert.match(screenController, /containerView\.isOpaque = false/);
 assert.match(settings, /let controller = NativeScreenPresentationController\(/, 'settings uses the shared live underlay');

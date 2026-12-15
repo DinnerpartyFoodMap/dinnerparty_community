@@ -55,13 +55,14 @@ import { getPlatform, APP_VERSION, isPluginAvailable } from '../platform/env';
 import { AnimatePresence, motion } from 'motion/react';
 import ResponsivePanel from '../components/overlay/ResponsivePanel';
 import { fetchProfileFavorites } from '../api/client';
-import MotionSurface from '../components/overlay/MotionSurface';
+import MotionSurface, { useOverlayEntry } from '../components/overlay/MotionSurface';
 import MapAnchoredCard from './MapAnchoredCard';
 import AnchoredPopover from '../components/overlay/AnchoredPopover';
 import MapPanel from './MapPanel';
 import { useLayoutPolicy, useMotionFlags } from '../motion/MotionProvider';
 import { getPreset } from '../motion/presets';
 import { placeKey } from './cluster/engine';
+import { cardAvoidance, projectToContainer } from './viewport';
 import { useMapChrome } from './useMapChrome';
 import { nextNativeSheetIdentity } from '../platform/nativeMapChrome';
 import MapOnboarding from './MapOnboarding';
@@ -345,6 +346,13 @@ export default function MapUI(props) {
 
     const ua = navigator.userAgent || '';
     const platform = getPlatform();
+    // 布局策略集中判断（640px 窄屏基线）
+    const layout = useLayoutPolicy();
+    const motionFlags = useMotionFlags();
+    const iosApp = platform === 'ios';
+    // iPad 与 iPhone 共用工具栏、抽屉和搜索会话。路线留白和网页弹窗仍按窗口宽度计算。
+    const iosMap = iosApp && !pickerMode;
+    const isNarrow = layout.narrow || iosMap;
     // iPadOS 默认以桌面版 UA 访问，需要结合触点数判断
     const isIOS = platform === 'ios' || /iPad|iPhone|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
     const isAndroid = platform === 'android' || /Android/i.test(ua);
@@ -487,7 +495,7 @@ export default function MapUI(props) {
     const canOpenModifier = !!(lastModifier?.clickable && props.onOpenProfile);
     const openModifierProfile = () => {
         if (!canOpenModifier) return;
-        if (layout.sheet || mapRef?.current?.isNativeMap) closePopup?.();
+        if (isNarrow || mapRef?.current?.isNativeMap) closePopup?.();
         props.onOpenProfile(lastModifier.id);
     };
     // 按住民筛选（从住民主页“我创建的地点 · 查看全部”进入）：地图只显示这位住民创建的地点（筛选状态在 MapView，见 userPlaces.js）。
@@ -564,7 +572,7 @@ export default function MapUI(props) {
         if (rowId === 'unblock') { onSetUserPlacesBlocked?.(false); return; }
         const place = userPlaceFromRowId(userFilter, rowId);
         if (!place) return;
-        if (layout.sheet) setUserPlacesOpen(false);
+        if (isNarrow) setUserPlacesOpen(false);
         onSelectUserPlace?.(place);
     };
     useEffect(() => {
@@ -644,7 +652,10 @@ export default function MapUI(props) {
     const toggleListMode = () => {
         if (listShown) setListMode(false);
         else if (listMode) closePopup?.();
-        else setListMode(true);
+        else {
+            if (selectedPlace && tablet) closePopup?.();
+            setListMode(true);
+        }
     };
     // 指引之外的功能：第一次打开时在面板最上面说一句它能做什么（featureIntro.js）。
     // 列表以真正露出为准：店卡开着时进入列表，列表在卡片下面，不算看过
@@ -688,16 +699,11 @@ export default function MapUI(props) {
     const [randomCustomCenter, setRandomCustomCenter] = useState(null);
     const randomCenterRevision = useRef(0);
     const handledRandomFoodRequest = useRef(0);
-    // 布局策略集中判断（640px 窄屏基线）
-    const layout = useLayoutPolicy();
-    const motionFlags = useMotionFlags();
-    const isNarrow = layout.narrow;
-    const iosApp = getPlatform() === 'ios';
     const inputRef = useRef(null);
     const [searchFocused, setSearchFocused] = useState(false);
-    // iOS App 窄屏：搜索框不常驻，点工具栏“搜索”后工具栏变成输入框（原生玻璃控件，或同样布局的网页控件）。
+    // iOS App：搜索框不常驻，点工具栏“搜索”后工具栏变成输入框（原生玻璃控件，或同样布局的网页控件）。
     // 输入中右侧头像位置变为“收起键盘”按钮；收起键盘后头像回来，左侧返回圆钮退出搜索。
-    const compactSearch = iosApp && isNarrow && !pickerMode;
+    const compactSearch = iosMap;
     const mobileFloatingBottom = compactSearch ? 78 : 130;
     const addSearchPlaceholder = addMode ? t('map:ui.addSearchPlaceholder') : null;
     const [searchExpandedState, setSearchExpanded] = useState(false);
@@ -730,7 +736,7 @@ export default function MapUI(props) {
         themeColor: customThemeColor,
         themeSecondary: customThemeSecondary,
         dark,
-        isNarrow,
+        isNarrow: layout.narrow,
         onResults: onAlongRouteResults,
         onSelectPlace: onSelectAlongRoutePlace,
         onUnavailable: () => {
@@ -1202,6 +1208,9 @@ export default function MapUI(props) {
             onManageClose?.();
         }
     }) && !!nativeFormSpec;
+    // 原生表单的「修改位置」：表单收起到原生选点页升起、选点页收起到表单回来的空档里，店卡等原生控件继续让位，不先冒出来
+    const nativePositionPicking = manageOpen && !!selectedPlace && !!props.managePositionOpen && !pickerMode && supportsNativePlaceForm();
+    useOverlayEntry(nativePositionPicking ? { kind: 'native-place-form', label: t('map:manage.modifyPosition'), modal: false, closeOnEscape: false, consumeBack: false } : null);
 
     // 定位开关的四种样子（locationTracking.js）：关 / 获取中（可点取消）/ 开·跟随（点按停止）/ 开·地图已拖走（点按回到蓝点）。
     // 「开」的两种样子都有定位蓝外圈（原生为选中底），主题色接近定位蓝或用了皮肤图标时也分得清开关
@@ -1309,7 +1318,7 @@ export default function MapUI(props) {
         }
     };
 
-    // ---- 原生面板（iOS 26 系统 sheet）：与网页面板同一组操作。原生只拿到展示字段，点按回传行 id，这里查表执行 ----
+    // ---- 原生面板（原生玻璃或系统 sheet）：与网页面板同一组操作。原生只拿到展示字段，点按回传行 id，这里查表执行 ----
     const moreMenuEntries = [
         iosApp && { id: 'alongRoute', title: t('map:ui.alongRoute'), symbol: sfSymbol('alongRoute'), ...nativeIcon('expanded.panel.icons.alongRoute'), disabled: !mapReady, run: openAlongRoute },
         onOpenDinners && { id: 'dinners', title: t('map:ui.dinners'), symbol: sfSymbol('dinners'), ...nativeIcon('expanded.panel.icons.dinners'), run: onOpenDinners },
@@ -1370,13 +1379,16 @@ export default function MapUI(props) {
         // 上滑到全屏，显示完整简介、地址、相关日记与图片。操作按钮不收起面板：
         // 打开的网页浮层（分享、导航选择、编辑、日记）与原生反馈页（举报）期间原生面板暂时让位，关闭后回来。
         const unmarked = selectedPlace.isMarked === false;
+        // 快照里的地点（marker_only）正在补全详情：简介先转圈、不出评论行；评价没拿到时不显示快照里的旧均分（打开后会跳成另一个数）
+        const detailPending = !unmarked && selectedPlace.marker_only === true && !selectedPlace.detail_failed;
+        const ratingPending = !unmarked && !placeRating.data && placeRating.loading && preloadedRatingPlace?.rating_estimate == null;
         // 高德临时地点的卡片只留“创建地点”；展会地点复用同一种卡片，只留“导航”
         const venueCard = unmarked && !!selectedPlace.exhibitionVenue;
         const favorited = !!(favoriteIds && favoriteIds.has(selectedPlace.id));
         // 评价：摘要高度只显示标题行与按钮，所以评价汇总放在副标题最前面；全屏详情里另有一行可点开评价面板
         const ratingTier = tierForAverage(ratingSummary.average);
         // 副标题：摘要高度只一行“评分 | 人均”（标签多时也不会把人均挤掉）；上滑展开后两行：“评分（人数） | 人均”与标签
-        const rated = !unmarked && ratingSummary.count > 0;
+        const rated = !unmarked && !ratingPending && ratingSummary.count > 0;
         const costText = selectedPlace.per_person_cost != null ? t('map:ui.perPersonCost', { per_person_cost: selectedPlace.per_person_cost }) : null;
         const tagsText = selectedPlace.category || t('common:label.uncategorized');
         const subtitleSeparator = t('map:ui.card.subtitleSeparator');
@@ -1392,7 +1404,7 @@ export default function MapUI(props) {
             markdown: markdownToNativeInline(shownDescription),
             comments: unmarked ? [] : shownComments
         });
-        const ratingRow = !unmarked && {
+        const ratingRow = !unmarked && !ratingPending && {
             id: 'rating',
             title: summaryText(ratingSummary),
             subtitle: [
@@ -1417,8 +1429,9 @@ export default function MapUI(props) {
             leading: unmarked ? undefined : { id: 'share', title: t('map:ui.share.title'), symbol: sfSymbol('share'), ...nativeIcon('cardActions.share'), keepsOpen: true },
             // 简介支持基础 Markdown：detail 是去掉标记的纯文本（旧版 App 只认它），detailMarkdown 是原生可显示的行内格式
             // 住民评论按「住民名：评论」接在简介后面（appendCommentsToDetail 控制长度）
-            detail: nativeDetail.plain || undefined,
-            detailMarkdown: nativeDetail.markdown || undefined,
+            detail: (!detailPending && nativeDetail.plain) || undefined,
+            detailMarkdown: (!detailPending && nativeDetail.markdown) || undefined,
+            messageTone: detailPending ? 'loading' : undefined,
             // 正文上方的「显示翻译」，译文直接换进 detail / detailMarkdown
             detailAction: translation.available ? {
                 id: 'translate', title: translation.label, symbol: sfSymbol('translate'), disabled: translation.status === 'loading', keepsOpen: true
@@ -1451,7 +1464,7 @@ export default function MapUI(props) {
             detailFooterAction: canReportPlace ? { id: 'report', title: t('map:ui.report'), symbol: sfSymbol('report'), ...nativeIcon('cardActions.report'), keepsOpen: true } : undefined,
             sections: [
                 // 评论列表在简介末尾，紧接着是“写评论 / 修改我的评论”
-                commentAllowed && { id: 'comments', rows: [{ id: 'comment', title: commentLabel, symbol: sfSymbol('writeComment'), keepsOpen: true }] },
+                commentAllowed && !detailPending && { id: 'comments', rows: [{ id: 'comment', title: commentLabel, symbol: sfSymbol('writeComment'), keepsOpen: true }] },
                 ratingRow && { id: 'rating', title: t('map:rating.panel.title'), rows: [ratingRow] },
                 {
                     id: 'meta',
@@ -1748,7 +1761,7 @@ export default function MapUI(props) {
 
     // 非选点器的 MapView 只有 App 常驻的主地图：它持有原生会话，地图页被其他页面盖住时只收起原生控件
     const chrome = useMapChrome({
-        enabled: layout.sheet && !pickerMode,
+        enabled: iosMap,
         visible: chromeOwner && !nativeOverlayActive && !nativeAlongRoute.active,
         items: chromeItems,
         theme: { primary: customThemeColor, onPrimary: pickContrastTextColor(customThemeColor), dark },
@@ -1777,6 +1790,16 @@ export default function MapUI(props) {
     });
     // 原生控件接管输入框。旧版 App 继续用网页结果框。
     const nativeChrome = chrome.mode === 'native';
+    // 仅卡片打开、展开或窗口重排时避让。之后用户可任意拖动地图。
+    const tablet = chrome.tablet;
+    useEffect(() => {
+        const map = mapRef?.current;
+        if (!tablet?.card || openSheetId !== 'place' || !selectedPlace || !map) return;
+        const point = projectToContainer(map, [Number(selectedPlace.longitude), Number(selectedPlace.latitude)]);
+        const shift = cardAvoidance(point, tablet, containerRef?.current?.getBoundingClientRect());
+        if (shift) map.panBy(shift.x, shift.y);
+    }, [tablet, selectedPlaceKey, openSheetId, mapReady]);
+
     // 原生显示没有网页 Exposure 元素；只在原生弹窗实际可见并停留后记录曝光。
     useEffect(() => {
         const place = randomFood.result?.place;
@@ -2689,7 +2712,8 @@ export default function MapUI(props) {
             <div ref={containerRef} id="map" className="fm-map-canvas" style={{ width: "100%", height: "100%", position: "relative" }}></div>
             {/* 状态栏区域登记为遮挡：地图居中、聚合展开时避开它（网页中高度为 0，不生效） */}
             <div className="fm-statusbar-occluder" data-map-occluder="" aria-hidden="true" />
-            {isNarrow && mapReady && !chrome.connecting && (!nativeChrome || chrome.showing)
+            {/* 小伙伴按手机底栏走位（companion.css 也只在窄屏显示）：iPad 的工具栏不满宽，不渲染 */}
+            {layout.narrow && !chrome.tablet && mapReady && !chrome.connecting && (!nativeChrome || chrome.showing)
                 && props.companion && !pickerMode && !selectedPlace && !addMode && !openSheetId && !mobileMoreOpen && !nativeOverlayActive && (
                 // 游走、发呆、爬右侧按钮（网页按钮标了 data-companion-perch）、睡觉等见 companion/companionDirector.js；
                 // 上拉更多功能或显示搜索结果时飞起，收起时落回
@@ -2861,7 +2885,7 @@ export default function MapUI(props) {
                 backendUrl={backendUrl}
                 customThemeColor={customThemeColor}
                 customThemeSecondary={customThemeSecondary}
-                isNarrow={isNarrow}
+                isNarrow={layout.narrow}
                 placement={desktopHeaderMenu === 'more' ? 'right' : 'left'}
                 mapReady={mapReady}
                 onResults={onAlongRouteResults}
@@ -2884,7 +2908,7 @@ export default function MapUI(props) {
                 centerOptions={randomCenterOptions}
                 onPickCenter={pickRandomCenter}
                 feedback={feedback}
-                mapRef={mapRef} backendUrl={backendUrl} isNarrow={isNarrow}
+                mapRef={mapRef} backendUrl={backendUrl} isNarrow={layout.narrow}
                 token={isAuthenticated ? token : null}
                 placement={desktopHeaderMenu === 'more' ? 'left' : 'right'}
                 onClose={() => setRandomFoodOpen(false)} onSelectPlace={onSelectRandomPlace}
@@ -2947,7 +2971,7 @@ export default function MapUI(props) {
             )}
 
             {/* 按住民筛选的筛选条：窄屏在定位按钮左侧同一行（地点卡片、列表打开时让位），宽屏在底部居中。点按打开 / 收起列表，× 退出筛选 */}
-            {userFilter && !pickerMode && !addingPos && !(layout.sheet && (selectedPlace || userPlacesOpen)) && !(compactSearch && searchExpanded) && (
+            {userFilter && !pickerMode && !addingPos && !(isNarrow && (selectedPlace || userPlacesOpen)) && !(compactSearch && searchExpanded) && (
                 <div
                     className="fm-glass"
                     data-map-occluder=""
@@ -2957,7 +2981,8 @@ export default function MapUI(props) {
                         borderRadius: 'var(--radius-full)', background: 'var(--color-bg-surface)', color: 'var(--color-text-primary)',
                         border: '1px solid var(--color-border)', boxShadow: 'var(--shadow-surface)',
                         ...(nativeChrome
-                            ? { left: 12, right: 76, bottom: chrome.bottomOccupied + 17 }
+                            ? { left: tablet?.toolbar.left ?? 12, right: tablet ? undefined : 76,
+                                width: tablet ? tablet.toolbar.right - tablet.toolbar.left : undefined, bottom: chrome.bottomOccupied + 17 }
                             : isNarrow
                                 ? { left: 12, right: 68, bottom: aboveBottomInset(mobileFloatingBottom) }
                                 : { left: '50%', bottom: 44, transform: 'translateX(-50%)', maxWidth: 'min(480px, calc(100% - 140px))' })
@@ -3466,7 +3491,7 @@ export default function MapUI(props) {
 
             {/* 地点卡片：宽屏由地图覆盖物承载、与图标同帧定位；窄屏固定为底部紧凑面板，不再假装跟随地理点。
                 iOS 原生底图上没有网页覆盖物可挂，同样用底部面板（通常由原生卡片接管） */}
-            {layout.sheet || mapRef?.current?.isNativeMap ? (
+            {isNarrow || mapRef?.current?.isNativeMap ? (
                 <ResponsivePanel
                     open={!!selectedPlace && !nativeChrome}
                     onClose={closePopup}
@@ -3501,7 +3526,8 @@ export default function MapUI(props) {
 
             {!hideNonSearchButtons && !pickerMode && (
                 <ManagePanel
-                    open={manageOpen && !!selectedPlace && !nativePlaceFormActive}
+                    // iOS 原生表单点「修改位置」时表单先收起、原生选点页随后升起：选点期间网页面板也不能顶上来垫在下面
+                    open={manageOpen && !!selectedPlace && !nativePlaceFormActive && !nativePositionPicking}
                     backendUrl={backendUrl}
                     token={token}
                     selectedPlace={selectedPlace}
@@ -3700,6 +3726,7 @@ export default function MapUI(props) {
                     locatedCenter={props.locatedCenter}
                     getMapCenter={props.getMapCenter}
                     onPickCenter={props.onPickListCenter}
+                    sideToolbar={tablet?.side ? tablet.toolbar : null}
                     hidden={!listShown}
                     intro={listIntro}
                     onOpenPlace={(placeId) => props.onFocusPlaceFromList?.(placeId)}

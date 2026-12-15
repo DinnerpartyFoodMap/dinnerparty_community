@@ -15,7 +15,7 @@ import '../places/placeList.css';
  * 点列表里的地点回到地图并打开它；hidden 时（从列表打开的地点卡片还开着）列表保留在下面，关掉卡片后原样回来。
  * intro：第一次进入列表时标题下的一句说明（MapUI 用 useFeatureIntro 管理）。
  */
-export default function MapListMode({ backendUrl, token, filter, locatedCenter, getMapCenter, onPickCenter, onOpenPlace, hidden = false, intro = null, insets = {} }) {
+export default function MapListMode({ backendUrl, token, filter, locatedCenter, getMapCenter, onPickCenter, onOpenPlace, hidden = false, intro = null, sideToolbar = null, insets = {} }) {
     const [radiusKm, setRadiusKm] = useState(3);
     // 'auto'：定位到的位置，没定位时是地图中心；'map'：地图中心；'custom'：在地图上选的点
     const [centerChoice, setCenterChoice] = useState('auto');
@@ -45,17 +45,23 @@ export default function MapListMode({ backendUrl, token, filter, locatedCenter, 
     return (
         <div
             className="fm-map-list"
+            data-side={sideToolbar ? 'left' : undefined}
             data-map-occluder={hidden ? undefined : ''}
             style={{
                 position: 'absolute', left: 0, right: 0, top: 'calc(-1 * var(--map-list-safe-top, 0px))', bottom: 0, zIndex: 1690,
                 background: 'var(--color-bg-base)', color: 'var(--color-text-primary)',
                 boxSizing: 'border-box', paddingTop: 'var(--map-list-safe-top, 0px)',
+                ...(sideToolbar && {
+                    top: 16, left: sideToolbar.left, right: 'auto', bottom: insets.bottom,
+                    width: sideToolbar.right - sideToolbar.left, paddingTop: 0,
+                    borderRadius: 'var(--radius-xl)', overflow: 'hidden', boxShadow: 'var(--shadow-surface)'
+                }),
                 // 隐藏时不卸载：滚动位置、距离与中心都留着（visibility 同时让它离开焦点顺序与读屏）
                 visibility: hidden ? 'hidden' : 'visible'
             }}
         >
             {/* 背景覆盖 iOS 状态栏，滚动内容仍裁在安全区下方。 */}
-            <ScrollableView className="fm-map-list__scroll" style={{ height: '100%', boxSizing: 'border-box', padding: `${insets.top ?? 16}px 16px ${insets.bottom ?? 24}px` }}>
+            <ScrollableView className="fm-map-list__scroll" style={{ height: '100%', boxSizing: 'border-box', padding: `${insets.top ?? 16}px 16px ${sideToolbar ? 16 : insets.bottom ?? 24}px` }}>
                 <div className="fm-place-list">
                     <h2 className="fm-map-list__title">{t('places:list.title')}</h2>
                     {intro && <InlineHint style={{ marginBottom: 12 }}>{intro}</InlineHint>}

@@ -213,7 +213,7 @@ try {
     assert.equal(scope.border, '0px', 'the scope button has no border');
     await waitFor(`document.querySelector('.fm-place-list__summary')?.textContent.includes('0 个地点')`);
     const defaultRequest = requests.filter(entry => entry.path === '/places/list').at(-1);
-    assert.deepEqual(defaultRequest.query, {lat:'30.000000',lng:'120.000000',radiusKm:'3',offset:'0',limit:'20'}, 'the default list request carries 3km and the opening map center');
+    assert.deepEqual(defaultRequest.query, {lat:'30.000000',lng:'120.000000',radiusKm:'3',offset:'0',limit:'20',excludeTags:'连锁店'}, 'the default list request carries 3km and the opening map center');
     await click('.fm-map-list__scope');
     await waitFor(`document.querySelectorAll('.fm-map-list__radius-chip').length === 5`);
     const chips = await evaluate(`[...document.querySelectorAll('.fm-map-list__radius-chip')].map(e=>({text:e.textContent,checked:e.getAttribute('aria-checked')}))`);
@@ -231,7 +231,7 @@ try {
     await waitFor(`document.querySelector('.fm-map-list__scope')?.textContent.includes('选定的位置')`);
     assert.deepEqual(await evaluate('window.__WEB_LAYOUT_PICK_CENTERS'), [{lng:120,lat:30}], 'changing the center passes the existing center to the picker boundary');
     const customCenter = await waitForRequest(query => query.lat === '31.500000' && query.lng === '121.500000');
-    assert.deepEqual(customCenter.query, {lat:'31.500000',lng:'121.500000',radiusKm:'0.5',offset:'0',limit:'20'}, 'the selected center is sent to the list API while retaining the 500m radius');
+    assert.deepEqual(customCenter.query, {lat:'31.500000',lng:'121.500000',radiusKm:'0.5',offset:'0',limit:'20',excludeTags:'连锁店'}, 'the selected center is sent to the list API while retaining the 500m radius');
     await waitFor(`!document.querySelector('[role="menuitemradio"]')`);
     await click('.fm-map-list__scope');
     await waitFor(`[...document.querySelectorAll('[role="menuitemradio"]')].some(e=>e.textContent.includes('地图中心'))`);
@@ -240,7 +240,7 @@ try {
     await click('[data-layout-restore]');
     await waitFor(`document.querySelector('.fm-map-list__scope')?.textContent.includes('地图中心')`);
     const restoredCenter = await waitForRequest(query => query.lat === '30.000000' && query.lng === '120.000000');
-    assert.deepEqual(restoredCenter.query, {lat:'30.000000',lng:'120.000000',radiusKm:'0.5',offset:'0',limit:'20'}, 'restoring the map center also restores its API coordinates');
+    assert.deepEqual(restoredCenter.query, {lat:'30.000000',lng:'120.000000',radiusKm:'0.5',offset:'0',limit:'20',excludeTags:'连锁店'}, 'restoring the map center also restores its API coordinates');
     assert.deepEqual(await evaluate('window.__WEB_LAYOUT_ERRORS'), [], 'list center controls have no browser errors');
 
     // iOS paints the map behind the status bar; list mode must replace that surface too,

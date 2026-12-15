@@ -8,6 +8,7 @@ import MarqueeText from '../components/primitives/MarqueeText';
 import Markdown from '../components/markdown/Markdown';
 import { getExhibitionTop } from './exhibitionLayout';
 import { exhibitionRandomOrigin } from './exhibition';
+import { getPlatform } from '../platform/env';
 import { useLayoutPolicy } from '../motion/MotionProvider';
 import { t } from '../i18n/index.js';
 import './exhibition-stack.css';
@@ -17,7 +18,7 @@ const HOME_TOP = 30;
 
 /** 地图右上角（宽屏右下角）的展会入口；面板由地图（MapUI）渲染，iOS 原生控件接管时为原生面板。 */
 export default function MapExhibition({ exhibition, exhibitions = [], open = false, selectedId = null, onOpen, onSwitch, noticeRef, noticeVisible, noticeTop, backendUrl }) {
-    const { narrow } = useLayoutPolicy();
+    const narrow = useLayoutPolicy().narrow || getPlatform() === 'ios';
     const [top, setTop] = useState(HOME_TOP);
     const entryRef = useRef(null);
     const stackRef = useRef(null);

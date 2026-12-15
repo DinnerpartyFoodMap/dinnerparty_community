@@ -38,6 +38,28 @@ class FoodMapBridgeViewController: CAPBridgeViewController {
     private let edgeBackFrameTarget = EdgeBackDisplayLinkTarget()
     private var edgeBackChangeInFlightGeneration: Int?
 
+    // Capacitor 只读取无设备后缀的方向数组，而该数组为 iPhone 保留了竖屏。
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        UIDevice.current.userInterfaceIdiom == .pad ? .all : super.supportedInterfaceOrientations
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        mapController.keepCamera(during: coordinator)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard UIDevice.current.userInterfaceIdiom == .pad, let chromeHost else { return }
+        let size = CGSize(width: chromeHost.bounds.width, height: view.bounds.height)
+        if size != chromeModel.layout.size, mapController.isAttached {
+            // 旋转期间不回传区域变化（NativeMapController.keepCamera）。先更新网页投影的底图尺寸。
+            mapController.onCamera?(mapController.cameraPayload(phase: "change"))
+        }
+        chromeModel.updateLayout(size: size, safeTop: view.safeAreaInsets.top)
+        mapController.updateHeadingOrientation()
+    }
+
     override func capacitorDidLoad() {
         super.capacitorDidLoad()
         let plugin = NativeMapChromePlugin()
@@ -355,7 +377,10 @@ private final class EdgeBackGestureDelegate: NSObject, UIGestureRecognizerDelega
     var startWidth = NativeBackGestureRegion.map
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        NativeBackGestureRegion.accepts(touch, for: gestureRecognizer, width: startWidth)
+        // 嵌在这个容器里的原生整页（住民主页、聚餐）有自己的侧滑返回。这里再接手会抢在系统的逐级返回之前，
+        // 把整页连同二级页一起关掉
+        !NativeContainedScreenPresenter.contains(touch.view)
+            && NativeBackGestureRegion.accepts(touch, for: gestureRecognizer, width: startWidth)
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {

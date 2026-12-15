@@ -42,6 +42,8 @@ final class NativeMapController: NSObject {
         onClusterTap = nil
     }
 
+    private typealias Camera = (center: MKMapPoint, zoom: Double)
+
     private(set) var style = NativeMapMarkerStyle()
     private var nodes: [String: NativeMapNodeAnnotation] = [:]
     private var ghostsByTransition: [Int: [NativeMapNodeAnnotation]] = [:]
@@ -56,8 +58,15 @@ final class NativeMapController: NSObject {
     private var doubleTapLinked = false
     /// 设置相机时 MapKit 实际落下的范围与请求的关系（见 calibrateCameraFit）
     private var cameraFit: NativeMapCameraFit?
-    /// 试探期间的区域变化在同一帧内完成，不回传相机事件
-    private var calibratingCamera = false
+    /// 试探、改边距、窗口变化期间的区域变化由这里自己收尾，不回传相机事件
+    private var silent = false
+    /// 窗口变化前的相机（见 keepCamera）；动画中则是动画的终点
+    private var heldCamera: Camera?
+    private var cameraHolds = 0
+    /// 带动画的 setCamera 要去的位置，动画结束时清掉
+    private var movingTo: Camera?
+    private var insets = UIEdgeInsets.zero
+    private var pendingInsets: UIEdgeInsets?
     /// 系统指南针（见 updateHeadingUpdates）：只在有 heading 为 true 的「我的位置」、地图显示着、App 在前台时开着
     private var headingManager: CLLocationManager?
     private var heading: NativeMapHeading?
@@ -126,12 +135,15 @@ final class NativeMapController: NSObject {
         polylines.removeAll()
         selectedId = nil
         moving = false
+        movingTo = nil
+        heldCamera = nil
         updateHeadingUpdates()
     }
 
     // MARK: - 相机
 
     var zoom: Double {
+        if let heldCamera { return heldCamera.zoom }
         let width = Double(mapView.bounds.width)
         let rectWidth = mapView.visibleMapRect.size.width
         guard width > 0, rectWidth > 0 else { return Self.minZoom }
@@ -154,6 +166,7 @@ final class NativeMapController: NSObject {
 
     /// 当前视图中心（可见矩形的中点）：相机事件、平移都以它为准，与网页的投影（中心在视图正中）一致
     private var visibleCenter: MKMapPoint {
+        if let heldCamera { return heldCamera.center }
         let rect = mapView.visibleMapRect
         return MKMapPoint(x: rect.midX, y: rect.midY)
     }
@@ -161,10 +174,64 @@ final class NativeMapController: NSObject {
     func setCamera(center: CLLocationCoordinate2D, zoom: Double, animated: Bool) {
         let size = mapView.bounds.size
         guard size.width > 0, size.height > 0, CLLocationCoordinate2DIsValid(center) else { return }
+        let camera: Camera = (MKMapPoint(center), Self.clampZoom(zoom))
+        // 窗口正在变化：记下新的目标，随窗口一起到位
+        if heldCamera != nil { heldCamera = camera }
+        show(camera, animated: animated && heldCamera == nil)
+    }
+
+    private func show(_ camera: Camera, animated: Bool) {
         calibrateCameraFit()
-        let target = cameraRect(center: MKMapPoint(center), zoom: Self.clampZoom(zoom))
-        let request = cameraFit?.request(for: target, viewWidth: Double(size.width)) ?? target
+        let target = cameraRect(center: camera.center, zoom: camera.zoom)
+        let request = cameraFit?.request(for: target, viewWidth: Double(mapView.bounds.width)) ?? target
+        movingTo = animated ? camera : nil
         mapView.setVisibleMapRect(request, animated: animated)
+    }
+
+    /// 改边距、旋转和拖动分屏时，MapKit 会按自己的可见区域重新取景：中心偏移，缩放先变再恢复，聚合跟着合上又拆开。
+    /// 变化前记下中心和缩放，变化后原样恢复，中途的区域变化不回传。
+    private func preservingCamera(_ change: () -> Void) {
+        let before: Camera = (visibleCenter, zoom)
+        let wasSilent = silent
+        silent = true
+        defer { silent = wasSilent }
+        change()
+        mapView.layoutIfNeeded()
+        if !isShowing(before) { show(before, animated: false) }
+    }
+
+    /// 实际显示的范围是否就是 camera（相差不到半个屏幕点）
+    private func isShowing(_ camera: Camera) -> Bool {
+        let rect = mapView.visibleMapRect
+        let half = Self.scale(for: camera.zoom) / 2
+        let actual = Self.worldZoom - log2(rect.size.width / max(1, Double(mapView.bounds.width)))
+        return abs(actual - camera.zoom) < 0.001 && abs(rect.midX - camera.center.x) <= half && abs(rect.midY - camera.center.y) <= half
+    }
+
+    /// 窗口旋转、缩放（在 viewWillTransition 里调用）：动画全程保持中心和缩放
+    func keepCamera(during coordinator: UIViewControllerTransitionCoordinator) {
+        guard isAttached, mapView.bounds.width > 0 else { return }
+        if heldCamera == nil { heldCamera = movingTo ?? (visibleCenter, zoom) }
+        cameraHolds += 1
+        // 动画中 MapKit 自己还在分几次调整范围，这时设置或试探都会量错，等动画结束再恢复
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            guard let self else { return }
+            self.cameraHolds -= 1
+            if self.cameraHolds == 0 { self.releaseCamera() }
+        }
+    }
+
+    private func releaseCamera() {
+        guard let camera = heldCamera else { return }
+        silent = true
+        moving = false
+        mapView.layoutIfNeeded()
+        cameraFit = nil
+        if !isShowing(camera) { show(camera, animated: false) }
+        silent = false
+        heldCamera = nil
+        onCamera?(cameraPayload(phase: "end"))
+        applyPendingInsets()
     }
 
     /// MapKit 设置可见范围时会把矩形放进它自己的可见区域再显示（安全区、layoutMargins 等都可能参与，没有接口可查），
@@ -187,8 +254,9 @@ final class NativeMapController: NSObject {
         // 试探放在中间的缩放：太小（刚显示时的全国视野）或太大时 MapKit 自己的缩放上下限会截住试探，量出错误的比例
         let probeZoom = min(Self.calibrationZoomRange.upperBound, max(Self.calibrationZoomRange.lowerBound, current))
         let probe = cameraRect(center: center, zoom: probeZoom)
-        calibratingCamera = true
-        defer { calibratingCamera = false }
+        let wasSilent = silent
+        silent = true
+        defer { silent = wasSilent }
         mapView.setVisibleMapRect(probe, animated: false)
         let fit = NativeMapCameraFit.measure(key: key, requested: probe, actual: mapView.visibleMapRect, viewSize: size)
         cameraFit = fit
@@ -233,7 +301,7 @@ final class NativeMapController: NSObject {
 
     func cameraPayload(phase: String, gesture: Bool = false) -> [String: Any] {
         let center = visibleCenter.coordinate
-        let rect = mapView.visibleMapRect
+        let rect = heldCamera.map { cameraRect(center: $0.center, zoom: $0.zoom) } ?? mapView.visibleMapRect
         let topLeft = MKMapPoint(x: rect.minX, y: rect.minY).coordinate
         let bottomRight = MKMapPoint(x: rect.maxX, y: rect.maxY).coordinate
         return [
@@ -267,8 +335,18 @@ final class NativeMapController: NSObject {
     }
 
     /// 被工具栏、状态栏挡住的边距：苹果地图标志与“法律信息”放在边距之内，不被控件盖住
-    func setInsets(_ insets: UIEdgeInsets) {
-        if mapView.layoutMargins != insets { mapView.layoutMargins = insets }
+    func setInsets(_ next: UIEdgeInsets) {
+        pendingInsets = next
+        applyPendingInsets()
+    }
+
+    /// 手势、动画进行中改边距会打断它，等这次移动结束再改
+    private func applyPendingInsets() {
+        guard let next = pendingInsets, !moving, heldCamera == nil else { return }
+        pendingInsets = nil
+        guard next != insets else { return }
+        insets = next
+        preservingCamera { mapView.layoutMargins = next }
     }
 
     // MARK: - 标记与聚合
@@ -516,9 +594,8 @@ final class NativeMapController: NSObject {
             let manager = CLLocationManager()
             manager.delegate = self
             manager.headingFilter = 2
-            // App 只支持竖屏（Info.plist），朝向按竖屏的机身顶端算
-            manager.headingOrientation = .portrait
             headingManager = manager
+            updateHeadingOrientation()
             manager.startUpdatingHeading()
             switch manager.authorizationStatus {
             case .authorizedWhenInUse, .authorizedAlways:
@@ -536,6 +613,19 @@ final class NativeMapController: NSObject {
             heading = nil
             applyHeading()
         }
+    }
+
+    /// 光束沿界面顶边指向。界面左转对应机身右转，分屏窗口的宽高比不能表示机身朝向。
+    func updateHeadingOrientation() {
+        guard let manager = headingManager else { return }
+        let direction: CLDeviceOrientation
+        switch mapView.window?.windowScene?.interfaceOrientation {
+        case .landscapeLeft: direction = .landscapeRight
+        case .landscapeRight: direction = .landscapeLeft
+        case .portraitUpsideDown: direction = .portraitUpsideDown
+        default: direction = .portrait
+        }
+        if manager.headingOrientation != direction { manager.headingOrientation = direction }
     }
 
     private func applyHeading() {
@@ -700,7 +790,7 @@ extension NativeMapController: MKMapViewDelegate {
     }
 
     func mapView(_ mapView: MKMapView, regionWillChangeAnimated animated: Bool) {
-        guard !mapView.isHidden, !moving, !calibratingCamera else { return }
+        guard !mapView.isHidden, !moving, !silent, heldCamera == nil else { return }
         moving = true
         moveStartZoom = zoom
         // 手势优先：进行中的合并、拆分立即收敛（网页 movestart / zoomstart 时同样处理）
@@ -709,7 +799,7 @@ extension NativeMapController: MKMapViewDelegate {
     }
 
     func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
-        guard !mapView.isHidden, moving, !calibratingCamera else { return }
+        guard !mapView.isHidden, moving, !silent, heldCamera == nil else { return }
         let now = CACurrentMediaTime()
         guard now - lastChangeEmit >= Self.changeInterval else { return }
         lastChangeEmit = now
@@ -717,11 +807,13 @@ extension NativeMapController: MKMapViewDelegate {
     }
 
     func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
-        guard !mapView.isHidden, !calibratingCamera else { return }
+        guard !mapView.isHidden, !silent, heldCamera == nil else { return }
         moving = false
+        movingTo = nil
         var payload = cameraPayload(phase: "end")
         payload["zoomChanged"] = abs(zoom - moveStartZoom) > 0.001
         onCamera?(payload)
+        applyPendingInsets()
     }
 }
 

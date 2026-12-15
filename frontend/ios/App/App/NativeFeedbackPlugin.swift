@@ -57,6 +57,11 @@ public class NativeFeedbackPlugin: CAPPlugin, CAPBridgedPlugin {
             let host = UIHostingController(rootView: NativeFeedbackView(model: model))
             host.modalPresentationStyle = .pageSheet
             host.overrideUserInterfaceStyle = model.dark ? .dark : .light
+            if presenter.traitCollection.userInterfaceIdiom == .pad, let sheet = host.sheetPresentationController {
+                // iPad 上与添加、修改地点的表单同宽，不铺满整页
+                sheet.prefersPageSizing = false
+                host.preferredContentSize = CGSize(width: 560, height: 680)
+            }
             host.presentationController?.delegate = self.sheetDelegate
             // 填了内容或正在提交时不能直接下滑关掉
             model.onLockChange = { [weak host] locked in host?.isModalInPresentation = locked }
@@ -382,7 +387,7 @@ private struct NativeFeedbackView: View {
         .alert(model.alertMessage ?? "", isPresented: Binding(get: { model.alertMessage != nil }, set: { if !$0 { model.alertMessage = nil } })) {
             Button(model.text("ok", "好"), role: .cancel) {}
         }
-        .confirmationDialog(model.text("discardTitle", "放弃这条反馈？"), isPresented: $model.confirmDiscard, titleVisibility: .visible) {
+        .nativeCloseConfirmation(model.text("discardTitle", "放弃这条反馈？"), isPresented: $model.confirmDiscard) {
             Button(model.text("discard", "放弃"), role: .destructive) { model.discard() }
             Button(model.text("keepEditing", "继续填写"), role: .cancel) {}
         } message: {

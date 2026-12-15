@@ -100,6 +100,7 @@ public class NativeMapPickerPlugin: CAPPlugin, CAPBridgedPlugin {
             host.view.accessibilityViewIsModal = true
             // 宿主页一起收起（比如聚餐页关闭）时同样结束
             host.onGone = { [weak self] in self?.finish(animated: false) }
+            host.mapController = controller
             self.host = host
             self.pending = call
             self.pickerID = id
@@ -155,11 +156,13 @@ public class NativeMapPickerPlugin: CAPPlugin, CAPBridgedPlugin {
         let call = pending
         let id = pickerID
         if let session = mapSession { NativeMapHostedRegistry.shared.unregister(session: session) }
-        controller?.detach()
+        // 地图等页面退场后再清空：先清空的话，下滑退场的整页是黑的
+        let mapController = controller
         var completed = false
         let complete = { [weak self] in
             guard !completed else { return }
             completed = true
+            mapController?.detach()
             guard let self else { return }
             self.host = nil
             self.pending = nil
@@ -188,6 +191,12 @@ public class NativeMapPickerPlugin: CAPPlugin, CAPBridgedPlugin {
 /// 收起时通知插件（包括宿主页带着它一起收起的情况）
 final class NativeMapPickerHostingController: UIHostingController<AnyView> {
     var onGone: (() -> Void)?
+    weak var mapController: NativeMapController?
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        mapController?.keepCamera(during: coordinator)
+    }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
@@ -422,6 +431,7 @@ struct NativeMapPickerView: View {
     @State private var query = ""
     @State private var resultsHidden = false
     @State private var pickedOpen = false
+    @State private var mapSize: CGSize = .zero
     @FocusState private var searchFocused: Bool
     @Environment(\.nativeOnPrimary) private var onPrimary
     @Environment(\.nativePrimaryText) private var primaryText
@@ -435,6 +445,8 @@ struct NativeMapPickerView: View {
                 searchFocused = false
                 resultsHidden = true
             }
+            // 以铺满窗口的地图决定横竖布局。键盘只压缩上层控件可用的高度，不能让竖屏变成侧栏。
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { mapSize = $0 }
             .ignoresSafeArea()
 
             // 图钉：针尖（下方的小点）就是地图正中，与 NativeMapController 的可见矩形中心一致。
@@ -445,27 +457,13 @@ struct NativeMapPickerView: View {
                     .ignoresSafeArea()
             }
 
-            VStack(spacing: FM.Space.s2) {
-                header
-                searchField
-                if model.mode == "multi", let picked = model.picked { pickedChip(picked) }
-                if showsResults { results }
-                Spacer(minLength: 0)
-                if let tip = model.tip { tipView(tip) }
-                HStack {
-                    Spacer()
-                    locateButton
-                }
-                if let card = model.card {
-                    cardView(card)
-                } else if model.point.visible {
-                    pointBar
+            GeometryReader { proxy in
+                let layout = NativeMapLayout(size: mapSize == .zero ? proxy.size : mapSize)
+                controls(layout, height: proxy.size.height)
+                if pickedOpen, let picked = model.picked {
+                    pickedPanel(picked, layout: layout, height: proxy.size.height)
                 }
             }
-            .padding(.horizontal, FM.Space.s4)
-            .padding(.bottom, FM.Space.s2)
-
-            if pickedOpen, let picked = model.picked { pickedPanel(picked) }
         }
         .animation(.snappy(duration: 0.22), value: model.card)
         .animation(.snappy(duration: 0.22), value: model.tip)
@@ -480,6 +478,55 @@ struct NativeMapPickerView: View {
 
     private var showsResults: Bool {
         model.searchVisible && !resultsHidden && !model.entries.isEmpty
+    }
+
+    /// 保持搜索框与地图的视图身份，旋转或分屏时仅改变对齐方式。iPad 的定位钮始终在地图右下角。
+    private func controls(_ layout: NativeMapLayout, height: CGFloat) -> some View {
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        let inset = layout.isPad ? layout.edgeInset : FM.Space.s4
+        let bottom = layout.isPad ? layout.bottomInset : FM.Space.s2
+        // 竖屏的结果列表停在图钉上方。横屏与图钉分列，可以利用更多高度展示推荐语。
+        let resultsLimit = layout.isSide ? 520 : min(420, layout.size.height / 2 - 200)
+        let resultsHeight = max(72, min(resultsLimit, (height - 180) * 0.6))
+        return VStack(spacing: FM.Space.s2) {
+            header
+            VStack(spacing: FM.Space.s2) {
+                searchField
+                if model.mode == "multi", let picked = model.picked { pickedChip(picked) }
+                if showsResults { results(maxHeight: tablet ? resultsHeight : 360) }
+                Spacer(minLength: 0)
+                if tablet {
+                    // 短窗口、键盘或大字号下，卡片可独立滚动，关闭和确认操作仍可触达。
+                    ViewThatFits(in: .vertical) {
+                        selection(showLocate: !layout.isPad).fixedSize(horizontal: false, vertical: true)
+                        ScrollView { selection(showLocate: !layout.isPad) }.scrollDismissesKeyboard(.immediately)
+                    }
+                } else {
+                    selection(showLocate: true)
+                }
+            }
+            .frame(maxWidth: layout.isPad ? layout.panelWidth : .infinity)
+            .frame(maxWidth: .infinity, alignment: layout.isSide ? .leading : .center)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if layout.isPad { locateButton }
+        }
+        .padding(.horizontal, inset)
+        .padding(.bottom, bottom)
+    }
+
+    private func selection(showLocate: Bool) -> some View {
+        VStack(spacing: FM.Space.s2) {
+            if let tip = model.tip { tipView(tip) }
+            if showLocate {
+                locateButton.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            if let card = model.card {
+                cardView(card)
+            } else if model.point.visible {
+                pointBar
+            }
+        }
     }
 
     // MARK: 标题栏：左「完成」（多选）、中标题、右关闭
@@ -543,7 +590,7 @@ struct NativeMapPickerView: View {
         .chromeGlass(Capsule(), interactive: true)
     }
 
-    private var results: some View {
+    private func results(maxHeight: CGFloat) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(model.entries) { entry in entryRow(entry) }
@@ -551,7 +598,7 @@ struct NativeMapPickerView: View {
             .padding(.vertical, FM.Space.s2)
         }
         .scrollDismissesKeyboard(.immediately)
-        .frame(maxHeight: 360)
+        .frame(maxHeight: maxHeight)
         .fixedSize(horizontal: false, vertical: true)
         .chromeGlass(RoundedRectangle(cornerRadius: FM.Radius.lg, style: .continuous))
         .transition(.opacity)
@@ -764,7 +811,7 @@ struct NativeMapPickerView: View {
 
     private func pickedChip(_ picked: NativeMapPickerPicked) -> some View {
         HStack {
-            Button { pickedOpen = true } label: {
+            Button { searchFocused = false; pickedOpen = true } label: {
                 Label(picked.summary, systemImage: "checklist").font(.subheadline.weight(.semibold))
                     .padding(.horizontal, FM.Space.s4).frame(minHeight: 40)
             }
@@ -774,8 +821,8 @@ struct NativeMapPickerView: View {
         }
     }
 
-    private func pickedPanel(_ picked: NativeMapPickerPicked) -> some View {
-        ZStack(alignment: .bottom) {
+    private func pickedPanel(_ picked: NativeMapPickerPicked, layout: NativeMapLayout, height: CGFloat) -> some View {
+        ZStack(alignment: layout.isSide ? .bottomLeading : .bottom) {
             FM.backdrop.ignoresSafeArea().onTapGesture { pickedOpen = false }
             VStack(spacing: 0) {
                 HStack {
@@ -811,13 +858,15 @@ struct NativeMapPickerView: View {
                             }
                         }
                     }
-                    .frame(maxHeight: 360)
+                    .frame(maxHeight: min(layout.isPad ? 520 : 360, max(44, height - 120)))
                     .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.bottom, FM.Space.s4)
+            .frame(maxWidth: layout.isPad ? layout.panelWidth : .infinity)
             .background(FM.bgSurface, in: RoundedRectangle(cornerRadius: FM.Radius.xl, style: .continuous))
-            .padding(.horizontal, FM.Space.s2)
+            .padding(.horizontal, layout.isPad ? layout.edgeInset : FM.Space.s2)
+            .padding(.bottom, layout.isPad ? layout.bottomInset : 0)
         }
         .transition(.opacity)
     }

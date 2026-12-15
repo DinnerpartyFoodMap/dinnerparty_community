@@ -7,8 +7,47 @@ import { randomFoodChromeSheet } from '../../../src/discovery/randomFoodSheet.js
 globalThis.requestAnimationFrame = (fn) => setTimeout(() => fn(Date.now()), 0);
 globalThis.document = { visibilityState: 'visible', addEventListener() { } };
 
-const { NativeMapChromeSession, nextNativeSheetIdentity, sanitizeItems, sanitizeSearch, sanitizeSheet, sanitizeDrawer, sanitizeSkin, sanitizeSkinImage, sanitizeTour, readTourLayout, readDrawerLayout, readFloatingRect, readSearchFieldBottom, NATIVE_CHROME_PROTOCOL, NATIVE_SHEETS, NATIVE_CHROME_ACTIONS } = await import("../../../src/platform/nativeMapChrome.js");
+const { NativeMapChromeSession, nextNativeSheetIdentity, sanitizeItems, sanitizeSearch, sanitizeSheet, sanitizeDrawer, sanitizeSkin, sanitizeSkinImage, sanitizeTour, readTourLayout, readTabletLayout, readDrawerLayout, readFloatingRect, readSearchFieldBottom, NATIVE_CHROME_PROTOCOL, NATIVE_SHEETS, NATIVE_CHROME_ACTIONS } = await import("../../../src/platform/nativeMapChrome.js");
 const { registerOverlay, getOverlayEntries } = await import("../../../src/components/overlay/overlayStack.js");
+
+// iPad 横屏、竖屏与分屏的坐标由 Swift 回传。卡片与列表使用同一列，避让只在覆盖点位时生效。
+{
+    const { cardAvoidance, getMapSafeInsets } = await import('../../../src/map/viewport.js');
+    const toolbar = { id: 'toolbar', x: 24, y: 718, width: 440, height: 72 };
+    const card = { id: 'card', x: 24, y: 204, width: 440, height: 500 };
+    const layout = { showing: true, tablet: { side: true }, slots: [toolbar, card] };
+    const landscape = readTabletLayout(layout);
+    assert.equal(landscape.side, true);
+    assert.deepEqual(landscape.toolbar, { left: 24, top: 718, right: 464, bottom: 790 });
+    assert.deepEqual(readTabletLayout({ ...layout, showing: false }), { ...landscape, card: null },
+        '弹出网页菜单时仍保留列表占位，隐藏的卡片不触发地图避让');
+    assert.equal(readTabletLayout({ ...layout, tablet: undefined }), null, 'iPhone 和窄分屏沿用系统卡片');
+    assert.equal(readTabletLayout({ ...layout, slots: [toolbar] }).card, null);
+    assert.equal(readTabletLayout({ ...layout, slots: [{ ...toolbar, width: 0 }] }), null);
+    const box = { left: 0, top: 0, right: 1210, bottom: 834, width: 1210, height: 834 };
+    assert.deepEqual(cardAvoidance({ x: 300, y: 400 }, landscape, box), { x: 537, y: 0 });
+    assert.deepEqual(cardAvoidance({ x: 300, y: 760 }, landscape, box), { x: 537, y: 0 }, '侧栏下方的工具栏也会遮挡图钉');
+    assert.equal(cardAvoidance({ x: 300, y: 150 }, landscape, box), null, '卡片上方点位不平移');
+    assert.equal(cardAvoidance({ x: 800, y: 500 }, landscape, box), null, '右边可见区域保持原位');
+    assert.deepEqual(cardAvoidance({ x: 605, y: 24 }, landscape, box), { x: 232, y: 393 }, '旋转后图钉不会留在状态栏下');
+    const portrait = readTabletLayout({ ...layout, tablet: { side: false },
+        slots: [toolbar, { ...card, x: 157, width: 520, y: 710, height: 380 }] });
+    assert.deepEqual(cardAvoidance({ x: 380, y: 820 }, portrait, { ...box, right: 834, bottom: 1210, width: 834, height: 1210 }),
+        { x: 0, y: -445 });
+    const shortWindow = { left: 0, top: 0, right: 600, bottom: 800, width: 600, height: 800 };
+    const expanded = { side: false, card: { left: 86, right: 514, top: 42, bottom: 675 } };
+    const shift = cardAvoidance({ x: 400, y: 600 }, expanded, shortWindow);
+    const target = { x: 400 + shift.x, y: 600 + shift.y };
+    assert.ok(target.x < expanded.card.left && target.y >= 120, '矮分屏中展开的卡片仅左侧留给图钉，右侧有定位按钮');
+    assert.equal(cardAvoidance(target, expanded, shortWindow), null, '布局更新后已避让的图钉不反复平移');
+    const query = document.querySelectorAll;
+    try {
+        document.querySelectorAll = () => [{ dataset: { side: 'left' }, getBoundingClientRect: () => ({ ...box, width: 440, right: 464 }) }];
+        assert.deepEqual(getMapSafeInsets({ getBoundingClientRect: () => box }), { left: 464, right: 0, top: 0, bottom: 0 });
+    } finally {
+        document.querySelectorAll = query;
+    }
+}
 
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 

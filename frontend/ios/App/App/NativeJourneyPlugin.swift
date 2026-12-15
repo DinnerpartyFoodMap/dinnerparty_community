@@ -13,7 +13,9 @@ import UIKit
 ///
 /// 网页负责草稿、生成、公开与同好请求；原生只渲染页面模型、收集输入并回传动作。
 /// 地图选点与分享画布仍由网页工具页完成。
-/// 呈现：从下方弹出的系统面板，入口（快速创建 / 日历）停在半屏；进入子功能时展开到全屏，回到入口时收回半屏。
+/// 呈现：从下方弹出的系统面板，入口（快速创建 / 日历）停在半屏。iPhone 上子功能另开整页盖在面板上方，
+/// 从右侧推入；第一页的返回与左边缘侧滑跟手退场，露出地图上的半屏面板（NativePageDetachedStack）。
+/// iPad 用居中表单，子页在表单里推入。
 /// 快速创建与日历是自绘页面（NativeJourneyScreens，按网页同名页面的操作逻辑），其余页面用通用列表。
 @objc(NativeJourneyPlugin)
 public class NativeJourneyPlugin: CAPPlugin, CAPBridgedPlugin {
@@ -37,6 +39,17 @@ public class NativeJourneyPlugin: CAPPlugin, CAPBridgedPlugin {
     private var closeCompletions: [() -> Void] = []
     private var loadingObservation: NSKeyValueObservation?
     private let sheetDelegate = JourneySheetDelegate()
+    // iPhone 的子页整页（盖在半屏面板上方）
+    private var hostDark = false
+    private var subHost: UIViewController?
+    private var subPresenter: NativeScreenPresenter?
+    /// 这次退场是用户发起的（返回钮 / 侧滑）：退场完成后要弹出子页并通知网页
+    private var subUserExit = false
+    private var reconcileScheduled = false
+    private var reconcileRetries = 0
+    /// 子页整页打开期间面板只留入口一档（true），回到入口后恢复两档
+    private var lockEntryDetent: ((Bool) -> Void)?
+    private var stopObservingWindow: (() -> Void)?
 
     public override func load() {
         loadingObservation = bridge?.webView?.observe(\.isLoading, options: [.new]) { [weak self] view, _ in
@@ -68,14 +81,54 @@ public class NativeJourneyPlugin: CAPPlugin, CAPBridgedPlugin {
             model.presentation = "sheet"
             model.customRenderer = { spec, model in NativeJourneyScreens.view(for: spec, model: model) }
             let host = MapChromeHostingController(rootView: NativePageView(model: model), dark: dark)
-            host.modalPresentationStyle = .pageSheet
+            let tablet = presenter.traitCollection.userInterfaceIdiom == .pad
+            host.modalPresentationStyle = tablet ? .formSheet : .pageSheet
             // iOS 26 的面板本身是 Liquid Glass：宿主不铺底色（入口透出玻璃、全屏由系统过渡为不透明，与地点卡片一致）
             if #available(iOS 26.0, *) {
                 host.view.backgroundColor = .clear
             } else {
                 host.view.backgroundColor = FM.UI.bgBase
             }
-            if let sheet = host.sheetPresentationController {
+            if tablet {
+                // 入口内容较少，进入日历或写作后扩展。分栏由实际内容宽度决定。
+                let entry = CGSize(width: 504, height: 320)
+                // 常规窗口只用 formSheet 默认高度。即使停用额外的停靠段，系统仍会把表单拉到全高。
+                // 窄分屏自适应为底部面板，这时才提供入口的停靠段，允许大字号用户上拉。
+                let entryID = UISheetPresentationController.Detent.Identifier("journey.tabletEntry")
+                let compact = UISheetPresentationController.Detent.custom(identifier: entryID) { context in
+                    min(entry.height, context.maximumDetentValue)
+                }
+                let resize: (Int) -> Void = { [weak host, weak presenter] depth in
+                    guard let host, let presenter else { return }
+                    host.preferredContentSize = depth > 0 ? CGSize(width: 1040, height: 780) : entry
+                    guard let sheet = host.sheetPresentationController else { return }
+                    let short = depth == 0 && presenter.traitCollection.horizontalSizeClass == .compact
+                    if short != (sheet.detents.count > 1) {
+                        sheet.detents = short ? [compact, .large()] : [.large()]
+                        sheet.selectedDetentIdentifier = short ? entryID : nil
+                    }
+                }
+                resize(0)
+                var sizedDepth = 0
+                model.onDepthChange = { [weak host, weak model] depth in
+                    host?.isModalInPresentation = depth > 0
+                    // 推入、退回的动画按开始时的尺寸进行，中途改窗口大小会露出空底、内容挤在左上角：等它走完再变大或缩小
+                    Self.afterNavigation(in: host) {
+                        guard let host, let model, (model.path.count > 0) != (sizedDepth > 0) else { return }
+                        sizedDepth = model.path.count
+                        guard let sheet = host.sheetPresentationController, !UIAccessibility.isReduceMotionEnabled else { resize(sizedDepth); return }
+                        sheet.animateChanges {
+                            resize(sizedDepth)
+                            host.view.superview?.layoutIfNeeded()
+                        }
+                    }
+                }
+                let registration = presenter.registerForTraitChanges([UITraitHorizontalSizeClass.self]) {
+                    [weak model] (_: UIViewController, _: UITraitCollection) in
+                    if let model { resize(model.path.count) }
+                }
+                self.stopObservingWindow = { [weak presenter] in presenter?.unregisterForTraitChanges(registration) }
+            } else if let sheet = host.sheetPresentationController {
                 let entry = UISheetPresentationController.Detent.Identifier("journey.entry")
                 // 入口三行加标题：约 340pt；屏幕更矮时不超过一半
                 let entryDetents: [UISheetPresentationController.Detent] = [
@@ -87,32 +140,31 @@ public class NativeJourneyPlugin: CAPPlugin, CAPBridgedPlugin {
                 sheet.largestUndimmedDetentIdentifier = entry
                 sheet.prefersGrabberVisible = true
                 sheet.prefersScrollingExpandsWhenScrolledToEdge = true
-                // 进入子功能展开到全屏、回到入口收回半屏；子页上不能下滑关掉（防止丢失正在写的内容）。
-                // 子页只保留全屏一档：否则列表滚到顶时继续下拉，系统面板会和列表抢手势（日历上表现为抖动、拉不动）
-                model.onDepthChange = { [weak sheet, weak host] depth in
-                    host?.isModalInPresentation = depth > 0
+                // 子功能另开整页盖在面板上方（从右侧推入，侧滑返回露出地图上的半屏面板）。
+                // 整页打开期间面板只留入口一档：子页弹键盘时系统不会把下面的面板顶到全屏，退回时总停在半屏
+                model.detachedStack = true
+                self.lockEntryDetent = { [weak sheet] locked in
                     guard let sheet else { return }
-                    let sub = depth > 0
-                    let target: UISheetPresentationController.Detent.Identifier = sub ? .large : entry
-                    let detentsChanged = sheet.detents.count != (sub ? 1 : entryDetents.count)
-                    guard detentsChanged || sheet.selectedDetentIdentifier != target else { return }
-                    sheet.animateChanges {
-                        if sub {
-                            sheet.selectedDetentIdentifier = .large
-                            sheet.largestUndimmedDetentIdentifier = nil
-                            sheet.detents = [.large()]
-                        } else {
-                            sheet.detents = entryDetents
-                            sheet.selectedDetentIdentifier = entry
-                            sheet.largestUndimmedDetentIdentifier = entry
-                        }
-                        sheet.prefersScrollingExpandsWhenScrolledToEdge = !sub
+                    if locked {
+                        guard sheet.detents.count != 1 else { return }
+                        sheet.detents = [entryDetents[0]]
+                        sheet.selectedDetentIdentifier = entry
+                    } else if sheet.detents.count != entryDetents.count {
+                        sheet.detents = entryDetents
+                        sheet.selectedDetentIdentifier = entry
                     }
+                }
+                // 有子页时面板不能下滑关掉（防止丢失正在写的内容）
+                model.onDepthChange = { [weak self, weak host] depth in
+                    host?.isModalInPresentation = depth > 0 || self?.model?.detachedPhase == .leaving
+                    self?.subPresenter?.edgeEnabled = depth <= 1
+                    self?.scheduleReconcile()
                 }
             }
             host.presentationController?.delegate = self.sheetDelegate
             self.model = model
             self.host = host
+            self.hostDark = dark
             self.pending = call
             self.requestID = id
             // 序号随会话重新开始：网页每次打开都从 1 计数，沿用上一次的序号会把新会话的回执全部当成过期丢掉
@@ -122,11 +174,24 @@ public class NativeJourneyPlugin: CAPPlugin, CAPBridgedPlugin {
                 guard let self else { return }
                 self.presenting = false
                 // 滑入途中收到的关闭（网页离开 / 重新打开）等转场结束后执行，不留下没有会话的页面
-                if let queued = self.queuedFinish {
-                    self.queuedFinish = nil
-                    self.finish(action: queued.action, animated: queued.animated)
-                }
+                if self.drainQueuedFinish() { return }
+                // 面板滑入途中就点了入口的一行：现在打开子页整页
+                self.reconcile()
             }
+        }
+    }
+
+    /// 页面栈正在推入或退回时，等这次动画结束再执行；没有动画则在下一帧执行
+    private static func afterNavigation(in host: UIViewController?, _ action: @escaping () -> Void) {
+        func navigation(_ controller: UIViewController?) -> UINavigationController? {
+            guard let controller else { return nil }
+            return controller as? UINavigationController ?? controller.children.lazy.compactMap { navigation($0) }.first
+        }
+        // 路径刚改，SwiftUI 在下一次布局才开始转场
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak host] in
+            if let coordinator = navigation(host)?.transitionCoordinator,
+               coordinator.animate(alongsideTransition: nil, completion: { _ in action() }) { return }
+            action()
         }
     }
 
@@ -142,13 +207,21 @@ public class NativeJourneyPlugin: CAPPlugin, CAPBridgedPlugin {
             defer { call.resolve() }
             guard let id = call.getString("id"), id == self.requestID,
                   let model = self.model else { return }
-            if call.getBool("silent", false) { return }
             // 受保护图片的回执只带图片，不影响页面与加载状态
             if let imageId = call.getString("imageId") {
                 model.setImage(imageId, call.getString("imageData").flatMap { NativePageImage.decode($0) })
                 return
             }
             let error = call.getString("error") ?? ""
+            // 输入同步，或用户已经离开那一页：只回提示，不动页面、不结束其他请求的加载
+            if call.getBool("silent", false) {
+                if !error.isEmpty {
+                    model.alertMessage = error
+                } else if let message = call.getString("message"), !message.isEmpty {
+                    model.showToast(message)
+                }
+                return
+            }
             if let page = call.getObject("page") {
                 let seq = call.getInt("seq", 0)
                 if seq > 0 {
@@ -205,11 +278,20 @@ public class NativeJourneyPlugin: CAPPlugin, CAPBridgedPlugin {
         guard let host else { completion?(); return }
         if let completion { closeCompletions.append(completion) }
         guard !finishing else { return }
-        if presenting {
+        // 面板滑入、子页整页推入或退场（含侧滑跟手）途中：等转场结束再关，UIKit 不接受转场中的 dismiss
+        let subTransitioning = model?.detachedPhase == .entering || model?.detachedPhase == .leaving
+        if presenting || subTransitioning {
             queuedFinish = (action, animated)
             return
         }
         finishing = true
+        stopObservingWindow?()
+        stopObservingWindow = nil
+        // 面板连同上面的子页整页一起收起：子页的退场回调不能再弹出页面、通知网页返回
+        subPresenter?.onEdgeBack = nil
+        subPresenter?.onLeaving = nil
+        subPresenter?.onDismissed = nil
+        subPresenter?.onDismissCancelled = nil
         let call = pending
         let id = requestID
         let complete = { [weak self] in
@@ -217,6 +299,10 @@ public class NativeJourneyPlugin: CAPPlugin, CAPBridgedPlugin {
             self?.pending = nil
             self?.requestID = nil
             self?.model = nil
+            self?.subHost = nil
+            self?.subPresenter = nil
+            self?.subUserExit = false
+            self?.lockEntryDetent = nil
             self?.finishing = false
             self?.queuedFinish = nil
             call?.resolve(["id": id ?? "", "action": action])
@@ -229,6 +315,127 @@ public class NativeJourneyPlugin: CAPPlugin, CAPBridgedPlugin {
         } else {
             complete()
         }
+    }
+
+    /// 转场途中排队的关闭：转场结束时执行。返回 true 表示已开始关闭，调用方不再做别的
+    private func drainQueuedFinish() -> Bool {
+        guard let queued = queuedFinish else { return false }
+        queuedFinish = nil
+        finish(action: queued.action, animated: queued.animated)
+        return true
+    }
+
+    // MARK: 子页整页（iPhone）
+
+    /// 子页整页跟着路径走：路径非空时显示、变空时收起。网页回传常在同一轮里先退回再推入，合到下一轮看结果
+    private func scheduleReconcile() {
+        guard model?.detachedStack == true, !reconcileScheduled else { return }
+        reconcileScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.reconcileScheduled = false
+            self?.reconcile()
+        }
+    }
+
+    /// 转场途中不动，转场结束时会再调一次，最终按当时的路径收敛
+    private func reconcile() {
+        guard let model, model.detachedStack, let host, !finishing, !presenting else { return }
+        switch model.detachedPhase {
+        case .none:
+            guard !model.path.isEmpty else { reconcileRetries = 0; return }
+            // 面板上还有别的弹出层（提示框正在收起等）：稍后再试；一直不行就退回入口，不留下看不见的子页
+            guard host.presentedViewController == nil, host.transitionCoordinator == nil else {
+                if reconcileRetries < 20 {
+                    reconcileRetries += 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.reconcile() }
+                } else {
+                    reconcileRetries = 0
+                    model.popToRoot()
+                }
+                return
+            }
+            reconcileRetries = 0
+            presentSub(model: model, from: host)
+        case .shown:
+            if model.path.isEmpty { dismissSub(user: false) }
+        case .entering, .leaving:
+            break
+        }
+    }
+
+    private func presentSub(model: NativePageModel, from host: UIViewController) {
+        let presenter = NativeScreenPresenter()
+        // 面板的呈现上下文只有面板那么大：整页要铺满窗口，盖住地图和面板
+        presenter.presentsInFullscreen = true
+        let sub = MapChromeHostingController(rootView: NativePageDetachedStack(model: model) { [weak self] in
+            _ = self?.exitSub()
+        }, dark: hostDark)
+        sub.view.backgroundColor = FM.UI.bgBase
+        // 整页不在铺满窗口的呈现上下文里：读屏不能穿过它读到下面的面板和地图
+        sub.view.accessibilityViewIsModal = true
+        presenter.edgeEnabled = model.path.count <= 1
+        presenter.onEdgeBack = { [weak self] in self?.exitSub() ?? false }
+        presenter.onDismissCancelled = { [weak self] in self?.subDismissCancelled() }
+        presenter.onDismissed = { [weak self] in self?.subDismissed() }
+        // 用户返回一旦确定就弹出子页、通知网页，不等退场播完；这时点面板上的「日历」直接接着打开
+        presenter.slidesManually = true
+        presenter.onLeaving = { [weak self] in
+            guard let self, self.subUserExit else { return }
+            self.model?.popToRoot()
+        }
+        subHost = sub
+        subPresenter = presenter
+        model.detachedPhase = .entering
+        lockEntryDetent?(true)
+        presenter.present(sub, from: host) { [weak self, weak model] in
+            guard let self, let model, self.subHost === sub else { return }
+            model.detachedPhase = .shown
+            if self.drainQueuedFinish() { return }
+            self.reconcile()
+        }
+    }
+
+    /// 第一页的返回钮与左边缘侧滑：先收起键盘、送出还没同步的输入，再退场；确定退场后弹出子页、通知网页
+    private func exitSub() -> Bool {
+        guard let model, model.detachedPhase == .shown, !finishing else { return false }
+        dismissSub(user: true)
+        return true
+    }
+
+    private func dismissSub(user: Bool) {
+        guard let model, let sub = subHost, let presenter = subPresenter, model.detachedPhase == .shown else { return }
+        sub.view.endEditing(true)
+        if user { model.flushPendingInput() }
+        model.detachedPhase = .leaving
+        subUserExit = user
+        presenter.dismiss(sub, animated: true) {}
+    }
+
+    private func subDismissed() {
+        let user = subUserExit
+        subUserExit = false
+        subHost = nil
+        subPresenter = nil
+        guard let model, !finishing else { return }
+        model.detachedPhase = .none
+        // 退场途中网页可能又推入了更深的页：一并弹出，回到入口；用户自己点开的留下，接着打开
+        if user && !model.openedWhileLeaving { model.popToRoot() }
+        model.releaseDetachedRoutes()
+        if model.path.isEmpty {
+            host?.isModalInPresentation = false
+            lockEntryDetent?(false)
+        }
+        if drainQueuedFinish() { return }
+        reconcile()
+    }
+
+    /// 侧滑拖回：整页留下。拖动途中网页退回了入口或要求关闭的，现在执行
+    private func subDismissCancelled() {
+        subUserExit = false
+        guard let model, !finishing else { return }
+        model.detachedPhase = .shown
+        if drainQueuedFinish() { return }
+        reconcile()
     }
 }
 
@@ -489,6 +696,7 @@ private struct NativeJourneyComposerView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .nativePageColumn()
         .nativePageBackground()
         .scrollDismissesKeyboard(.interactively)
         .toolbar {
@@ -659,9 +867,8 @@ private struct NativeJourneyComposerView: View {
         syncWork?.cancel()
         let snapshot = values()
         let target = model
-        let work = DispatchWorkItem { [weak target] in target?.custom("sync", values: snapshot, silent: true) }
-        syncWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+        // 交给页面模型排队：返回、关掉子页前会立即送出，网页存草稿时拿到最后几个字
+        syncWork = model.scheduleInput(after: 0.6) { [weak target] in target?.custom("sync", values: snapshot, silent: true) }
     }
 }
 
@@ -685,77 +892,15 @@ private struct NativeJourneyCalendarView: View {
     private var searching: Bool { data.bool("searching") }
 
     var body: some View {
-        List {
-            Section {
-                Button {
-                    model.custom("unfinished", push: data.string("unfinishedTitle"))
-                } label: {
-                    HStack {
-                        Label(data.string("unfinishedTitle"), systemImage: "tray.full")
-                            .foregroundStyle(Color.primary)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .contentShape(Rectangle())
+        NativeAdaptivePage { wide in
+            HStack(spacing: 0) {
+                List {
+                    filters
+                    if !wide { results }
                 }
+                if wide { List { results } }
             }
-            .listRowBackground(FM.bgSurface)
-            Section {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField(data.label("searchPlaceholder", "搜索店名、城市或关键词"), text: $query)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.search)
-                        .onSubmit { search(now: true) }
-                    if !query.isEmpty {
-                        Button {
-                            query = ""
-                            search(now: true)
-                        } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
-                Picker(data.label("filter", "筛选"), selection: Binding(
-                    get: { data.string("filter") },
-                    set: { value in
-                        selected = []
-                        model.custom("filter", extra: ["value": value])
-                    }
-                )) {
-                    ForEach(Array(data.objects("filters").enumerated()), id: \.offset) { _, option in
-                        Text((option["title"] as? String) ?? "").tag((option["id"] as? String) ?? "")
-                    }
-                }
-                .pickerStyle(.segmented)
-            }
-            .listRowBackground(FM.bgSurface)
-            if !searching {
-                Section {
-                    monthHeader
-                    monthGrid
-                }
-                .listRowBackground(FM.bgSurface)
-            }
-            entriesSection
-            if manage {
-                manageSection
-            } else {
-                Section {
-                    JourneyFooter(note: "", buttons: [
-                        JourneyData(raw: ["id": "composer", "title": data.label("generate", "快速创建"), "style": "primary"]),
-                        JourneyData(raw: ["id": "manual", "title": data.label("createManually", "手动新建"), "style": "secondary"])
-                    ], enabled: { _ in true }, busy: model.loading) { button in
-                        let id = button.string("id")
-                        model.custom(id, push: button.string("title"))
-                    }
-                    .journeyFooterRow()
-                }
-            }
+            .nativePageColumn(maxWidth: wide ? 1080 : 760)
         }
         .listStyle(.insetGrouped)
         .nativePageBackground()
@@ -786,6 +931,84 @@ private struct NativeJourneyCalendarView: View {
         .onChange(of: query) { _, value in
             guard value != queryKey else { return }
             search(now: false)
+        }
+    }
+
+    @ViewBuilder
+    private var filters: some View {
+        Section {
+            Button {
+                model.custom("unfinished", push: data.string("unfinishedTitle"))
+            } label: {
+                HStack {
+                    Label(data.string("unfinishedTitle"), systemImage: "tray.full")
+                        .foregroundStyle(Color.primary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+        }
+        .listRowBackground(FM.bgSurface)
+        Section {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(data.label("searchPlaceholder", "搜索店名、城市或关键词"), text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .onSubmit { search(now: true) }
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        search(now: true)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            Picker(data.label("filter", "筛选"), selection: Binding(
+                get: { data.string("filter") },
+                set: { value in
+                    selected = []
+                    model.custom("filter", extra: ["value": value])
+                }
+            )) {
+                ForEach(Array(data.objects("filters").enumerated()), id: \.offset) { _, option in
+                    Text((option["title"] as? String) ?? "").tag((option["id"] as? String) ?? "")
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+        .listRowBackground(FM.bgSurface)
+        if !searching {
+            Section {
+                monthHeader
+                monthGrid
+            }
+            .listRowBackground(FM.bgSurface)
+        }
+    }
+
+    @ViewBuilder
+    private var results: some View {
+        entriesSection
+        if manage {
+            manageSection
+        } else {
+            Section {
+                JourneyFooter(note: "", buttons: [
+                    JourneyData(raw: ["id": "composer", "title": data.label("generate", "快速创建"), "style": "primary"]),
+                    JourneyData(raw: ["id": "manual", "title": data.label("createManually", "手动新建"), "style": "secondary"])
+                ], enabled: { _ in true }, busy: model.loading) { button in
+                    let id = button.string("id")
+                    model.custom(id, push: button.string("title"))
+                }
+                .journeyFooterRow()
+            }
         }
     }
 
@@ -923,7 +1146,7 @@ private struct NativeJourneyCalendarView: View {
                 cover(entry.string("cover"))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.string("title")).font(.body).foregroundStyle(Color.primary).lineLimit(2)
-                    Text(entry.string("meta")).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                    Text(entry.string("meta")).font(.footnote).foregroundStyle(Color.secondary).lineLimit(2)
                 }
                 Spacer(minLength: 4)
                 if !entry.string("badge").isEmpty {

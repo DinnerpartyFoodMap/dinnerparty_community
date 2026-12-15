@@ -24,7 +24,7 @@ const AuthPanel = forwardRef(function AuthPanel({ user, isAuth, isAdmin, onOpenA
     const [showUsername, setShowUsername] = useState(true);
     const [showTitle, setShowTitle] = useState(true);
     const [themeColor, setThemeColor] = useState(() => isDarkMode() ? DEFAULT_DARK_PRIMARY : DEFAULT_PRIMARY);
-    const isMobile = useMediaQuery('(max-width: 640px)');
+    const isMobile = useMediaQuery('(max-width: 640px)') || getPlatform() === 'ios';
     const rootRef = useRef(null);
     const userAnchorRef = useRef(null);
     const moreAnchorRef = useRef(null);
@@ -123,7 +123,7 @@ const AuthPanel = forwardRef(function AuthPanel({ user, isAuth, isAdmin, onOpenA
         return () => window.removeEventListener('themechange', onThemeChange);
     }, [user]);
 
-    if (isMobile || (getPlatform() === 'ios' && pathname !== '/')) return <div ref={assignRef} style={{ display: 'none' }} />;
+    if (isMobile) return <div ref={assignRef} style={{ display: 'none' }} />;
 
     const currentPath = pathname || window.location.pathname;
     const isOnAdmin = currentPath === '/admin';

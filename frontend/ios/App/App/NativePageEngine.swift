@@ -529,6 +529,17 @@ final class NativePageModel: ObservableObject {
     var presentation = "screen"
     /// 自绘页面：spec.custom 有对应视图时返回它，否则用通用列表
     var customRenderer: ((NativePageSpec, NativePageModel) -> AnyView?)?
+    /// 子页另开整页（iPhone 上的日记 · 同好）：根页留在半屏面板，NativePageView 只画根页，
+    /// 子页由插件另开的 NativePageDetachedStack 画，盖在面板上方
+    var detachedStack = false
+    /// 子页整页的转场状态（插件设置）。弹窗只挂在稳定显示的那一层：转场途中弹出会被 UIKit 拒绝且不再重试
+    @Published var detachedPhase: NativePageDetachedPhase = .none {
+        didSet { if detachedPhase == .leaving && oldValue != .leaving { openedWhileLeaving = false } }
+    }
+    /// 子页整页显示的页面。路径变空、或退场途中又打开了别的页时保留最后一组，退场动画期间继续显示，不闪空白
+    @Published private(set) var detachedRoutes: [NativePageRoute] = []
+    /// 子页整页退场途中，用户在下面的根页上又点开了一页：退场完成后接着打开它
+    private(set) var openedWhileLeaving = false
 
     private let onEvent: (String, [String: Any]) -> Void
     private let onLoadImage: (String) -> Void
@@ -537,6 +548,7 @@ final class NativePageModel: ObservableObject {
     private var routeSeq = 0
     private var programmatic = false
     private var pendingWork: DispatchWorkItem?
+    private var pendingInputs: [UUID: DispatchWorkItem] = [:]
 
     init(spec: NativePageSpec,
          onEvent: @escaping (String, [String: Any]) -> Void,
@@ -563,12 +575,23 @@ final class NativePageModel: ObservableObject {
 
     // MARK: 路径
 
-    private func push(_ screen: NativePageScreen) {
+    /// keeping：先只保留前几页再推入，一次改完路径（分两次改会在中间出现一次深度 0，子页整页会先收起再打开）
+    private func push(_ screen: NativePageScreen, keeping count: Int? = nil) {
         routeSeq += 1
         screens[routeSeq] = screen
         programmatic = true
-        path.append(NativePageRoute(id: routeSeq))
+        let route = NativePageRoute(id: routeSeq)
+        if let count, count < path.count {
+            path = Array(path.prefix(max(0, count))) + [route]
+        } else {
+            path.append(route)
+        }
         programmatic = false
+    }
+
+    private func pushLoading(_ title: String) {
+        if detachedPhase == .leaving { openedWhileLeaving = true }
+        push(.loading(title: title, level: topLevel + 1))
     }
 
     private func truncate(to count: Int) {
@@ -582,12 +605,70 @@ final class NativePageModel: ObservableObject {
         let removed = old.filter { route in !path.contains(route) }
         // 先按被弹出页的类型判断，再清掉它们
         let poppedRemote = removed.contains { route in !(screens[route.id]?.local ?? true) }
-        for route in removed { screens[route.id] = nil }
+        if detachedStack && (path.isEmpty || detachedPhase == .leaving) {
+            // 子页整页还要靠这些页面播完退场：插件收起整页后由 releaseDetachedRoutes() 清掉
+            for route in removed where !detachedRoutes.contains(route) { screens[route.id] = nil }
+        } else {
+            for route in removed { screens[route.id] = nil }
+            if detachedStack { syncDetachedRoutes() }
+        }
         onDepthChange?(path.count)
         guard !programmatic, poppedRemote else { return }
-        // 用户点返回或侧滑弹出了网页页面（或还在加载的占位页）：让网页回到现在最上面的层级并刷新它
+        // 用户点返回或侧滑弹出了网页页面（或还在加载的占位页）：让网页回到现在最上面的层级并刷新它。
+        // 先送出还没同步的输入，网页离开前存草稿时拿到的是最新内容
+        flushPendingInput()
         finishPending()
         request("back", ["level": topLevel])
+    }
+
+    private func syncDetachedRoutes() {
+        for route in detachedRoutes where !path.contains(route) { screens[route.id] = nil }
+        detachedRoutes = path
+    }
+
+    /// 插件收起子页整页之后调用：清掉退场期间保留的页面
+    func releaseDetachedRoutes() {
+        guard detachedStack else { return }
+        syncDetachedRoutes()
+    }
+
+    /// 子页整页里的系统返回弹出了更深的页：换回完整路径（第一页不变）。退场期间路径已空，不再写回
+    func setDetachedSubpath(_ subpath: [NativePageRoute]) {
+        guard detachedPhase != .leaving, let first = path.first else { return }
+        let next = [first] + subpath
+        guard next != path else { return }
+        path = next
+    }
+
+    /// 用户关掉子页整页（第一页的返回钮、左边缘侧滑）：与系统返回一样弹出全部子页，通知网页回到入口
+    func popToRoot() {
+        guard !path.isEmpty else { return }
+        path = []
+    }
+
+    // MARK: 延迟同步的输入
+
+    /// 输入停顿后再同步（写日记的正文等）。返回、关掉子页前由 flushPendingInput() 立即送出
+    @discardableResult
+    func scheduleInput(after delay: TimeInterval, _ action: @escaping () -> Void) -> DispatchWorkItem {
+        pendingInputs = pendingInputs.filter { !$0.value.isCancelled }
+        let token = UUID()
+        let work = DispatchWorkItem { [weak self] in
+            self?.pendingInputs[token] = nil
+            action()
+        }
+        pendingInputs[token] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        return work
+    }
+
+    func flushPendingInput() {
+        let works = pendingInputs.values.filter { !$0.isCancelled }
+        pendingInputs.removeAll()
+        for work in works {
+            work.perform()
+            work.cancel()
+        }
     }
 
     // MARK: 网页回传
@@ -606,12 +687,8 @@ final class NativePageModel: ObservableObject {
             truncate(to: index + 1)
         } else {
             // 新的一级：保留所有更浅的页（含原生二级页），推入
-            if let keep = path.lastIndex(where: { (screens[$0.id]?.level ?? 0) < next.level }) {
-                truncate(to: keep + 1)
-            } else {
-                truncate(to: 0)
-            }
-            push(.page(next))
+            let keep = path.lastIndex(where: { (screens[$0.id]?.level ?? 0) < next.level }).map { $0 + 1 } ?? 0
+            push(.page(next), keeping: keep)
         }
     }
 
@@ -712,8 +789,8 @@ final class NativePageModel: ObservableObject {
         guard !loading else { return }
         if action.push {
             // 下一级页面：先推入占位页（标题用这一行），网页回传后原地换成真正的页面
-            push(.loading(title: row?.title ?? action.title, level: topLevel + 1))
-            }
+            pushLoading(row?.title ?? action.title)
+        }
         send("action", ["actionId": action.id], row: action.push ? nil : row?.id)
     }
 
@@ -766,15 +843,28 @@ final class NativePageModel: ObservableObject {
             return
         }
         guard !loading else { return }
-        if let push { self.push(.loading(title: push, level: topLevel + 1)) }
+        if let push { pushLoading(push) }
         send("custom", payload)
     }
 }
 
 // MARK: - 页面
 
+/// 子页整页（NativePageModel.detachedStack）的转场状态
+enum NativePageDetachedPhase {
+    /// 没有子页整页：弹窗与提示挂在根页
+    case none
+    /// 正在从右侧推入
+    case entering
+    /// 显示中：弹窗与提示挂在子页整页
+    case shown
+    /// 正在退场（含侧滑跟手中）
+    case leaving
+}
+
 /// 与住民设置同一种结构：根页与各级子页都是系统分组列表（insetGrouped），子页由 NavigationStack 推入，
 /// 返回、左边缘侧滑都是系统导航的跟手动画。
+/// detachedStack 时只画根页（半屏面板），子页由 NativePageDetachedStack 另开整页显示。
 struct NativePageView: View {
     @ObservedObject var model: NativePageModel
 
@@ -783,49 +873,101 @@ struct NativePageView: View {
         self.model = model
     }
 
+    /// 子页整页打开、推入或退场时，根页不弹窗也不显示提示，交给最上面那一层
+    private var active: Bool { !model.detachedStack || model.detachedPhase == .none }
+
     var body: some View {
-        NavigationStack(path: $model.path) {
-            NativePageList(model: model, spec: model.root, isRoot: true)
-                .navigationDestination(for: NativePageRoute.self) { route in
-                    destination(route)
-                }
-        }
-        .overlay(alignment: .bottom) {
-            if let toast = model.toast {
-                Text(toast)
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.bottom, 28)
-                    .transition(.opacity)
-                    .accessibilityAddTraits(.updatesFrequently)
-            }
-        }
-        .animation(.easeOut(duration: 0.2), value: model.toast)
-        .nativeThemeColors(model.colors)
-        .alert(model.confirming?.action.confirmTitle ?? "", isPresented: Binding(
-            get: { model.confirming != nil },
-            set: { if !$0 { model.confirming = nil } }
-        )) {
-            if let confirm = model.confirming {
-                Button(confirm.action.confirmButton.isEmpty ? confirm.action.title : confirm.action.confirmButton,
-                       role: confirm.action.destructive ? ButtonRole.destructive : nil) {
-                    model.confirming = nil
-                    model.confirm(confirm.action)
-                }
-                Button(model.root.cancelTitle, role: .cancel) { model.confirming = nil }
-            }
-        } message: {
-            Text(model.confirming?.action.confirmMessage ?? "")
-        }
-        .alert(model.alertMessage ?? "", isPresented: Binding(get: { model.alertMessage != nil }, set: { if !$0 { model.alertMessage = nil } })) {
-            Button(model.root.okTitle, role: .cancel) {}
-        }
+        stack
+            .modifier(NativePageToast(model: model, active: active))
+            .nativeThemeColors(model.colors)
+            .modifier(NativePageAlerts(model: model, active: active))
     }
 
     @ViewBuilder
-    private func destination(_ route: NativePageRoute) -> some View {
+    private var stack: some View {
+        if model.detachedStack {
+            NavigationStack {
+                NativePageList(model: model, spec: model.root, isRoot: true)
+            }
+        } else {
+            NavigationStack(path: $model.path) {
+                NativePageList(model: model, spec: model.root, isRoot: true)
+                    .navigationDestination(for: NativePageRoute.self) { route in
+                        NativePageDestination(model: model, route: route)
+                    }
+            }
+        }
+    }
+}
+
+/// 子页整页（iPhone 上的日记 · 同好）：盖在半屏面板上方，从右侧推入、向右退出。
+/// 第一页左上角的返回与左边缘侧滑关闭整页（插件跟手退场，退场完成后才通知网页回到入口），
+/// 更深的页用系统导航的返回与侧滑。
+struct NativePageDetachedStack: View {
+    @ObservedObject var model: NativePageModel
+    let onBack: () -> Void
+
+    init(model: NativePageModel, onBack: @escaping () -> Void) {
+        self.model = model
+        self.onBack = onBack
+    }
+
+    var body: some View {
+        NavigationStack(path: Binding(
+            get: { Array(model.detachedRoutes.dropFirst()) },
+            set: { model.setDetachedSubpath($0) }
+        )) {
+            Group {
+                if let first = model.detachedRoutes.first {
+                    NativePageDestination(model: model, route: first)
+                } else {
+                    FM.bgBase.ignoresSafeArea()
+                }
+            }
+            // 挂在根容器上：加载占位页、表单、行详情做第一页时也有返回
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    NativePageDetachedBack(label: backTitle, action: onBack)
+                }
+            }
+            .navigationDestination(for: NativePageRoute.self) { route in
+                NativePageDestination(model: model, route: route)
+            }
+        }
+        .modifier(NativePageToast(model: model, active: model.detachedPhase != .none))
+        .nativeThemeColors(model.colors)
+        .modifier(NativePageAlerts(model: model, active: model.detachedPhase == .shown))
+    }
+
+    private var backTitle: String {
+        if let first = model.detachedRoutes.first, case .page(let spec)? = model.screen(first) {
+            return spec.backTitle
+        }
+        return model.root.backTitle
+    }
+}
+
+/// 第一页的返回：颜色跟系统返回钮一致（NativeRootBackStyle）
+private struct NativePageDetachedBack: View {
+    @Environment(\.nativePrimaryText) private var primaryText
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.backward").font(.headline)
+        }
+        .modifier(NativeRootBackStyle(primaryText: primaryText))
+        .accessibilityLabel(Text(label))
+    }
+}
+
+/// 路径上一页的内容
+private struct NativePageDestination: View {
+    @ObservedObject var model: NativePageModel
+    let route: NativePageRoute
+
+    var body: some View {
         switch model.screen(route) {
         case .page(let spec)?:
             NativePageList(model: model, spec: spec, isRoot: false)
@@ -843,6 +985,60 @@ struct NativePageView: View {
         case nil:
             FM.bgBase.ignoresSafeArea()
         }
+    }
+}
+
+/// 底部的短提示
+private struct NativePageToast: ViewModifier {
+    @ObservedObject var model: NativePageModel
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if active, let toast = model.toast {
+                    Text(toast)
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.bottom, 28)
+                        .transition(.opacity)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: model.toast)
+    }
+}
+
+/// 确认框与错误提示。active 为 false 时不弹（也不因为换层清掉内容），等上一层收起后由新的一层弹出
+private struct NativePageAlerts: ViewModifier {
+    @ObservedObject var model: NativePageModel
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .alert(model.confirming?.action.confirmTitle ?? "", isPresented: Binding(
+                get: { active && model.confirming != nil },
+                set: { if !$0 && active { model.confirming = nil } }
+            )) {
+                if let confirm = model.confirming {
+                    Button(confirm.action.confirmButton.isEmpty ? confirm.action.title : confirm.action.confirmButton,
+                           role: confirm.action.destructive ? ButtonRole.destructive : nil) {
+                        model.confirming = nil
+                        model.confirm(confirm.action)
+                    }
+                    Button(model.root.cancelTitle, role: .cancel) { model.confirming = nil }
+                }
+            } message: {
+                Text(model.confirming?.action.confirmMessage ?? "")
+            }
+            .alert(model.alertMessage ?? "", isPresented: Binding(
+                get: { active && model.alertMessage != nil },
+                set: { if !$0 && active { model.alertMessage = nil } }
+            )) {
+                Button(model.root.okTitle, role: .cancel) {}
+            }
     }
 }
 
@@ -882,11 +1078,13 @@ private struct NativePageList: View {
                     } label: {
                         Image(systemName: "chevron.backward").font(.headline)
                     }
+                    .modifier(NativeRootBackStyle(primaryText: primaryText))
                     .accessibilityLabel(Text(spec.closeTitle))
                 }
             }
             ToolbarItem(placement: isRoot && model.presentation == "sheet" ? .topBarLeading : .topBarTrailing) {
-                if model.loading && model.busyRow == nil {
+                // 子页整页盖在半屏面板上时，加载转圈只在整页里显示（侧滑露出的面板不跟着转）
+                if model.loading && model.busyRow == nil && !(isRoot && model.detachedStack && model.detachedPhase != .none) {
                     ProgressView()
                 } else if !spec.refreshAction.isEmpty {
                     Button {
@@ -904,6 +1102,11 @@ private struct NativePageList: View {
         List {
             // 没有单独设底色的分组：整页用卡片底色（与网页 bg-surface 一致），半屏玻璃面板的根页保持系统行底
             Group {
+            if !spec.searchPlaceholder.isEmpty {
+                Section {
+                    searchField
+                }
+            }
             if let header = spec.header {
                 Section {
                     NativePageHeaderView(header: header)
@@ -978,11 +1181,43 @@ private struct NativePageList: View {
         .modifier(NativePageGlassList(enabled: glass))
         .environment(\.nativePageGlassRows, glass)
         .scrollDismissesKeyboard(.interactively)
-        .modifier(NativePageSearch(enabled: !spec.searchPlaceholder.isEmpty, placeholder: spec.searchPlaceholder, text: $search) {
-            model.filter("search", search.trimmingCharacters(in: .whitespaces))
-        })
         .onAppear { search = spec.searchValue }
         .onChange(of: spec.id) { _, _ in search = spec.searchValue }
+        .onChange(of: search) { old, new in
+            // 清空搜索词：立即取消筛选
+            if new.isEmpty && !old.isEmpty { submitSearch() }
+        }
+    }
+
+    private func submitSearch() {
+        model.filter("search", search.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// 有搜索框的页面：搜索框是列表的第一组，随页面一起推入、侧滑。
+    /// 不用系统 .searchable：iOS 26 把它放进底部工具栏，侧滑返回到一半取消后不再出现。提交时交给网页筛选
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField(spec.searchPlaceholder, text: $search)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit(submitSearch)
+            if !search.isEmpty {
+                Button {
+                    search = ""
+                } label: {
+                    // 不设最小高度：出现清除钮时这一行不能变高
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.tertiary)
+                        .frame(minWidth: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+            }
+        }
     }
 
     @ViewBuilder
@@ -1134,28 +1369,6 @@ private struct NativePageList: View {
     }
 }
 
-/// 有搜索框的页面用系统搜索栏（导航栏下方），提交时交给网页筛选
-private struct NativePageSearch: ViewModifier {
-    let enabled: Bool
-    let placeholder: String
-    @Binding var text: String
-    let submit: () -> Void
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content
-                .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(placeholder))
-                .onSubmit(of: .search, submit)
-                .onChange(of: text) { old, new in
-                    // 点清除按钮：立即取消筛选
-                    if new.isEmpty && !old.isEmpty { submit() }
-                }
-        } else {
-            content
-        }
-    }
-}
-
 /// 列表里的一行：图片、标题与标签、说明；可点时行尾是箭头（加载时转圈）
 private struct NativePageRowButton: View {
     @ObservedObject var model: NativePageModel
@@ -1232,7 +1445,7 @@ private struct NativePageRowButton: View {
                 if !row.subtitle.isEmpty {
                     Text(row.subtitle)
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                         .lineLimit(2)
                 }
                 if !row.detail.isEmpty {
@@ -1577,6 +1790,7 @@ private struct NativePageRowDetail: View {
             .listRowBackground(FM.bgSurface)
         }
         .listStyle(.insetGrouped)
+        .nativePageColumn()
         .nativePageBackground()
         .navigationTitle(row.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -1684,6 +1898,7 @@ struct NativeFormPage: View {
             .listRowBackground(FM.bgSurface)
         }
         .scrollDismissesKeyboard(.interactively)
+        .nativePageColumn()
         .nativePageBackground()
         .disabled(model.loading)
         .navigationTitle(form.title)
@@ -2042,7 +2257,7 @@ private struct NativePageGlassList: ViewModifier {
                 .scrollContentBackground(.hidden)
                 .containerBackground(Color.clear, for: .navigation)
         } else {
-            content.nativePageBackground()
+            content.nativePageColumn().nativePageBackground()
         }
     }
 }

@@ -67,12 +67,22 @@ public class NativeAlongRoutePlugin: CAPPlugin, CAPBridgedPlugin {
                 host.view.backgroundColor = FM.UI.bgBase
             }
             if let sheet = host.sheetPresentationController {
+                let tablet = presenter.traitCollection.userInterfaceIdiom == .pad
+                if tablet {
+                    // 整理行程时先展开。生成路线后仍收起到小档并恢复地图交互，在支持时靠左给地图留出视野。
+                    // pageSheet 默认按整页铺开、盖住大半张地图，关掉页面尺寸后才用下面的大小。
+                    sheet.prefersPageSizing = false
+                    host.preferredContentSize = CGSize(width: 440, height: 800)
+                    #if compiler(>=6.4)
+                    if #available(iOS 27.0, *) { sheet.preferredPlacement = .leading }
+                    #endif
+                }
                 let compact = UISheetPresentationController.Detent.Identifier("alongRoute.compact")
                 sheet.detents = [
                     .custom(identifier: compact) { context in context.maximumDetentValue * 0.52 },
                     .large()
                 ]
-                sheet.selectedDetentIdentifier = compact
+                sheet.selectedDetentIdentifier = tablet ? .large : compact
                 // 较小高度不压暗地图：规划后可在地图上比较路线，点下方方案开始找店
                 sheet.largestUndimmedDetentIdentifier = compact
                 sheet.prefersGrabberVisible = true

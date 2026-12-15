@@ -28,6 +28,8 @@ final class PassThroughHostView: UIView {
             // 面板提交中（v19 打卡）：面板外的触摸由宿主吃掉，不关闭面板、也不交给地图
             // （点地图会换店或关掉店卡，连带取消进行中的打卡）
             if model.presentedPanel?.locked == true { return self }
+            // 触控板指针移动（type 为 hover）、旁白读屏（时间戳为 0）也会来问命中的视图，没有真的碰到地图，不能收起
+            guard let event, event.type == .touches, event.timestamp > 0 else { return nil }
             // 展开更多功能时碰到地图：收起（触摸照常交给地图，拖动、缩放不受影响）
             if model.drawerOpen {
                 let model = self.model

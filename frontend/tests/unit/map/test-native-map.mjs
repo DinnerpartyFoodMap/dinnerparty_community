@@ -904,13 +904,27 @@ const canvas = {
     assert.match(setCamera, /calibrateCameraFit\(\)[\s\S]*cameraFit\?\.request\(for: target[\s\S]*setVisibleMapRect\(request, animated: animated\)/);
     const calibrate = controller.slice(controller.indexOf('private func calibrateCameraFit()'), controller.indexOf('func panBy('));
     assert.match(calibrate, /guard cameraFit\?\.key != key, !moving/, '动画、手势进行中不试探');
-    assert.match(calibrate, /calibratingCamera = true[\s\S]*setVisibleMapRect\(probe, animated: false\)[\s\S]*NativeMapCameraFit\.measure/);
+    assert.match(calibrate, /silent = true[\s\S]*setVisibleMapRect\(probe, animated: false\)[\s\S]*NativeMapCameraFit\.measure/);
     assert.match(calibrate, /layoutMargins[\s\S]*safeAreaInsets/, '边距、安全区变化后重新试探');
     for (const delegate of ['regionWillChangeAnimated', 'mapViewDidChangeVisibleRegion(', 'regionDidChangeAnimated']) {
         const body = controller.slice(controller.indexOf(delegate), controller.indexOf(delegate) + 200);
-        assert.match(body, /!calibratingCamera/, `${delegate} 在试探期间不回传`);
+        assert.match(body, /!silent, heldCamera == nil/, `${delegate} 在试探、改边距和窗口变化期间不回传`);
     }
     assert.match(controller, /let center = visibleCenter\.coordinate/, '相机事件的中心与网页投影一致');
+    // 旋转、缩放窗口：动画中 MapKit 分几次改缩放，等动画结束再恢复；改边距前后保持中心与缩放，手势中先记下
+    const keep = controller.slice(controller.indexOf('func keepCamera(during'), controller.indexOf('private func calibrateCameraFit()'));
+    assert.match(keep, /coordinator\.animate\(alongsideTransition: nil\)[\s\S]*releaseCamera\(\)/, '只在窗口动画结束后恢复相机');
+    assert.match(keep, /cameraFit = nil[\s\S]*show\(camera, animated: false\)/, '窗口尺寸变了，修正要重新试探');
+    assert.match(controller, /guard let next = pendingInsets, !moving, heldCamera == nil[\s\S]*preservingCamera \{ mapView\.layoutMargins = next \}/);
+    for (const file of ['FoodMapBridgeViewController', 'NativeMapPickerPlugin']) {
+        const source = readFileSync(new URL(`../../../ios/App/App/${file}.swift`, import.meta.url), 'utf8');
+        assert.match(source, /viewWillTransition\(to size[\s\S]{0,200}keepCamera\(during: coordinator\)/, `${file} 旋转时保持地图相机`);
+    }
+    const jsMap = readFileSync(new URL('../../../src/map/nativeMapView.js', import.meta.url), 'utf8');
+    assert.match(jsMap, /'setInsets', \{ top: insets\.top, bottom: insets\.bottom, left: 0, right: 0 \}/, '左右边距会让 MapKit 重新缩放，不传');
+    // 点地图收起抽屉、面板写在 hitTest 里：旁白读屏（时间戳 0）和指针移动也会问命中，不能当成点按
+    const passThrough = readFileSync(new URL('../../../ios/App/App/PassThroughHostView.swift', import.meta.url), 'utf8');
+    assert.match(passThrough, /event\.type == \.touches, event\.timestamp > 0 else \{ return nil \}[\s\S]*model\.drawerOpen/);
     assert.match(controller, /struct NativeMapCameraFit[\s\S]*scale >= 0\.5, scale <= 4[\s\S]*func request\(for target: MKMapRect/);
     const pbxproj = readFileSync(new URL('../../../ios/App/App.xcodeproj/project.pbxproj', import.meta.url), 'utf8');
     for (const file of ['FoodMapWebView.swift', 'NativeMapController.swift', 'NativeMapPlugin.swift']) {

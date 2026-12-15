@@ -68,7 +68,14 @@ public class NativePlaceFormPlugin: CAPPlugin, CAPBridgedPlugin {
                 host.view.backgroundColor = FM.UI.bgBase
             }
             if let sheet = host.sheetPresentationController {
-                if model.isCreate {
+                let tablet = presenter.traitCollection.userInterfaceIdiom == .pad
+                if tablet {
+                    // iPad 上是独立的表单窗口，新建也直接允许滚动，避免停在半高且内容无法上滑。
+                    // pageSheet 默认按整页铺开（竖屏会占满宽度），关掉页面尺寸后才用下面的大小。
+                    sheet.prefersPageSizing = false
+                    host.preferredContentSize = CGSize(width: 560, height: model.isComment ? 620 : 800)
+                }
+                if model.isCreate && !tablet {
                     // 与地点详情一致：先停在半屏，上滑交给面板本身展开到全屏；半屏时不滚动内容
                     let compact = UISheetPresentationController.Detent.Identifier("placeForm.compact")
                     sheet.detents = [.custom(identifier: compact) { context in context.maximumDetentValue * 0.45 }, .large()]
@@ -823,6 +830,10 @@ private struct NativePlaceFormView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .confirmationDialog(model.text("deleteTitle", "删除这个地点？"), isPresented: $model.confirmDelete, titleVisibility: .visible) {
+                                Button(model.text("delete", "删除地点"), role: .destructive) { model.delete() }
+                                Button(model.text("cancel", "取消"), role: .cancel) {}
+                            }
                         }
                     }
                 }
@@ -842,17 +853,12 @@ private struct NativePlaceFormView: View {
         .alert(model.alertMessage ?? "", isPresented: Binding(get: { model.alertMessage != nil }, set: { if !$0 { model.alertMessage = nil } })) {
             Button(model.text("ok", "好"), role: .cancel) {}
         }
-        .confirmationDialog(model.text("discardTitle", "放弃这次修改？"), isPresented: $model.confirmDiscard, titleVisibility: .visible) {
+        // 三个确认各挂在触发它的按钮上：iPad 的确认气泡箭头指向挂载的视图
+        .nativeCloseConfirmation(model.text("discardTitle", "放弃这次修改？"), isPresented: $model.confirmDiscard) {
             Button(model.text("discard", "放弃"), role: .destructive) { model.onFinish?("cancel") }
             Button(model.text("keepEditing", "继续编辑"), role: .cancel) {}
-        }
-        .confirmationDialog(model.text("deleteTitle", "删除这个地点？"), isPresented: $model.confirmDelete, titleVisibility: .visible) {
-            Button(model.text("delete", "删除地点"), role: .destructive) { model.delete() }
-            Button(model.text("cancel", "取消"), role: .cancel) {}
-        }
-        .confirmationDialog(model.text("clearTitle", "清空评论会删除你之前的评论，只保留评价"), isPresented: $model.confirmClear, titleVisibility: .visible) {
-            Button(model.text("clearConfirm", "删除评论"), role: .destructive) { model.submitClear() }
-            Button(model.text("cancel", "取消"), role: .cancel) {}
+        } message: {
+            EmptyView()
         }
         .photosPicker(
             isPresented: $pickerShown,
@@ -902,9 +908,13 @@ private struct NativePlaceFormView: View {
                 ProgressView()
                     .accessibilityLabel(Text(model.text("submitting", "提交中...")))
             } else {
-                let enabled = model.isComment ? !model.trimmedComment.isEmpty
-                    : !(model.trimmedName.isEmpty || model.uploading || model.loadingImages)
+                // 评论可以不写（只留评价、清空旧评论都从这里提交），缺什么由 submit 提示
+                let enabled = model.isComment || !(model.trimmedName.isEmpty || model.uploading || model.loadingImages)
                 Button(model.text("submit", "提交")) { model.submit() }
+                    .confirmationDialog(model.text("clearTitle", "清空评论会删除你之前的评论，只保留评价"), isPresented: $model.confirmClear, titleVisibility: .visible) {
+                        Button(model.text("clearConfirm", "删除评论"), role: .destructive) { model.submitClear() }
+                        Button(model.text("cancel", "取消"), role: .cancel) {}
+                    }
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(model.tint.fmReadableText)
                     .frame(minHeight: 44)

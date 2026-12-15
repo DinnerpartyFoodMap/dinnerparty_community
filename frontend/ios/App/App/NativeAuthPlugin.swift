@@ -55,8 +55,15 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin {
                 self.notifyListeners("authEvent", data: data)
             }
             let host = UIHostingController(rootView: NativeAuthView(model: model))
-            // 从底部升起、盖住整屏；地图和网页留在下面继续运行（群内验证靠网页定时查询）
-            host.modalPresentationStyle = .overFullScreen
+            // iPad 用居中的系统表单，键盘和分屏交给系统适配。只允许页内返回 / 关闭，避免点到地图丢失注册进度。
+            // 地图和网页留在下面继续运行（群内验证靠网页定时查询）。
+            if presenter.traitCollection.userInterfaceIdiom == .pad {
+                host.modalPresentationStyle = .formSheet
+                host.preferredContentSize = CGSize(width: 504, height: 640)
+                host.isModalInPresentation = true
+            } else {
+                host.modalPresentationStyle = .overFullScreen
+            }
             host.modalPresentationCapturesStatusBarAppearance = true
             host.overrideUserInterfaceStyle = model.dark ? .dark : .light
             host.view.backgroundColor = FM.UI.bgBase

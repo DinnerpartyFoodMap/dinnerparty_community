@@ -1,16 +1,16 @@
 // 地图控件所有权：决定当前由网页工具栏还是 iOS 原生控件负责地图浮动按钮与底部工具栏。
-// 只有主地图（App 中常驻的 MapView、窄屏布局、非选点器）可以持有原生会话，防止原生工具栏同时订阅多张地图；
+// 只有主地图（App 中常驻的 MapView、非选点器）可以持有原生会话，防止原生工具栏同时订阅多张地图；
 // 地图页被其他页面盖住时（visible 为假）会话保留、原生控件收起，回到地图页不必重新握手。
 
 import { useEffect, useRef, useState } from 'react';
-import { NativeMapChromeSession, canUseNativeMapChrome, expectNativeMapChrome, getNativeChromeStatus, readDrawerLayout, readFloatingRect, readSearchFieldBottom, readSearchResultsTop, readTourLayout, subscribeNativeChromeStatus } from '../platform/nativeMapChrome';
+import { NativeMapChromeSession, canUseNativeMapChrome, expectNativeMapChrome, getNativeChromeStatus, readDrawerLayout, readFloatingRect, readSearchFieldBottom, readSearchResultsTop, readTabletLayout, readTourLayout, subscribeNativeChromeStatus } from '../platform/nativeMapChrome';
 import { useMotionPolicy } from '../motion/MotionProvider';
 
 let ownerSeq = 0;
 // 首次握手期间最多这么久不显示网页工具栏；超时仍未接管就先显示网页工具栏（之后接管会再切换一次）
 const WEB_HOLD_MS = 1500;
 // pending：本次启用后的首次握手还没有结果（成功、回退网页或等待超时）
-const INITIAL_STATE = Object.freeze({ mode: 'web', bottomOccupied: 0, pending: true, tour: null, showing: false, drawerMotion: readDrawerLayout(null), searchResults: false, searchResultsTop: null, searchFieldBottom: null, floatingRect: null });
+const INITIAL_STATE = Object.freeze({ mode: 'web', bottomOccupied: 0, pending: true, tour: null, showing: false, drawerMotion: readDrawerLayout(null), searchResults: false, searchResultsTop: null, searchFieldBottom: null, floatingRect: null, tablet: null });
 
 /**
  * @param {{ enabled: boolean, visible?: boolean, items: Array, theme: object, floatingGap?: number, search?: object, sheet?: object|null,
@@ -21,7 +21,7 @@ const INITIAL_STATE = Object.freeze({ mode: 'web', bottomOccupied: 0, pending: t
  * skin：原生控件的皮肤装饰（skins/nativeSkin.js 的 nativeSkinChrome），按当前深浅色取值。
  * tour：操作指引当前一步要原生指出的控件（{ step, target, drawer }，见 sanitizeTour），没有指引时为 null。
  * @returns {{ mode: 'web'|'native', bottomOccupied: number, connecting: boolean, holdWeb: boolean, tour: object|null,
- *             drawerMotion: object, searchResults: boolean, searchResultsTop: number|null, searchFieldBottom: number|null, floatingRect: object|null }}
+ *             drawerMotion: object, searchResults: boolean, searchResultsTop: number|null, searchFieldBottom: number|null, floatingRect: object|null, tablet: object|null }}
  * tour（返回值）：原生回传的指引位置（readTourLayout），供指引挖空遮罩、摆放卡片。
  * drawerMotion：更多功能的展开、拖动与高度（readDrawerLayout），供底栏小伙伴起飞；网页控件时总是收起。
  * floatingRect：右侧浮动按钮组的外框（readFloatingRect），底栏小伙伴爬它；网页控件时为 null。
@@ -67,6 +67,8 @@ export function useMapChrome({ enabled, visible = true, items, theme, floatingGa
             onModeChange: (mode, searchResults) => setState((prev) => ({ ...prev, mode, searchResults })),
             onLayout: (layout) => setState((prev) => {
                 const bottom = Math.round(Number(layout.bottomOccupied) || 0);
+                const tablet = readTabletLayout(layout);
+                const tabletChanged = JSON.stringify(tablet) !== JSON.stringify(prev.tablet);
                 const tourLayout = readTourLayout(layout);
                 const tourChanged = JSON.stringify(tourLayout) !== JSON.stringify(prev.tour);
                 const showing = !!layout.showing;
@@ -79,8 +81,9 @@ export function useMapChrome({ enabled, visible = true, items, theme, floatingGa
                 const motionChanged = motion.open !== prev.drawerMotion.open || motion.dragging !== prev.drawerMotion.dragging
                     || motion.height !== prev.drawerMotion.height;
                 if (prev.bottomOccupied === bottom && !tourChanged && prev.showing === showing && !motionChanged
-                    && prev.searchResultsTop === searchResultsTop && prev.searchFieldBottom === searchFieldBottom && !floatingChanged) return prev;
+                    && prev.searchResultsTop === searchResultsTop && prev.searchFieldBottom === searchFieldBottom && !floatingChanged && !tabletChanged) return prev;
                 return { ...prev, bottomOccupied: bottom, tour: tourChanged ? tourLayout : prev.tour, showing, searchResultsTop, searchFieldBottom,
+                    tablet: tabletChanged ? tablet : prev.tablet,
                     floatingRect: floatingChanged ? floatingRect : prev.floatingRect, drawerMotion: motionChanged ? motion : prev.drawerMotion };
             })
         });
@@ -131,6 +134,7 @@ export function useMapChrome({ enabled, visible = true, items, theme, floatingGa
     return { mode: state.mode, bottomOccupied: state.bottomOccupied, connecting, holdWeb, tour: native ? state.tour : null, showing: native && state.showing,
         searchResults: native && state.searchResults, searchResultsTop: native && state.searchResults ? state.searchResultsTop : null,
         searchFieldBottom: native ? state.searchFieldBottom : null,
+        tablet: native ? state.tablet : null,
         floatingRect: native ? state.floatingRect : null,
         drawerMotion: native ? state.drawerMotion : INITIAL_STATE.drawerMotion };
 }

@@ -1731,6 +1731,7 @@ private struct NativeOtherRoomView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 32)
+            .nativePageColumn()
         }
         .nativePageBackground()
         .navigationTitle(model.text("title", "小伙伴"))
@@ -1856,6 +1857,45 @@ private struct NativeProfilePage: View {
     @ObservedObject var session: NativeProfileSession
 
     var body: some View {
+        NativeAdaptivePage { wide in
+            profile(split: wide && !model.view.blocked && !model.view.sections.isEmpty)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .nativePageBackground()
+        .navigationTitle(model.text("title", "住民主页"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // 根页没有上一页：左上返回关闭整个主页。推入的住民主页用系统返回（可侧滑），回到同好
+            if model.isRoot {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        model.requestClose()
+                    } label: {
+                        Image(systemName: "chevron.backward")
+                            .font(.headline)
+                    }
+                    .modifier(NativeRootBackStyle(primaryText: session.tint.fmReadableText))
+                    .accessibilityLabel(Text(model.text("back", "返回")))
+                }
+            }
+        }
+        .onAppear { model.loadIfNeeded() }
+        .sheet(isPresented: Binding(get: { model.editingHiddenWidgets != nil }, set: { if !$0 { model.editingHiddenWidgets = nil } })) {
+            widgetEditor
+                .presentationDetents([.medium, .large])
+        }
+        .alert(model.alertMessage ?? "", isPresented: Binding(get: { model.alertMessage != nil }, set: { if !$0 { model.alertMessage = nil } })) {
+            Button(model.text("ok", "好"), role: .cancel) {}
+        }
+        .alert(model.text("blockAndReport", "屏蔽并举报"), isPresented: $model.confirmBlock) {
+            Button(model.text("blockAndReport", "屏蔽并举报"), role: .destructive) { model.setBlocked(true) }
+            Button(model.text("cancel", "取消"), role: .cancel) {}
+        } message: {
+            Text(model.text("blockConfirm", "屏蔽后，TA 创建的地点、公开日记和同好名片都不会再显示给你，可以随时解除。"))
+        }
+    }
+
+    private func profile(split: Bool) -> some View {
         ScrollView {
             VStack(spacing: 14) {
                 if model.loading {
@@ -1876,45 +1916,25 @@ private struct NativeProfilePage: View {
                         .frame(maxWidth: .infinity)
                     }
                 } else {
-                    loadedContent
+                    if split {
+                        HStack(alignment: .top, spacing: FM.Space.s5) {
+                            VStack(spacing: 14) {
+                                headerCard
+                                radarCard
+                                axisEditor
+                                if model.view.canUseAccountActions { accountActions }
+                            }
+                            VStack(spacing: 14) { widgets }
+                        }
+                    } else {
+                        loadedContent
+                    }
                 }
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 32)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .nativePageBackground()
-        .navigationTitle(model.text("title", "住民主页"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            // 根页没有上一页：左上返回关闭整个主页。推入的住民主页用系统返回（可侧滑），回到同好
-            if model.isRoot {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button {
-                        model.requestClose()
-                    } label: {
-                        Image(systemName: "chevron.backward")
-                            .font(.headline)
-                    }
-                    .tint(session.tint.fmReadableText)
-                    .accessibilityLabel(Text(model.text("back", "返回")))
-                }
-            }
-        }
-        .onAppear { model.loadIfNeeded() }
-        .sheet(isPresented: Binding(get: { model.editingHiddenWidgets != nil }, set: { if !$0 { model.editingHiddenWidgets = nil } })) {
-            widgetEditor
-                .presentationDetents([.medium, .large])
-        }
-        .alert(model.alertMessage ?? "", isPresented: Binding(get: { model.alertMessage != nil }, set: { if !$0 { model.alertMessage = nil } })) {
-            Button(model.text("ok", "好"), role: .cancel) {}
-        }
-        .alert(model.text("blockAndReport", "屏蔽并举报"), isPresented: $model.confirmBlock) {
-            Button(model.text("blockAndReport", "屏蔽并举报"), role: .destructive) { model.setBlocked(true) }
-            Button(model.text("cancel", "取消"), role: .cancel) {}
-        } message: {
-            Text(model.text("blockConfirm", "屏蔽后，TA 创建的地点、公开日记和同好名片都不会再显示给你，可以随时解除。"))
+            .nativePageColumn(maxWidth: split ? 1080 : 760)
         }
     }
 
@@ -1940,57 +1960,16 @@ private struct NativeProfilePage: View {
     private var headerCard: some View {
         NativePageCard(padding: 16) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 14) {
-                    AvatarImage(url: model.view.avatarURL)
-                        .frame(width: 64, height: 64)
-                        .clipShape(Circle())
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(model.view.name)
-                            .font(.title3.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        HStack(spacing: 4) {
-                            Image(systemName: "location.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Text(model.view.city)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) {
+                        // 以姓名和城市的完整宽度判断能否同行，窄分屏下让操作另起一行。
+                        headerIdentity.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                        headerActions
                     }
-                    .layoutPriority(1)
-                    Spacer(minLength: 0)
-                    if model.view.canOpenCommunity {
-                        Button {
-                            model.openCommunity()
-                        } label: {
-                            Text(model.text("community", "同好"))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(session.tint.fmReadableText)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .fixedSize()
-                    }
-                    Button { model.likeProfile() } label: {
-                        HStack(spacing: FM.Space.s1) {
-                            Image(systemName: model.view.likeSymbol).font(.system(size: 24))
-                            Text(String(model.view.likeCount)).font(.footnote).monospacedDigit()
-                        }
-                        .foregroundStyle(model.view.myLikes > 0 ? session.tint : Color.secondary)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(model.busy || !model.view.canLike)
-                    .accessibilityLabel(model.text("like", "点赞"))
-                    .accessibilityValue(model.text("likeCount", ""))
-                    .accessibilityHint(model.text("likeHint", ""))
-                    if model.view.canBlock {
-                        moreMenu
+                    VStack(alignment: .leading, spacing: FM.Space.s2) {
+                        headerIdentity
+                        headerActions.frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 }
                 if model.view.canOpenRoom {
@@ -2005,6 +1984,70 @@ private struct NativeProfilePage: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
+        }
+    }
+
+    private var headerIdentity: some View {
+        HStack(spacing: 14) {
+            AvatarImage(url: model.view.avatarURL)
+                .frame(width: 64, height: 64)
+                .clipShape(Circle())
+            VStack(alignment: .leading, spacing: 5) {
+                Text(model.view.name)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                HStack(spacing: 4) {
+                    Image(systemName: "location.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(model.view.city)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .layoutPriority(1)
+        }
+    }
+
+    private var headerActions: some View {
+        HStack(spacing: 14) {
+            if model.view.canOpenCommunity {
+                Button {
+                    model.openCommunity()
+                } label: {
+                    Text(model.text("community", "同好"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(session.tint.fmReadableText)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+            }
+            Button { model.likeProfile() } label: {
+                HStack(spacing: FM.Space.s1) {
+                    Image(systemName: model.view.likeSymbol).font(.system(size: 24))
+                    Text(String(model.view.likeCount))
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .foregroundStyle(model.view.myLikes > 0 ? session.tint : Color.secondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(model.busy || !model.view.canLike)
+            .accessibilityLabel(model.text("like", "点赞"))
+            .accessibilityValue(model.text("likeCount", ""))
+            .accessibilityHint(model.text("likeHint", ""))
+            if model.view.canBlock {
+                moreMenu
             }
         }
     }
@@ -2065,7 +2108,7 @@ private struct NativeProfilePage: View {
                 ) { key in
                     model.toggleAxis(key)
                 }
-                .frame(height: 240)
+                .frame(height: UIDevice.current.userInterfaceIdiom == .pad ? 288 : 240)
                 .padding(.top, 2)
             }
         }
@@ -2314,6 +2357,17 @@ private struct NativeProfilePage: View {
 private struct NativeCommunityView: View {
     @ObservedObject var model: NativeCommunityModel
     @ObservedObject var session: NativeProfileSession
+    @State private var tabsBelowNavigation = false
+    @State private var neighborsHeight: CGFloat = .infinity
+
+    private var tabs: some View {
+        Picker(model.text("tabsLabel", "同好页面"), selection: $model.tab.animation(.snappy)) {
+            Text(model.text("tabNeighbors", "同好")).tag(NativeCommunityModel.Tab.neighbors)
+            Text(model.text("tabFollowing", "已关注")).tag(NativeCommunityModel.Tab.following)
+            Text(model.text("tabSettings", "发现设置")).tag(NativeCommunityModel.Tab.settings)
+        }
+        .pickerStyle(.segmented)
+    }
 
     var body: some View {
         TabView(selection: $model.tab) {
@@ -2326,17 +2380,20 @@ private struct NativeCommunityView: View {
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
         .background(FM.bgBase.ignoresSafeArea())
+        // iPad 小窗左上还有系统窗口按钮。分段控件放到导航栏下，给返回按钮留出独立的点击区域。
+        .onGeometryChange(for: Bool.self, of: { $0.size.width < 460 }) { narrow in
+            tabsBelowNavigation = UIDevice.current.userInterfaceIdiom == .pad && narrow
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if tabsBelowNavigation {
+                tabs.padding(.horizontal, 16).padding(.top, 8).background(FM.bgBase)
+            }
+        }
         .navigationTitle(model.text("title", "同好"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker(model.text("tabsLabel", "同好页面"), selection: $model.tab.animation(.snappy)) {
-                    Text(model.text("tabNeighbors", "同好")).tag(NativeCommunityModel.Tab.neighbors)
-                    Text(model.text("tabFollowing", "已关注")).tag(NativeCommunityModel.Tab.following)
-                    Text(model.text("tabSettings", "发现设置")).tag(NativeCommunityModel.Tab.settings)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 270)
+            if !tabsBelowNavigation {
+                ToolbarItem(placement: .principal) { tabs.frame(width: 270) }
             }
         }
         .onAppear {
@@ -2382,6 +2439,8 @@ private struct NativeCommunityView: View {
                             secondary: session.secondary,
                             onOpen: model.openProfile
                         )
+                        // iPad 横屏高度不够一整个圆：按一屏能看全的大小缩小（减去分段控件和上下留白）
+                        .frame(maxWidth: max(320, neighborsHeight - 92))
                         .padding(.top, 4)
                     } else {
                         personList(model.people)
@@ -2391,7 +2450,9 @@ private struct NativeCommunityView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 32)
+            .nativePageColumn()
         }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { neighborsHeight = $0 }
         .scrollDismissesKeyboard(.interactively)
     }
 
@@ -2477,6 +2538,7 @@ private struct NativeCommunityView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 32)
+            .nativePageColumn()
         }
     }
 
@@ -2626,6 +2688,7 @@ private struct NativeCommunityView: View {
             }
         }
         .tint(session.tint)
+        .nativePageColumn()
         .nativePageBackground()
         .onAppear { if model.tab == .settings { model.loadSettingsIfNeeded() } }
     }
@@ -2756,6 +2819,7 @@ private struct NativeCompanionView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 32)
+            .nativePageColumn()
         }
         .nativePageBackground()
         .navigationTitle(model.text("title", "小伙伴"))

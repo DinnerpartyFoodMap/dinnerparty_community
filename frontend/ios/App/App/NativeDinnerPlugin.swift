@@ -506,7 +506,7 @@ private struct NativeDinnerRoot: View {
                     Button(action: session.close) {
                         Image(systemName: "chevron.backward").font(.headline)
                     }
-                    .tint(session.colors.primaryText)
+                    .modifier(NativeRootBackStyle(primaryText: session.colors.primaryText))
                     .accessibilityLabel(session.text("back"))
                 }
             }
@@ -573,6 +573,16 @@ private struct NativeDinnerList: View {
     var body: some View {
         let request = Request(query: query, includeEnded: includeEnded, revision: revision,
                               offset: offset, retry: retry, debounceQuery: debounceQuery)
+        NativeAdaptivePage { wide in
+            results(split: wide)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .nativePageBackground()
+        .onChange(of: revision) { _, _ in offset = 0 }
+        .task(id: request) { await load(request) }
+    }
+
+    private func results(split: Bool) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FM.Space.s3) {
                 HStack(spacing: FM.Space.s2) {
@@ -618,23 +628,11 @@ private struct NativeDinnerList: View {
                     .fixedSize()
                 }
                 .frame(minHeight: 44)
-                ForEach(items) { dinner in
-                    VStack(alignment: .leading, spacing: FM.Space.s2) {
-                        HStack {
-                            Text(dinner.title).font(.headline)
-                            if dinner.isPrivate { NativeDinnerPrivateBadge(title: session.text("privateBadge")) }
-                            Spacer(minLength: FM.Space.s2)
-                            Button(session.text("viewDetail")) { onDetail(dinner.id) }
-                                .buttonStyle(.bordered)
-                                .controlSize(.large)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        NativeDinnerSummary(dinner: dinner)
-                        if !dinner.description.isEmpty { Text(dinner.description).font(.subheadline) }
-                    }
-                    .padding(FM.Space.s4)
-                    .background(FM.bgSurface, in: RoundedRectangle(cornerRadius: FM.Radius.lg, style: .continuous))
-                    .overlay { RoundedRectangle(cornerRadius: FM.Radius.lg, style: .continuous).strokeBorder(FM.border) }
+                if split {
+                    let column = GridItem(.flexible(), spacing: FM.Space.s4, alignment: .topLeading)
+                    LazyVGrid(columns: [column, column], spacing: FM.Space.s4) { cards }
+                } else {
+                    cards
                 }
                 if loading { ProgressView(session.text("loading")) }
                 else if !error.isEmpty {
@@ -648,13 +646,30 @@ private struct NativeDinnerList: View {
                 }
             }
             .padding(FM.Space.s4)
-            .frame(maxWidth: 720)
+            .frame(maxWidth: split ? 1080 : 720)
             .frame(maxWidth: .infinity)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .nativePageBackground()
-        .onChange(of: revision) { _, _ in offset = 0 }
-        .task(id: request) { await load(request) }
+    }
+
+    private var cards: some View {
+        ForEach(items) { dinner in
+            VStack(alignment: .leading, spacing: FM.Space.s2) {
+                HStack {
+                    Text(dinner.title).font(.headline)
+                    if dinner.isPrivate { NativeDinnerPrivateBadge(title: session.text("privateBadge")) }
+                    Spacer(minLength: FM.Space.s2)
+                    Button(session.text("viewDetail")) { onDetail(dinner.id) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                NativeDinnerSummary(dinner: dinner)
+                if !dinner.description.isEmpty { Text(dinner.description).font(.subheadline) }
+            }
+            .padding(FM.Space.s4)
+            .background(FM.bgSurface, in: RoundedRectangle(cornerRadius: FM.Radius.lg, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: FM.Radius.lg, style: .continuous).strokeBorder(FM.border) }
+        }
     }
 
     private func submitSearch() {
@@ -859,6 +874,7 @@ private struct NativeDinnerCreate: View {
                 if !error.isEmpty { Text(error).foregroundStyle(FM.dangerText) }
             }.listRowBackground(FM.bgSurface)
         }
+        .nativePageColumn()
         .nativePageBackground()
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(session.text("create"))
@@ -956,6 +972,7 @@ private struct NativeDinnerDetail: View {
                 scrollTarget = nil
             }
         }
+        .nativePageColumn()
         .nativePageBackground()
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(session.text("detail"))

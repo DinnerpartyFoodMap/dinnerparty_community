@@ -102,7 +102,10 @@ export function getMapSafeInsets(container) {
     const rects = [];
     for (const el of document.querySelectorAll('[data-map-occluder]')) {
         const r = el.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) rects.push(r);
+        if (r.width <= 0 || r.height <= 0) continue;
+        if (el.dataset?.side === 'left') {
+            insets.left = Math.min(box.width * 0.45, Math.max(insets.left, r.right - box.left));
+        } else rects.push(r);
     }
     for (const list of nativeOccupiedRects.values()) rects.push(...list);
     for (const r of rects) {
@@ -116,4 +119,27 @@ export function getMapSafeInsets(container) {
     insets.top = Math.min(insets.top, box.height * 0.45);
     insets.bottom = Math.min(insets.bottom, box.height * 0.45);
     return insets;
+}
+
+/** 卡片与点位均换算到 WebView 坐标。横屏向右避让，竖屏优先在卡片上方保留图标和店名。 */
+export function cardAvoidance(point, { card, side, toolbar }, box) {
+    if (!point || !card || !box?.width || !box?.height) return null;
+    const x = point.x + box.left, y = point.y + box.top;
+    // 竖屏为详情让出的上方空间，旋转后可能已在状态栏之外。保留图钉、店名和触摸边距。
+    // 居中卡片展开到窗口顶部时，左右各至少留有 86pt，右边还要放定位等按钮。
+    const fullHeight = !side && card.top - box.top < 160;
+    const margin = fullHeight ? 40 : 48;
+    const nearEdge = x < box.left + margin || x > box.right - margin || y < box.top + 120 || y > box.bottom - 56;
+    // 卡片和工具栏同列，间距小于图钉高度，作为一个连续的遮挡区域处理。
+    const covered = x >= card.left - margin && (fullHeight || x <= card.right + margin)
+        && y >= card.top - 12 && y <= Math.max(card.bottom, toolbar?.bottom ?? 0) + 54;
+    if (!nearEdge && !covered) return null;
+    let targetX = nearEdge ? box.left + box.width / 2 : x;
+    let targetY = nearEdge ? box.top + box.height / 2 : y;
+    if (side || fullHeight) {
+        targetX = side ? (card.right + box.right) / 2 : (box.left + card.left) / 2;
+    } else {
+        targetY = (box.top + card.top) / 2 + 20;
+    }
+    return { x: Math.round(targetX - x), y: Math.round(targetY - y) };
 }

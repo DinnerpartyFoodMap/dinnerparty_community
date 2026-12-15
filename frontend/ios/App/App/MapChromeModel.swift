@@ -277,6 +277,16 @@ struct MapChromeTour: Equatable {
 
 /// 网页、插件与 SwiftUI 共享的状态。只在主线程读写。
 final class MapChromeModel: ObservableObject {
+    @Published private(set) var layout = NativeMapLayout(size: .zero)
+    @Published private(set) var safeTop: CGFloat = 0
+
+    func updateLayout(size: CGSize, safeTop: CGFloat) {
+        if self.safeTop != safeTop { self.safeTop = safeTop }
+        guard layout.size != size else { return }
+        layout = NativeMapLayout(size: size)
+        onPresentationChange?()
+    }
+
     @Published private(set) var items: [MapChromeItem] = []
     @Published private(set) var theme = MapChromeTheme() {
         didSet { onPresentationChange?() }
@@ -301,9 +311,15 @@ final class MapChromeModel: ObservableObject {
     }
     /// 浮动按钮组底边与工具栏顶边的间距（pt）
     @Published var floatingGap: CGFloat = 14
-    @Published private(set) var search = MapChromeSearch()
+    @Published private(set) var search = MapChromeSearch() {
+        didSet { if sheet?.isCard == true { onPresentationChange?() } }
+    }
     /// 输入框当前文本
     @Published private(set) var searchText = ""
+    /// 搜索输入框正在输入（有焦点）：此时面板让位
+    @Published private(set) var searchFieldFocused = false {
+        didSet { if sheet?.isCard == true { onPresentationChange?() } }
+    }
     /// 已执行的焦点请求；控件因浮层收起后重新出现时不会再次弹出键盘
     var appliedFocusToken = 0
     private var appliedTextVersion: Int?
@@ -397,15 +413,25 @@ final class MapChromeModel: ObservableObject {
         return sheet
     }
 
-    /// 地点卡片：由 MapChromeSheetPresenter 以 UIKit 系统面板呈现（两段停靠、全屏详情）
+    /// 地点与展会共用卡片。iPad 在地图上就地展开，窄窗口由系统面板承载。
     var presentedCard: MapChromeSheet? {
         guard let sheet = presentedSheet, sheet.isCard else { return nil }
+        // 搜索期间从悬浮卡切到系统面板，也不能让之前选中的地点覆盖输入框和结果。
+        if UIDevice.current.userInterfaceIdiom == .pad && searchExpanded
+            && (searchFieldFocused || presentedSearchResults != nil) { return nil }
         return sheet
     }
 
-    /// 住民菜单、我的收藏、随机美食：浮在工具栏上方的独立玻璃面板；搜索时让位
+    var inlineCard: MapChromeSheet? {
+        layout.isPad ? presentedCard : nil
+    }
+
+    /// 住民菜单、我的收藏、随机美食、从店卡打开的评价与打卡等：浮在工具栏上方的独立玻璃面板。
+    /// 搜索时只在输入中或结果框显示时让位：选中搜索结果后打开的店卡仍要能打开评价、打卡，
+    /// 否则网页以为面板开着，店卡不再出现，点其他标记也打不开。
     var presentedPanel: MapChromeSheet? {
-        guard !searchExpanded, let sheet = presentedSheet, !sheet.isCard else { return nil }
+        if searchExpanded && (searchFieldFocused || presentedSearchResults != nil) { return nil }
+        guard let sheet = presentedSheet, !sheet.isCard else { return nil }
         return sheet
     }
 
@@ -478,7 +504,7 @@ final class MapChromeModel: ObservableObject {
             }
         }
         if drawerExpanded && !drawerAvailable { drawerExpanded = false }
-        let ids = Set(next.map(\.id)).union(["toolbar", "floating", "drawer", "panel", "tour", "searchField", "searchResults"])
+        let ids = Set(next.map(\.id)).union(["toolbar", "floating", "drawer", "panel", "card", "tour", "searchField", "searchResults"])
         let pruned = frames.filter { ids.contains($0.key) }
         if pruned.count != frames.count {
             frames = pruned
@@ -520,6 +546,8 @@ final class MapChromeModel: ObservableObject {
             return [toolbar]
         }
         var rects = interactiveRects
+        // 地点卡局部避让由网页按 card 槽位处理，不要把整个底图（含地图署名）往上挤。
+        if inlineCard != nil, let card = frames["card"] { rects.append(card) }
         if drawerOpen, let drawer = frames["drawer"] { rects.append(drawer) }
         if presentedPanel != nil, let panel = frames["panel"] { rects.append(panel) }
         if presentedSearchResults != nil, let results = frames["searchResults"] { rects.append(results) }
@@ -641,6 +669,7 @@ final class MapChromeModel: ObservableObject {
 
     /// 焦点变化在控件收起时也要回传（输入框随浮层移出层级时会失去焦点）
     func searchFocusChanged(_ focused: Bool) {
+        if searchFieldFocused != focused { searchFieldFocused = focused }
         guard sessionId != nil else { return }
         onSearchEvent?("focus", ["focused": focused, "text": searchTextForBridge])
     }

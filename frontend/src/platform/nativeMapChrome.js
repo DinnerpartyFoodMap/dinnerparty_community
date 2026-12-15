@@ -188,6 +188,8 @@ const toCounter = (value) => (Number.isSafeInteger(value) && value >= 0 ? value 
 /** 原生控件自带的固定文案。imageNumber 里的 {title} / {index} 由原生替换 */
 export function nativeChromeLabels() {
     return {
+        expand: t('common:action.expand'),
+        collapse: t('common:action.collapse'),
         mainActions: t('map:ui.mainActions'),
         expandDrawer: t('map:ui.expandMore'),
         collapseDrawer: t('map:ui.collapseMore'),
@@ -432,6 +434,16 @@ export function readFloatingRect(layout, ids) {
             : rect;
     }
     return box && Object.fromEntries(Object.entries(box).map(([key, value]) => [key, Math.round(value)]));
+}
+
+// Swift 已按窗口和安全区确定卡片停靠位置。列表和地图避让使用实测尺寸，不在网页重复断点。
+export function readTabletLayout(layout) {
+    // 弹出距离菜单时原生按钮暂时收起，工具栏占位仍然有效，保持列表和菜单锚点不动。
+    if (!layout?.tablet || !Array.isArray(layout.slots)) return null;
+    const toolbar = finiteRect(layout.slots.find(slot => slot?.id === 'toolbar'));
+    if (!toolbar) return null;
+    const card = layout.showing ? finiteRect(layout.slots.find(slot => slot?.id === 'card')) : null;
+    return { side: layout.tablet.side === true, toolbar, card };
 }
 
 export function readSearchResultsTop(layout) {

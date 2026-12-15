@@ -677,6 +677,7 @@ private struct NativeSettingsView: View {
                 .listRowBackground(FM.bgSurface)
             }
             .listStyle(.insetGrouped)
+            .nativePageColumn()
             .nativePageBackground()
             .navigationTitle(store.text("title", "住民设置"))
             .navigationBarTitleDisplayMode(.inline)
@@ -685,7 +686,7 @@ private struct NativeSettingsView: View {
                     Button { perform("back") } label: {
                         Image(systemName: "chevron.backward").font(.headline)
                     }
-                    .foregroundStyle(store.primaryColor.fmReadableText)
+                    .modifier(NativeRootBackStyle(primaryText: store.primaryColor.fmReadableText))
                     .accessibilityLabel(store.text("backToMap", "返回地图"))
                 }
             }
@@ -790,6 +791,7 @@ private struct SettingsPageChrome: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .nativePageColumn()
             .nativePageBackground()
             .disabled(store.isBusy(busyType))
             .navigationTitle(title)
@@ -924,7 +926,8 @@ private struct NativeAvatarView: View {
     @State private var pickerItem: PhotosPickerItem?
     @State private var picked: UIImage?
     @State private var zoom: CGFloat = 1
-    @State private var offset: CGSize = .zero
+    // 位移以取景框边长为单位，分屏缩放后保留同一取景范围。
+    @State private var normalizedOffset: CGSize = .zero
     @State private var showCamera = false
     @State private var loadingImage = false
 
@@ -932,11 +935,11 @@ private struct NativeAvatarView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let side = min(proxy.size.width - 32, 340)
+            let side = max(1, min(proxy.size.width - 32, 340))
             ScrollView {
                 VStack(spacing: 20) {
                     if let picked {
-                        AvatarCropper(image: picked, side: side, zoom: $zoom, offset: $offset)
+                        AvatarCropper(image: picked, side: side, zoom: $zoom, normalizedOffset: $normalizedOffset)
                         HStack(spacing: 12) {
                             Image(systemName: "minus.magnifyingglass").foregroundStyle(.secondary)
                             Slider(value: $zoom, in: 1...4)
@@ -979,7 +982,7 @@ private struct NativeAvatarView: View {
             }
             .settingsPage(store, title: store.text("avatarTitle", "修改头像"), busyType: "uploadAvatar",
                           saveTitle: store.text("avatarSave", "保存更改"), canSave: picked != nil) {
-                upload(side: side)
+                upload()
             }
         }
         .onChange(of: pickerItem) { _, item in
@@ -1010,11 +1013,11 @@ private struct NativeAvatarView: View {
     private func use(_ image: UIImage) {
         picked = image.normalizedForAvatar()
         zoom = 1
-        offset = .zero
+        normalizedOffset = .zero
     }
 
-    private func upload(side: CGFloat) {
-        guard let picked, let jpeg = AvatarCropper.render(image: picked, side: side, zoom: zoom, offset: offset) else { return }
+    private func upload() {
+        guard let picked, let jpeg = AvatarCropper.render(image: picked, zoom: zoom, normalizedOffset: normalizedOffset) else { return }
         store.uploadAvatar(jpeg) { ok in
             if ok { dismiss() }
         }
@@ -1026,7 +1029,7 @@ private struct AvatarCropper: View {
     let image: UIImage
     let side: CGFloat
     @Binding var zoom: CGFloat
-    @Binding var offset: CGSize
+    @Binding var normalizedOffset: CGSize
     @State private var dragStart: CGSize?
     @State private var zoomStart: CGFloat?
 
@@ -1037,32 +1040,37 @@ private struct AvatarCropper: View {
     }
 
     /// 位移不能露出取景框外的空白
-    static func clamp(_ offset: CGSize, image: UIImage, side: CGFloat, zoom: CGFloat) -> CGSize {
-        let size = displaySize(image: image, side: side, zoom: zoom)
-        let maxX = max(0, (size.width - side) / 2)
-        let maxY = max(0, (size.height - side) / 2)
+    static func clamp(_ offset: CGSize, image: UIImage, zoom: CGFloat) -> CGSize {
+        let size = displaySize(image: image, side: 1, zoom: zoom)
+        let maxX = max(0, (size.width - 1) / 2)
+        let maxY = max(0, (size.height - 1) / 2)
         return CGSize(width: min(max(offset.width, -maxX), maxX), height: min(max(offset.height, -maxY), maxY))
     }
 
+    static func displayOffset(_ normalizedOffset: CGSize, image: UIImage, side: CGFloat, zoom: CGFloat) -> CGSize {
+        let value = clamp(normalizedOffset, image: image, zoom: zoom)
+        return CGSize(width: value.width * side, height: value.height * side)
+    }
+
     /// 按取景框裁出 512×512 JPEG（后端再统一转为 200×200 WebP）
-    static func render(image: UIImage, side: CGFloat, zoom: CGFloat, offset: CGSize, output: CGFloat = 512) -> Data? {
-        guard side > 0 else { return nil }
-        let size = displaySize(image: image, side: side, zoom: zoom)
-        let origin = CGPoint(x: (side - size.width) / 2 + offset.width, y: (side - size.height) / 2 + offset.height)
-        let k = output / side
+    static func render(image: UIImage, zoom: CGFloat, normalizedOffset: CGSize, output: CGFloat = 512) -> Data? {
+        let size = displaySize(image: image, side: output, zoom: zoom)
+        let offset = displayOffset(normalizedOffset, image: image, side: output, zoom: zoom)
+        let origin = CGPoint(x: (output - size.width) / 2 + offset.width, y: (output - size.height) / 2 + offset.height)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
         let rendered = UIGraphicsImageRenderer(size: CGSize(width: output, height: output), format: format).image { context in
             UIColor.black.setFill()
             context.fill(CGRect(x: 0, y: 0, width: output, height: output))
-            image.draw(in: CGRect(x: origin.x * k, y: origin.y * k, width: size.width * k, height: size.height * k))
+            image.draw(in: CGRect(origin: origin, size: size))
         }
         return rendered.jpegData(compressionQuality: 0.9)
     }
 
     var body: some View {
         let size = Self.displaySize(image: image, side: side, zoom: zoom)
+        let offset = Self.displayOffset(normalizedOffset, image: image, side: side, zoom: zoom)
         Image(uiImage: image)
             .resizable()
             .frame(width: size.width, height: size.height)
@@ -1084,7 +1092,7 @@ private struct AvatarCropper: View {
             .contentShape(Rectangle())
             .gesture(drag.simultaneously(with: magnify))
             .onChange(of: zoom) { _, value in
-                offset = Self.clamp(offset, image: image, side: side, zoom: value)
+                normalizedOffset = Self.clamp(normalizedOffset, image: image, zoom: value)
             }
             .accessibilityHidden(true)
     }
@@ -1092,10 +1100,11 @@ private struct AvatarCropper: View {
     private var drag: some Gesture {
         DragGesture()
             .onChanged { value in
-                let start = dragStart ?? offset
-                if dragStart == nil { dragStart = offset }
-                offset = Self.clamp(CGSize(width: start.width + value.translation.width, height: start.height + value.translation.height),
-                                    image: image, side: side, zoom: zoom)
+                let start = dragStart ?? normalizedOffset
+                if dragStart == nil { dragStart = start }
+                let next = CGSize(width: start.width + value.translation.width / side,
+                                  height: start.height + value.translation.height / side)
+                normalizedOffset = Self.clamp(next, image: image, zoom: zoom)
             }
             .onEnded { _ in dragStart = nil }
     }
