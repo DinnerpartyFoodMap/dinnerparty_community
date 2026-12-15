@@ -6,6 +6,7 @@
 // 同一时间只有一个请求；取消之后才到的响应一律丢弃。
 import { t } from '../../i18n/index.js';
 import { onAppStateChange } from '../../platform/lifecycle.js';
+import { isNetworkError } from '../../platform/networkErrors.js';
 import { normalizeCountryCode, normalizePhoneNumber } from '../../components/forms/phoneRegions.js';
 import { USERNAME_MAX_LENGTH, normalizeName } from '../nameRules.js';
 import { usernameProblemMessage } from '../usernameMessages.js';
@@ -116,7 +117,9 @@ export function createAuthSession({ backendUrl, onChange = () => {} }) {
             if (action === 'login') reportAuthStage(backendUrl, request.requestId, timedOut ? 'request_timed_out' : 'request_failed', timedOut ? '' : error?.name);
             return fail(appendRequestId(timedOut
                 ? t('auth:page.error.timeout')
-                : t('auth:page.error.networkWithMessage', { message: error?.message || t('auth:page.error.retryLater') }), request.requestId));
+                // 连不上服务器的失败已经是完整的本地化句子（platform/networkErrors.js），不再加“网络错误：”前缀
+                : isNetworkError(error) ? error.message
+                    : t('auth:page.error.networkWithMessage', { message: error?.message || t('auth:page.error.retryLater') }), request.requestId));
         } finally {
             finish(request);
         }

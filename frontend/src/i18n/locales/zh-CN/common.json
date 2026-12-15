@@ -51,7 +51,8 @@
     "deleteFailedWithMessage": "删除失败：{{message}}",
     "uploadFailed": "上传失败",
     "timeout": "请求超时，请稍后重试",
-    "geolocationInsecure": "定位功能仅在 HTTPS 或 localhost 环境下可用。"
+    "geolocationInsecure": "定位功能仅在 HTTPS 或 localhost 环境下可用。",
+    "network": "网络连接失败，请检查网络后重试"
   },
   "label": {
     "avatar": "头像",

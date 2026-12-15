@@ -10,6 +10,8 @@
 
 `cacheStore.js`（2026-11-15）是可随时丢弃的 IndexedDB 缓存（库 `yuyuko-cache`），存地图标记快照（下次启动先画出来再后台刷新）和额外小伙伴的资源包（见[小伙伴](../../companion/doc/README.md#额外角色)）；读写失败一律当作没有缓存，不退回 localStorage，与草稿（`localDraftStore.js`）分开。`polling.js` 管公共数据（公告、展会）的低频轮询：每 5 分钟一次、页面在后台时跳过，回到前台或窗口获得焦点时距上次超过 1 分钟补一次；管理员改了公告或展会后调用 `announcePublicUpdate('notice' | 'exhibition')`，本页立即用 `freshUrl`（一次性 `fresh` 参数）绕过 CDN 和浏览器缓存重读。这些接口的缓存规则见 backend [CDN 缓存](../../../../backend/doc/CDN_CACHE.md)。
 
+`networkErrors.js`（2026-12-15）：`main.jsx` 在任何请求之前调用 `installNetworkErrorCopy({ origins })`，包一层全局 fetch。发往本站接口（后端、高德代理、资源地址，只比 origin）的请求以 TypeError 失败时（断网、连不上服务器、证书或跨域失败），改抛同类型的 `TypeError(common:error.network)`，原始错误在 `cause`，`isNetworkError()` 可判断；登录的 `authSession` 遇到它不再加「网络错误：」前缀。第三方地址（高德 SDK、底图、小伙伴资源）、本地文件（capacitor://、blob:、data:）、主动取消或超时、HTTP 状态码错误都原样返回；读响应体途中断开仍是引擎原文。当前没有 Service Worker、没有启用 CapacitorHttp，以后加上要另行处理。测试 `tests/unit/platform/test-network-errors.mjs`（`test:platform`）。
+
 `privacyConsent.js` 保存本机隐私选择与政策版本。缺失、损坏、旧版本记录均需重新确认；存储异常时保留本次选择。`main.jsx` 在同意前不导入业务 App、不初始化原生容器、不加载字体 CDN；`amapLoader.js` 拒绝未同意时的加载请求，包括已有 `window.AMap` 的情况。拒绝界面可独立阅读政策并重新选择。验证入口为 `npm run test:privacy`，它不访问真实高德或用户账号。
 
 ```mermaid

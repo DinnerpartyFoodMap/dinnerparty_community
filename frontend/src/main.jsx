@@ -5,6 +5,7 @@ import "./styles/tokens.css";
 import { getRuntimeConfig } from "./platform/runtimeConfig";
 import { getPlatform } from './platform/env.js';
 import { t } from './i18n/index.js';
+import { installNetworkErrorCopy } from './platform/networkErrors.js';
 
 /**
  * Patch EventTarget.prototype.addEventListener to make touch and wheel events passive by default.
@@ -35,6 +36,12 @@ import { t } from './i18n/index.js';
         return originalAddEventListener.call(this, type, listener, options);
     };
 })();
+
+// 断网等连不上本站接口时显示本地化文案，不显示引擎的英文原文（Load failed / Failed to fetch）。要在任何请求之前装上
+{
+    const { apiBaseUrl, amapServiceHost, resourceBaseUrl } = getRuntimeConfig();
+    installNetworkErrorCopy({ origins: [apiBaseUrl, amapServiceHost, resourceBaseUrl] });
+}
 
 function ConfigErrorScreen({ errors }) {
     return (
