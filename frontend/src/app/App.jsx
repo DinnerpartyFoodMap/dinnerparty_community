@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { flushSync } from "react-dom";
 import MapView from "../map/MapView";
 import MapExhibition from "../map/MapExhibition";
+import { noticeBesideButtons } from "../map/exhibitionLayout";
 import { useExhibitions } from "../map/useExhibitions";
 import AdminDashboard from "../admin/AdminDashboard";
 import Settings from "../settings/Settings";
@@ -801,6 +802,9 @@ export default function App() {
     const exhibition = exhibitions.find(item => item.id === selectedExhibitionId) || null;
     const [exhibitionOpen, setExhibitionOpen] = useState(false);
     const closeExhibition = useCallback(() => setExhibitionOpen(false), []);
+    // iPad 原生按钮组在右上角的位置（MapUI 回传，其他布局为 null）：展会入口排在它下面，公告给它留出宽度
+    const [mapButtonsRect, setMapButtonsRect] = useState(null);
+    const noticeWidth = showMapPage ? noticeBesideButtons(mapButtonsRect) : undefined;
     useEffect(() => {
         if (!exhibition || !showMapPage) setExhibitionOpen(false);
     }, [exhibition, showMapPage]);
@@ -1288,7 +1292,7 @@ export default function App() {
                         overflow: 'hidden',
                         overscrollBehavior: 'none'
                     }}>
-                        <BanNotice style={siteNoticeVisible ? { top: noticeLayout.banTop + 55 } : undefined} />
+                        <BanNotice style={{ ...noticeWidth, ...(siteNoticeVisible && { top: noticeLayout.banTop + 55 }) }} />
                         {siteNoticeVisible && (
                             <Notice
                                 ref={siteNoticeRef}
@@ -1301,7 +1305,7 @@ export default function App() {
                                     try { localStorage.setItem('dismissed_notice_id', nextId); } catch (e) { }
                                 }}
                                 zIndex={1700}
-                                style={{ top: noticeLayout.top + 55, zIndex: 1700 }}
+                                style={{ top: noticeLayout.top + 55, zIndex: 1700, ...noticeWidth }}
                             >
                                 <div style={{ whiteSpace: 'pre-wrap' }}>{siteNotice.content}</div>
                             </Notice>
@@ -1309,7 +1313,7 @@ export default function App() {
                         {showMapPage && <MapExhibition exhibition={stackExhibition} exhibitions={exhibitions} open={exhibitionOpen}
                             selectedId={selectedExhibitionId} onSwitch={item => setSelectedExhibitionId(item.id)}
                             onOpen={item => { setSelectedExhibitionId(item.id); setExhibitionOpen(true); }}
-                            backendUrl={BACKEND_URL} noticeRef={siteNoticeRef} noticeVisible={siteNoticeVisible} noticeTop={noticeLayout.top + 55} />}
+                            backendUrl={BACKEND_URL} noticeRef={siteNoticeRef} noticeVisible={siteNoticeVisible} noticeTop={noticeLayout.top + 55} buttons={mapButtonsRect} />}
                         <div style={{ display: mapHidden ? 'none' : 'block', width: '100%', height: '100%' }} aria-hidden={showMapPage ? undefined : true} inert={showMapPage ? undefined : 'true'}>
                             <MapView
                                 backendUrl={BACKEND_URL}
@@ -1340,6 +1344,7 @@ export default function App() {
                                 onboardingRequestId={onboardingRequestId}
                                 exhibition={exhibition}
                                 exhibitionOpen={exhibitionOpen}
+                                onButtonsRectChange={setMapButtonsRect}
                                 onCloseExhibition={closeExhibition}
                                 mapPageActive={showMapPage || nativeSettingsActive}
                                 nativeOverlayActive={!!nativeProfileHostId || nativeAdminActive || nativeJourneyActive || nativeDinnerActive}

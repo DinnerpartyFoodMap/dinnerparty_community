@@ -62,6 +62,7 @@ final class MapChromeHostingController<Content: View>: UIHostingController<Conte
 /// 地图浮动按钮组与底部工具栏：iOS 26 且打开玻璃时是系统 Liquid Glass，否则是 regularMaterial（chromeGlass）。
 /// - 工具栏是一块整体玻璃（按钮与头像都在里面，内部不再叠加玻璃）；顶部拖动条上滑展开“更多功能”，下滑或点地图收起。
 /// - 右侧浮动按钮与菜单共用一块常驻玻璃，打开时放大成面板，关闭时缩回按钮组。
+///   iPad 上按钮组停在右上角，只有筛选从它展开；卡片与其他面板共用工具栏上方的另一块玻璃（MapChromeColumnPanel）。
 /// - 点“搜索”后工具栏形变为输入框：搜索按钮的高亮拉长成输入框底色。
 ///   输入时右侧头像位置变为关闭搜索按钮；收起键盘后头像回来，左侧分出一个返回圆钮用于退出搜索。
 /// - 按压反馈、形变与布局留在原生线程；网页只下发按钮快照并接收动作与输入事件。
@@ -147,15 +148,23 @@ struct MapChromeView: View {
         ZStack(alignment: .bottomTrailing) {
             toolbar(showing: showing, searching: searching, editing: editing, revealed: revealed)
                 .frame(maxWidth: .infinity, alignment: layout.isSide ? .leading : .center)
-            if !model.floatingItems.isEmpty {
-                // 横屏左右分区，右侧按钮固定。窄窗口的按钮跟随抽屉上移，避免遮挡内容。
+            if !layout.isPad && !model.floatingItems.isEmpty {
+                // 窄窗口的按钮跟随抽屉上移，避免遮挡内容。
                 floatingColumn(showing: showing, searching: searching, panel: panel)
-                    .padding(.bottom, layout.isSide ? 0 : Self.dockHeight + model.floatingGap + (layout.isPad ? 0 : revealed))
+                    .padding(.bottom, Self.dockHeight + model.floatingGap + revealed)
             }
         }
         .padding(.horizontal, layout.edgeInset)
         .padding(.bottom, layout.bottomInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        // iPad 的按钮组停在右上角，单独一层：键盘避让只压缩底栏那一层，不会带着它移动。
+        .overlay(alignment: .topTrailing) {
+            if layout.isPad && !model.floatingItems.isEmpty {
+                topButtons(visible: showing && !searching)
+                    .padding(.top, model.safeTop + NativeMapLayout.topInset)
+                    .padding(.trailing, layout.edgeInset)
+            }
+        }
         // 占位本身不接收触摸；可见控件由 PassThroughHostView 按区域放行。
         // 操作指引期间读屏只读网页的指引卡片（原生控件仍显示，但不可操作）
         .accessibilityHidden(!showing || model.tour != nil)
@@ -190,11 +199,15 @@ struct MapChromeView: View {
             // 进入搜索时没有面板：不能留下上一次的外壳（会露出没有按钮的空玻璃）
             if searching && model.presentedPanel == nil { searchPanelShell = false }
         }
+        .onChange(of: layout.isPad) { _, pad in
+            // 换布局时变形外壳随视图移除，收起回调不会再来
+            searchPanelShell = false
+            if !pad { model.clearFrame("floating") }
+        }
     }
 
-    private func floatingColumn(showing: Bool, searching: Bool, panel: MapChromeSheet?) -> some View {
-        // v12：列表 / 地图切换、筛选与定位共用一个竖向圆角矩形（只有一个按钮时就是圆形）。
-        // 占位逐个记录位置（地图安全区、操作指引都按按钮算），玻璃画在整组上
+    /// 浮动按钮的占位：逐个记录位置（操作指引、底栏小伙伴按按钮算）
+    private var floatingPlaceholders: some View {
         VStack(spacing: 0) {
             ForEach(model.floatingItems) { item in
                 Color.clear
@@ -206,6 +219,43 @@ struct MapChromeView: View {
                     })
             }
         }
+    }
+
+    private var floatingButtons: some View {
+        VStack(spacing: 0) {
+            ForEach(model.floatingItems) { item in
+                floatingButton(item)
+            }
+        }
+    }
+
+    /// iPad 右上角的按钮组：筛选从这里向左下展开，其他面板打开时照常显示、可点。整组外框（floating）只在这种布局回传，
+    /// 网页据此把展会入口、公告和图钉让开；按钮隐藏时占位仍在，这些元素不会跳动。
+    private func topButtons(visible: Bool) -> some View {
+        floatingPlaceholders
+            .onGeometryChange(for: CGRect.self, of: { proxy in
+                proxy.frame(in: .named(Self.coordinateSpaceName))
+            }, action: { rect in
+                model.setFrame("floating", rect)
+            })
+            .overlay(alignment: .topTrailing) {
+                if visible {
+                    ChromeGlassContainer(spacing: 0) {
+                        MapChromeMorphingPanel(model: model, panel: model.cornerPanel, width: min(440, toolbarWidth),
+                                               maxHeight: cornerPanelMaxHeight, anchor: .topTrailing) {
+                            floatingButtons
+                        }
+                        .id(model.sessionId)
+                    }
+                    .transition(.identity)
+                }
+            }
+    }
+
+    private func floatingColumn(showing: Bool, searching: Bool, panel: MapChromeSheet?) -> some View {
+        // v12：列表 / 地图切换、筛选与定位共用一个竖向圆角矩形（只有一个按钮时就是圆形）。
+        // 占位逐个记录位置（地图安全区、操作指引都按按钮算），玻璃画在整组上
+        floatingPlaceholders
         .overlay(alignment: .bottomTrailing) {
             // 搜索展开时按钮组让位给搜索结果；搜索中打开的面板（店卡的评价、打卡）仍从这里展开，
             // 收起动画结束前保留外壳（searchPanelShell），收起时缩进右下角，不露出按钮组
@@ -213,11 +263,7 @@ struct MapChromeView: View {
                 ChromeGlassContainer(spacing: 0) {
                     MapChromeMorphingPanel(model: model, panel: panel, width: toolbarWidth, maxHeight: panelMaxHeight,
                                            buttonsHidden: searching, onCollapsed: { searchPanelShell = false }) {
-                        VStack(spacing: 0) {
-                            ForEach(model.floatingItems) { item in
-                                floatingButton(item)
-                            }
-                        }
+                        floatingButtons
                     }
                     // 新会话不能使用旧账号的退场内容。
                     .id(model.sessionId)
@@ -288,20 +334,20 @@ struct MapChromeView: View {
                 }
             }
             .overlay(alignment: .top) {
-                if let card = model.inlineCard, toolbarTop > 0 {
+                // 搜索输入或结果框显示时整块移除：结果框用同一个位置，不能和正在收起的玻璃叠在一起
+                if model.layout.isPad, showing, toolbarTop > 0, !model.searchCoversColumn {
                     Color.clear.frame(height: 0)
                         .overlay(alignment: .bottom) {
-                            MapChromePlaceCard(model: model, sheet: card, inline: true) {
+                            MapChromeColumnPanel(model: model, sheet: model.columnSheet,
+                                                 panelMaxHeight: panelMaxHeight, cardMaxHeight: cardHeight) {
                                 withAnimation(animation) { model.cardExpanded.toggle() }
                             }
-                            .id(card.id + card.title)
                             .tint(accent)
-                            .onGeometryChange(for: CGRect.self, of: {
-                                $0.frame(in: .named(Self.coordinateSpaceName))
-                            }, action: { model.setFrame("card", $0) })
-                            .frame(height: cardHeight, alignment: .bottom)
+                            // 新会话不能使用旧账号的退场内容。
+                            .id(model.sessionId)
                         }
                         .offset(y: -model.floatingGap)
+                        .transition(.identity)
                 }
             }
             .onChange(of: model.inlineCard == nil) { _, hidden in
@@ -344,11 +390,15 @@ struct MapChromeView: View {
     private var panelMaxHeight: CGFloat {
         guard toolbarTop > 0 else { return 420 }
         let available = toolbarTop - model.floatingGap
-        if model.layout.isPad {
-            let extra = model.layout.isSide ? Self.dockHeight + model.floatingGap : 0
-            return min(680, max(160, available + extra - model.safeTop - 16))
-        }
+        // 横屏弹出键盘时只剩窄窄一条：按实际空间封顶，标题和关闭钮不能伸进状态栏，正文在面板里滚动。
+        if model.layout.isPad { return min(680, max(140, available - model.safeTop - 16)) }
         return max(220, min(available - 80, available * 0.75))
+    }
+
+    /// iPad 右上角筛选面板的高度上限：横屏与工具栏左右分开，可以一直到底边；竖屏停在工具栏上方
+    private var cornerPanelMaxHeight: CGFloat {
+        let bottom = model.layout.isSide ? toolbarTop + Self.dockHeight : toolbarTop - model.floatingGap
+        return min(680, max(140, bottom - model.safeTop - NativeMapLayout.topInset))
     }
 
     // MARK: - 底部工具栏（可上滑展开更多功能）
@@ -932,6 +982,8 @@ private struct MapChromeMorphingPanel<Buttons: View>: View {
     let maxHeight: CGFloat
     /// 搜索中：不显示按钮组，外壳收起时缩到右下角（0 尺寸）而不是按钮组大小
     let buttonsHidden: Bool
+    /// 按钮组所在的角：面板从这里展开、缩回这里。iPad 在右上角，其余在右下角
+    let anchor: Alignment
     /// 收起动画结束（外壳已缩回）
     let onCollapsed: () -> Void
     let buttons: Buttons
@@ -945,13 +997,14 @@ private struct MapChromeMorphingPanel<Buttons: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(model: MapChromeModel, panel: MapChromeSheet?, width: CGFloat, maxHeight: CGFloat,
-         buttonsHidden: Bool = false, onCollapsed: @escaping () -> Void = {},
+         buttonsHidden: Bool = false, anchor: Alignment = .bottomTrailing, onCollapsed: @escaping () -> Void = {},
          @ViewBuilder buttons: () -> Buttons) {
         self.model = model
         self.panel = panel
         self.width = width
         self.maxHeight = maxHeight
         self.buttonsHidden = buttonsHidden
+        self.anchor = anchor
         self.onCollapsed = onCollapsed
         self.buttons = buttons()
     }
@@ -971,16 +1024,18 @@ private struct MapChromeMorphingPanel<Buttons: View>: View {
         let buttonsVisible = buttonsShown && !buttonsHidden
         Color.clear
             .frame(width: expanded ? panelWidth : collapsedWidth, height: height)
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: anchor) {
                 buttons
                     .frame(width: 50, height: buttonHeight)
                     .opacity(buttonsVisible ? 1 : 0)
                     .allowsHitTesting(panel == nil && !expanded && buttonsVisible)
                     .accessibilityHidden(panel != nil || expanded || !buttonsVisible)
             }
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: anchor) {
                 if let content {
-                    MapChromeMenuPanel(model: model, sheet: content, maxHeight: maxHeight, dragOffset: $dragOffset)
+                    // 从右上角展开的面板往下拖是离开按钮组的方向：不画拖动条，用关闭钮或点地图收起
+                    MapChromeMenuPanel(model: model, sheet: content, maxHeight: maxHeight, draggable: anchor == .bottomTrailing,
+                                       dragOffset: $dragOffset)
                         // 只重建面板正文，外壳始终保持同一身份。
                         .id(content.id)
                         .frame(width: panelWidth)
@@ -1032,6 +1087,140 @@ private struct MapChromeMorphingPanel<Buttons: View>: View {
                 onCollapsed()
                 // 外壳已经缩回按钮大小：此时按钮就在最终位置，直接淡入
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { buttonsShown = true }
+            }
+        }
+    }
+}
+
+/// iPad 工具栏上方的一列：地点、展会卡片与收藏、随机美食、评价、打卡等面板共用一块玻璃，从工具栏上方向上展开。
+/// 店卡换成评价、再换回店卡时外壳不销毁：只把高度过渡到新内容、正文短暂淡换，不露出底图，也不会有两块玻璃叠在一起。
+private struct MapChromeColumnPanel: View {
+    @ObservedObject var model: MapChromeModel
+    let sheet: MapChromeSheet?
+    let panelMaxHeight: CGFloat
+    let cardMaxHeight: CGFloat
+    let onToggleCard: () -> Void
+    /// 正在显示的内容；收起动画期间仍是刚关掉的那一个
+    @State private var shown: MapChromeSheet?
+    @State private var expanded = false
+    @State private var contentHeight: CGFloat = 0
+    @State private var dragOffset: CGFloat = 0
+    @State private var revision = 0
+    /// 网页浮层关闭、换布局后重新出现：直接就位，不重放展开
+    @State private var instant = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 店卡逐帧展开、收起时每帧的高度差都小于它：直接跟随，不再叠一层弹簧
+    private static let followStep: CGFloat = 40
+    /// 关掉评价、打卡后网页下一拍才把店卡发回来：等一下再收起，外壳直接过渡到店卡
+    private static let closeDelay: Duration = .milliseconds(60)
+
+    private var animation: Animation? {
+        reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.88)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: MapChromeMenuPanel.cornerRadius, style: .continuous)
+        let content = sheet ?? shown
+        ZStack(alignment: .bottom) {
+            // 目标位置（不随动画逐帧变化）：触摸区域、网页的图钉避让按它算
+            if let sheet {
+                Color.clear
+                    .frame(height: contentHeight)
+                    .onGeometryChange(for: CGRect.self, of: { proxy in
+                        proxy.frame(in: .named(MapChromeView.coordinateSpaceName))
+                    }, action: { rect in
+                        if rect.height > 0 { model.setFrame(sheet.isCard ? "card" : "panel", rect) }
+                    })
+                    .id(sheet.isCard)
+                    .transaction { $0.animation = nil }
+            }
+            if let content {
+                Color.clear
+                    .frame(height: expanded ? contentHeight : 0)
+                    .overlay(alignment: .top) {
+                        contentView(content)
+                            .opacity(expanded ? 1 : 0)
+                            .allowsHitTesting(sheet != nil)
+                            .accessibilityHidden(sheet == nil)
+                    }
+                    .animation(.easeOut(duration: 0.15), value: Self.kind(content))
+                    .clipShape(shape)
+                    .chromeGlass(shape)
+                    .chromeGlassTransitionIdentity()
+                    .offset(y: dragOffset)
+                    .transition(.identity)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .onAppear {
+            guard let sheet else { return }
+            shown = sheet
+            instant = true
+            expanded = true
+        }
+        .onChange(of: sheet) { _, next in update(next) }
+        .onDisappear {
+            model.clearFrame("card")
+            model.clearFrame("panel")
+        }
+    }
+
+    @ViewBuilder
+    private func contentView(_ content: MapChromeSheet) -> some View {
+        let identity = Self.identity(content)
+        Group {
+            if content.isCard {
+                MapChromePlaceCard(model: model, sheet: content, inline: true, onToggleExpand: onToggleCard)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { measured($0, identity, card: true) })
+                    .frame(height: cardMaxHeight, alignment: .top)
+            } else {
+                MapChromeMenuPanel(model: model, sheet: content, maxHeight: panelMaxHeight, dragOffset: $dragOffset)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { measured($0, identity, card: false) })
+            }
+        }
+        .id(identity)
+        .transition(.opacity)
+    }
+
+    /// 同一种内容（店卡之间切换）直接替换，卡片与面板、面板与面板之间才淡换
+    private static func kind(_ sheet: MapChromeSheet) -> String { sheet.isCard ? "card" : sheet.id }
+    private static func identity(_ sheet: MapChromeSheet) -> String { sheet.isCard ? "\(sheet.id)|\(sheet.title)" : sheet.id }
+
+    private func measured(_ height: CGFloat, _ identity: String, card: Bool) {
+        // 正在淡出的旧内容也会量高度，不能改外壳
+        guard height > 0, abs(height - contentHeight) >= 0.5, let current = model.columnSheet ?? shown,
+              Self.identity(current) == identity else { return }
+        if instant || (card && contentHeight > 0 && expanded && abs(height - contentHeight) < Self.followStep) {
+            instant = false
+            contentHeight = height
+        } else {
+            withAnimation(animation) { contentHeight = height }
+        }
+    }
+
+    private func update(_ next: MapChromeSheet?) {
+        revision += 1
+        let current = revision
+        if let next {
+            // 同一块面板的内容更新不能打断正在跟手的下滑
+            if shown?.id != next.id, dragOffset != 0 { withAnimation(animation) { dragOffset = 0 } }
+            shown = next
+            if !expanded { withAnimation(animation) { expanded = true } }
+            return
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: Self.closeDelay)
+            guard revision == current else { return }
+            withAnimation(animation, completionCriteria: .logicallyComplete) {
+                expanded = false
+                dragOffset = 0
+            } completion: {
+                // 快速重开后，旧收起动画不能清掉新内容。
+                guard revision == current, !expanded else { return }
+                shown = nil
+                contentHeight = 0
             }
         }
     }

@@ -210,6 +210,8 @@ struct MapChromeMenuPanel: View {
     let sheet: MapChromeSheet
     /// 面板可用的最大高度（工具栏上方的空间）
     let maxHeight: CGFloat
+    /// 标题上方有拖动条，可以下滑关闭
+    var draggable = true
     @State private var contentHeight: CGFloat = 0
     @State private var randomScopeOpen = false
     /// 拖动整个共享外壳，避免文字与玻璃分离。
@@ -226,7 +228,7 @@ struct MapChromeMenuPanel: View {
     private var groupFill: Color { Color(uiColor: .tertiarySystemFill) }
 
     var body: some View {
-        let bodyLimit = max(120, maxHeight - Self.grabberHeight - 64)
+        let bodyLimit = max(60, maxHeight - Self.grabberHeight - 64)
         let scrolls = contentHeight > bodyLimit
         VStack(spacing: 0) {
             // 拖动条 + 标题行：拖住下滑关闭
@@ -234,7 +236,7 @@ struct MapChromeMenuPanel: View {
                 Capsule()
                     .fill(.secondary)
                     .frame(width: 36, height: 5)
-                    .opacity(0.55)
+                    .opacity(draggable ? 0.55 : 0)
                     .frame(maxWidth: .infinity)
                     .frame(height: Self.grabberHeight)
                 header
@@ -242,7 +244,7 @@ struct MapChromeMenuPanel: View {
                     .padding(.bottom, 8)
             }
             .contentShape(Rectangle())
-            .gesture(dismissGesture)
+            .gesture(dismissGesture, isEnabled: draggable)
             ScrollViewReader { reader in
                 ScrollView {
                     content
@@ -1260,10 +1262,9 @@ struct MapChromePlaceCard: View {
         .scrollBounceBehavior(.basedOnSize)
     }
 
-    /// iPad 上固定标题与关闭入口，操作和详情在卡片内滚动。短内容按实高收拢。
+    /// iPad 上固定标题与关闭入口，操作和详情在卡片内滚动。短内容按实高收拢。玻璃外壳由 MapChromeColumnPanel 画。
     private var inlineBody: some View {
-        let shape = RoundedRectangle(cornerRadius: MapChromeMenuPanel.cornerRadius, style: .continuous)
-        return VStack(spacing: 12) {
+        VStack(spacing: 12) {
             header
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -1287,8 +1288,6 @@ struct MapChromePlaceCard: View {
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxHeight: bodyHeight > 0 ? bodyHeight : nil)
         }
-        .clipShape(shape)
-        .chromeGlass(shape)
         .accessibilityAction(.escape) { model.dismissSheet() }
     }
 

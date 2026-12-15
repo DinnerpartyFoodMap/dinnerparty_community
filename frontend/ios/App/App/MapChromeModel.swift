@@ -435,6 +435,20 @@ final class MapChromeModel: ObservableObject {
         return sheet
     }
 
+    /// iPad 的筛选从右上角按钮组展开，横屏时可以同时看左侧的列表
+    var cornerPanel: MapChromeSheet? {
+        layout.isPad && presentedPanel?.sheetId == "filter" ? presentedPanel : nil
+    }
+
+    /// iPad 工具栏上方那一列的内容：卡片，或筛选以外的面板（同一时间只有一个）
+    var columnSheet: MapChromeSheet? {
+        guard layout.isPad, cornerPanel == nil else { return nil }
+        return inlineCard ?? presentedPanel
+    }
+
+    /// 搜索输入或结果框占用了工具栏上方的位置
+    var searchCoversColumn: Bool { searchExpanded && (searchFieldFocused || presentedSearchResults != nil) }
+
     /// 可以上滑展开更多功能：有内容、未在搜索、没有面板盖住工具栏
     var drawerAvailable: Bool {
         guard isShowing, !searchExpanded, presentedSheet == nil, let drawer else { return false }
@@ -529,8 +543,9 @@ final class MapChromeModel: ObservableObject {
         guard isShowing else { return [] }
         var rects: [CGRect] = []
         if !toolbarItems.isEmpty, let toolbar = frames["toolbar"] { rects.append(toolbar) }
-        // 搜索展开或菜单面板打开时浮动按钮让位，不再占用；更多功能展开时浮动按钮停在抽屉上方，仍可点按
-        if !searchExpanded && presentedPanel == nil {
+        // 搜索展开或菜单面板打开时浮动按钮让位，不再占用；更多功能展开时浮动按钮停在抽屉上方，仍可点按。
+        // iPad 的按钮组在右上角，只有筛选展开时让位
+        if !searchExpanded && (layout.isPad ? cornerPanel == nil : presentedPanel == nil) {
             for item in floatingItems {
                 if let rect = frames[item.id] { rects.append(rect) }
             }
@@ -563,7 +578,8 @@ final class MapChromeModel: ObservableObject {
     }
 
     func tap(_ item: MapChromeItem) {
-        guard isShowing, tour == nil, !item.disabled else { return }
+        // 面板提交中（v19 打卡）：工具栏和按钮组也不响应，避免换掉面板、打断提交
+        guard isShowing, tour == nil, !item.disabled, presentedPanel?.locked != true else { return }
         drawerExpanded = false
         onTap?(item)
     }

@@ -6,12 +6,14 @@ struct NativeMapLayout: Equatable {
     var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad && size.width >= 600 }
     var isSide: Bool { isPad && size.width >= 960 && size.width > size.height }
     var edgeInset: CGFloat { isPad ? 24 : 12 }
+    /// iPad 右上角按钮组与安全区顶边的距离
+    static let topInset: CGFloat = 16
     // 横屏底栏贴左，为 Apple 地图的法律信息留下底边。
     var bottomInset: CGFloat { isSide ? 24 : (isPad ? 16 : 4) }
 
     var panelWidth: CGFloat {
         if isSide { return min(440, (size.width * 0.38).rounded()) }
-        // 竖屏卡片与右侧 50pt 按钮列之间至少留 12pt。
+        // 竖屏卡片展开到最高时与右上角 50pt 按钮列之间至少留 12pt。
         if isPad { return min(520, size.width - 2 * (edgeInset + 50 + 12)) }
         return max(0, min(624, size.width - 2 * edgeInset))
     }

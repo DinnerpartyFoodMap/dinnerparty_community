@@ -122,14 +122,15 @@ export function getMapSafeInsets(container) {
 }
 
 /** 卡片与点位均换算到 WebView 坐标。横屏向右避让，竖屏优先在卡片上方保留图标和店名。 */
-export function cardAvoidance(point, { card, side, toolbar }, box) {
+export function cardAvoidance(point, { card, side, toolbar, floating }, box) {
     if (!point || !card || !box?.width || !box?.height) return null;
     const x = point.x + box.left, y = point.y + box.top;
     // 竖屏为详情让出的上方空间，旋转后可能已在状态栏之外。保留图钉、店名和触摸边距。
-    // 居中卡片展开到窗口顶部时，左右各至少留有 86pt，右边还要放定位等按钮。
+    // 居中卡片展开到窗口顶部时，左右各至少留有 86pt，右上角还有定位等按钮。
     const fullHeight = !side && card.top - box.top < 160;
     const margin = fullHeight ? 40 : 48;
-    const nearEdge = x < box.left + margin || x > box.right - margin || y < box.top + 120 || y > box.bottom - 56;
+    const underButtons = !!floating && x >= floating.left - 24 && y <= floating.bottom + 54;
+    const nearEdge = underButtons || x < box.left + margin || x > box.right - margin || y < box.top + 120 || y > box.bottom - 56;
     // 卡片和工具栏同列，间距小于图钉高度，作为一个连续的遮挡区域处理。
     const covered = x >= card.left - margin && (fullHeight || x <= card.right + margin)
         && y >= card.top - 12 && y <= Math.max(card.bottom, toolbar?.bottom ?? 0) + 54;

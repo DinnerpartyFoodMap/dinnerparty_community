@@ -4,6 +4,9 @@
     display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
 }
 .fm-exhibition-deck { position: relative; display: block; margin: 8px 4px 5px 0; isolation: isolate; }
+/* iPad：在按钮组正下方，图标和按钮组的中线对齐 */
+.fm-exhibition-stack[data-centered] .fm-exhibition-stack__entry { align-items: center; }
+.fm-exhibition-stack[data-centered] .fm-exhibition-deck { margin-right: 0; }
 .fm-exhibition-deck__card {
     position: absolute; inset: 0; display: block; overflow: hidden;
     border: 1px solid var(--color-border); border-radius: var(--radius-xs);

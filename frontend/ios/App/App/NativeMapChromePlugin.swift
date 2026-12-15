@@ -29,7 +29,8 @@ import Capacitor
 ///   sheet: { sessionId, ownerId, type: select|dismiss|input, sheetId, token, rowId?, text? }
 ///   drawer: { sessionId, ownerId, type: select, rowId }
 ///   layout: { sessionId, showing, occupiedRects, slots: [{ id, x, y, width, height }], bottomOccupied, viewport, safeArea,
-///             drawer: { open, dragging, height }, tour?: { step, drawerOpen } }（指引中的目标位置是 id 为 "tour" 的 slot）
+///             drawer: { open, dragging, height }, tour?: { step, drawerOpen } }（指引中的目标位置是 id 为 "tour" 的 slot；
+///             iPad 布局另带 tablet: { side } 与右上角按钮组外框 "floating" slot，按钮收起时仍回传占位）
 ///   drawer（v18 内追加，旧版原生不带，网页当作收起）：更多功能的展开、拖动与内容高度；开始拖动、展开 / 收起时立即回传，不等防抖
 ///   （底栏小伙伴随之起飞、落下）
 ///

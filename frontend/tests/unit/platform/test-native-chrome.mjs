@@ -23,6 +23,12 @@ const { registerOverlay, getOverlayEntries } = await import("../../../src/compon
         '弹出网页菜单时仍保留列表占位，隐藏的卡片不触发地图避让');
     assert.equal(readTabletLayout({ ...layout, tablet: undefined }), null, 'iPhone 和窄分屏沿用系统卡片');
     assert.equal(readTabletLayout({ ...layout, slots: [toolbar] }).card, null);
+    assert.equal(landscape.floating, null, '旧版原生没有按钮组位置，入口和公告留在原处');
+    const buttons = { id: 'floating', x: 1134, y: 40, width: 52, height: 150 };
+    const withButtons = readTabletLayout({ ...layout, slots: [toolbar, card, buttons] });
+    assert.deepEqual(withButtons.floating, { left: 1134, top: 40, right: 1186, bottom: 190 });
+    assert.deepEqual(readTabletLayout({ ...layout, showing: false, slots: [toolbar, card, buttons] }).floating, withButtons.floating,
+        '按钮组暂时收起时占位仍有效，展会入口和公告不跳动');
     assert.equal(readTabletLayout({ ...layout, slots: [{ ...toolbar, width: 0 }] }), null);
     const box = { left: 0, top: 0, right: 1210, bottom: 834, width: 1210, height: 834 };
     assert.deepEqual(cardAvoidance({ x: 300, y: 400 }, landscape, box), { x: 537, y: 0 });
@@ -30,6 +36,10 @@ const { registerOverlay, getOverlayEntries } = await import("../../../src/compon
     assert.equal(cardAvoidance({ x: 300, y: 150 }, landscape, box), null, '卡片上方点位不平移');
     assert.equal(cardAvoidance({ x: 800, y: 500 }, landscape, box), null, '右边可见区域保持原位');
     assert.deepEqual(cardAvoidance({ x: 605, y: 24 }, landscape, box), { x: 232, y: 393 }, '旋转后图钉不会留在状态栏下');
+    assert.equal(cardAvoidance({ x: 1160, y: 180 }, landscape, box), null, '没有按钮组时右上角的点位不动');
+    const clear = cardAvoidance({ x: 1160, y: 180 }, withButtons, box);
+    assert.ok(clear && (1160 + clear.x < withButtons.floating.left - 24 || 180 + clear.y > withButtons.floating.bottom + 54), '按钮组下面的图钉要移出来');
+    assert.equal(cardAvoidance({ x: 1160, y: 500 }, withButtons, box), null, '按钮组下方的点位不动');
     const portrait = readTabletLayout({ ...layout, tablet: { side: false },
         slots: [toolbar, { ...card, x: 157, width: 520, y: 710, height: 380 }] });
     assert.deepEqual(cardAvoidance({ x: 380, y: 820 }, portrait, { ...box, right: 834, bottom: 1210, width: 834, height: 1210 }),
@@ -563,6 +573,14 @@ for (const supported of [false, true]) {
         drawerOpen: false
     }, '目标位置与原生控件外框（不含指引期间隐藏的面板）');
     assert.equal(readTourLayout({ ...tourLayout, showing: false }), null, '原生控件收起时没有位置');
+    const tabletTour = { ...tourLayout, tablet: { side: true }, slots: [
+        { id: 'toolbar', x: 24, y: 718, width: 440, height: 72 },
+        { id: 'floating', x: 1134, y: 40, width: 52, height: 150 },
+        { id: 'filter', x: 1134, y: 90, width: 52, height: 50 },
+        { id: 'tour', x: 330, y: 724, width: 60, height: 60 }
+    ] };
+    assert.deepEqual(readTourLayout(tabletTour).chrome, { left: 24, top: 718, right: 464, bottom: 790 },
+        'iPad 的按钮组在右上角，和工具栏合成一个外框会占满窗口，说明卡片只避开工具栏');
     assert.equal(readTourLayout({ ...tourLayout, tour: undefined }), null);
     assert.equal(readTourLayout({ ...tourLayout, slots: tourLayout.slots.filter((slot) => slot.id !== 'tour') }).rect, null, '目标还没回传');
     assert.equal(readTourLayout({ ...tourLayout, tour: { step: 'more', drawerOpen: 1 } }).drawerOpen, true);

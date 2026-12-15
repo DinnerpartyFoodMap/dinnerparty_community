@@ -102,6 +102,7 @@ import { aiRecommendationDisplay, aiRecommendationFilterText } from '../discover
 import { applyFilterSheetInput, applyFilterSheetRow, filterChromeSheet } from '../places/filterChromeSheet';
 import { loadCategoryAliases, loadCategoryDirectory } from '../places/categoryDirectory';
 import { materialIcon, sfSymbol } from '../platform/iconRegistry.js';
+import { noticeBesideButtons } from './exhibitionLayout';
 import { clusterMembersChromeSheet, clusterMemberRowId, clusterMemberDetail, clusterMembersTitle, findClusterMember } from './clusterMembers';
 
 const POPUP_GHOST_CLICK_GUARD_MS = 400;
@@ -329,6 +330,7 @@ export default function MapUI(props) {
         exhibition = null,
         exhibitionOpen = false,
         onCloseExhibition,
+        onButtonsRectChange,
         pickerMode,
         pickerContext,
         pickerPlacesOnly,
@@ -555,8 +557,20 @@ export default function MapUI(props) {
         setFavoriteFocusRow(favoriteRowId(place));
         props.onOpenFavoritePlace?.(place.id);
     };
+    // iPad 右上角的按钮组在面板打开时仍可点：换到筛选或列表前先收起当前面板，否则新内容被它挡住，关掉后才冒出来
+    const closeNativePanels = () => {
+        if (!nativeChrome) return;
+        setRandomFoodOpen(false);
+        onCloseExhibition?.();
+        onCloseClusterMembers?.();
+        setRatingOpen(false);
+        closeCheckIn();
+        setFavoritesOwner(null);
+        setUserPlacesOpen(false);
+    };
     const toggleFilter = () => {
         if (!filterOpen) {
+            closeNativePanels();
             setFavoritesOwner(null);
             setUserPlacesOpen(false);
             setAlongRouteOpen(false);
@@ -650,6 +664,7 @@ export default function MapUI(props) {
     const listShown = listMode && !selectedPlace;
     // 切换按钮：列表在显示 → 回地图；列表被卡片盖着 → 关卡片回到列表；否则进入列表
     const toggleListMode = () => {
+        closeNativePanels();
         if (listShown) setListMode(false);
         else if (listMode) closePopup?.();
         else {
@@ -874,6 +889,7 @@ export default function MapUI(props) {
         closePopup?.();
         if (addMode) handleToggleAddMode();
         clearSearch?.();
+        if (nativeChrome) setFilterOpen(false);
         setRandomFoodOrigin(origin || null);
         setRandomFoodOpen(true);
     };
@@ -1258,7 +1274,7 @@ export default function MapUI(props) {
         },
         // 列表 / 地图切换、筛选与定位在原生侧共用一个竖向圆角矩形（从上到下）
         { id: 'listView', title: listShown ? t('places:list.toMap') : t('places:list.toList'), symbol: listShown ? 'map' : 'list.bullet', placement: 'floating', selected: false, disabled: !mapReady, opensOverlay: false },
-        { id: 'filter', title: filterActive ? t('places:filter.buttonActive') : t('places:filter.button'), symbol: filterActive ? sfSymbol('filterActive') : sfSymbol('filter'), placement: 'floating', selected: filterActive || filterOpen, disabled: !mapReady, opensOverlay: true },
+        { id: 'filter', title: filterActive ? t('places:filter.buttonActive') : t('places:filter.button'), symbol: filterActive ? sfSymbol('filterActive') : sfSymbol('filter'), placement: 'floating', selected: filterActive || filterOpen, disabled: !mapReady, opensOverlay: true, sheetWhenNative: true },
         // 定位开关：获取中转圈但仍可点（取消）；开时为选中底，跟随时图标实心
         {
             id: 'locate',
@@ -1799,6 +1815,16 @@ export default function MapUI(props) {
         const shift = cardAvoidance(point, tablet, containerRef?.current?.getBoundingClientRect());
         if (shift) map.panBy(shift.x, shift.y);
     }, [tablet, selectedPlaceKey, openSheetId, mapReady]);
+    // 右上角按钮组的位置交给 App：展会入口排在它下面，公告给它留出宽度
+    const buttonsRect = tablet?.floating || null;
+    const buttonsRectKey = JSON.stringify(buttonsRect);
+    const onButtonsRectChangeRef = useRef(onButtonsRectChange);
+    onButtonsRectChangeRef.current = onButtonsRectChange;
+    useEffect(() => { onButtonsRectChangeRef.current?.(JSON.parse(buttonsRectKey)); }, [buttonsRectKey]);
+    useEffect(() => () => onButtonsRectChangeRef.current?.(null), []);
+    // 筛选从右上角展开，其余面板在工具栏上方，与横屏的列表同一列：面板开着时列表先让位，关掉后原样回来
+    const columnPanelOpen = !!tablet && !!openSheetId && openSheetId !== 'filter' && openSheetId !== 'place';
+    const columnCovered = columnPanelOpen && tablet.side;
 
     // 原生显示没有网页 Exposure 元素；只在原生弹窗实际可见并停留后记录曝光。
     useEffect(() => {
@@ -2712,6 +2738,9 @@ export default function MapUI(props) {
             <div ref={containerRef} id="map" className="fm-map-canvas" style={{ width: "100%", height: "100%", position: "relative" }}></div>
             {/* 状态栏区域登记为遮挡：地图居中、聚合展开时避开它（网页中高度为 0，不生效） */}
             <div className="fm-statusbar-occluder" data-map-occluder="" aria-hidden="true" />
+            {/* iPad 横屏的面板占住左侧一列：地图居中、调整视野时按剩下的宽度算（列表、工具栏同列，见 getMapSafeInsets） */}
+            {columnCovered && <span data-map-occluder="" data-side="left" aria-hidden="true" style={{ position: 'absolute', top: 0, height: 1,
+                left: tablet.toolbar.left, width: tablet.toolbar.right - tablet.toolbar.left, pointerEvents: 'none' }} />}
             {/* 小伙伴按手机底栏走位（companion.css 也只在窄屏显示）：iPad 的工具栏不满宽，不渲染 */}
             {layout.narrow && !chrome.tablet && mapReady && !chrome.connecting && (!nativeChrome || chrome.showing)
                 && props.companion && !pickerMode && !selectedPlace && !addMode && !openSheetId && !mobileMoreOpen && !nativeOverlayActive && (
@@ -2728,7 +2757,7 @@ export default function MapUI(props) {
             )}
 
             {addMode && !pickerMode && <Notice title={t('map:ui.addPlaceHint')} tone="warning"
-                style={isNarrow ? undefined : { top: 64, width: 'min(560px, calc(100% - 140px))' }} />}
+                style={isNarrow ? noticeBesideButtons(buttonsRect) : { top: 64, width: 'min(560px, calc(100% - 140px))' }} />}
             {pickerMode && (
                 <Notice title={pickerTitle || (isPosterPicker ? t('map:ui.picker.posterTitle', { count: normalizedPickedPlaces.length }) : t('map:ui.picker.dinnerTitle'))} tone="warning"
                     style={isNarrow ? undefined : { top: 64, width: 'min(560px, calc(100% - 140px))' }}>
@@ -2971,7 +3000,7 @@ export default function MapUI(props) {
             )}
 
             {/* 按住民筛选的筛选条：窄屏在定位按钮左侧同一行（地点卡片、列表打开时让位），宽屏在底部居中。点按打开 / 收起列表，× 退出筛选 */}
-            {userFilter && !pickerMode && !addingPos && !(isNarrow && (selectedPlace || userPlacesOpen)) && !(compactSearch && searchExpanded) && (
+            {userFilter && !pickerMode && !addingPos && !(isNarrow && (selectedPlace || userPlacesOpen)) && !columnPanelOpen && !(compactSearch && searchExpanded) && (
                 <div
                     className="fm-glass"
                     data-map-occluder=""
@@ -3727,7 +3756,7 @@ export default function MapUI(props) {
                     getMapCenter={props.getMapCenter}
                     onPickCenter={props.onPickListCenter}
                     sideToolbar={tablet?.side ? tablet.toolbar : null}
-                    hidden={!listShown}
+                    hidden={!listShown || columnCovered}
                     intro={listIntro}
                     onOpenPlace={(placeId) => props.onFocusPlaceFromList?.(placeId)}
                     insets={{

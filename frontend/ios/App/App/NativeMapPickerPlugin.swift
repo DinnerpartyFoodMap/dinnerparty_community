@@ -480,7 +480,7 @@ struct NativeMapPickerView: View {
         model.searchVisible && !resultsHidden && !model.entries.isEmpty
     }
 
-    /// 保持搜索框与地图的视图身份，旋转或分屏时仅改变对齐方式。iPad 的定位钮始终在地图右下角。
+    /// 保持搜索框与地图的视图身份，旋转或分屏时仅改变对齐方式。iPad 的定位钮在右上角的关闭钮下方。
     private func controls(_ layout: NativeMapLayout, height: CGFloat) -> some View {
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
         let inset = layout.isPad ? layout.edgeInset : FM.Space.s4
@@ -507,9 +507,10 @@ struct NativeMapPickerView: View {
             }
             .frame(maxWidth: layout.isPad ? layout.panelWidth : .infinity)
             .frame(maxWidth: .infinity, alignment: layout.isSide ? .leading : .center)
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if layout.isPad { locateButton }
+            // 与主地图一致停在右上角：接在标题栏下面，标题栏因大字号变高时跟着下移
+            .overlay(alignment: .topTrailing) {
+                if layout.isPad { locateButton }
+            }
         }
         .padding(.horizontal, inset)
         .padding(.bottom, bottom)

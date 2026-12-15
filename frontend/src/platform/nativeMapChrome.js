@@ -395,9 +395,12 @@ const finiteRect = (slot) => {
     return { left: x, top: y, right: x + width, bottom: y + height };
 };
 
+const TABLET_TOUR_SLOTS = ['toolbar', 'drawer', 'tour'];
+
 /**
  * 原生布局里的操作指引状态（WebView 视口 CSS 像素，与 getBoundingClientRect 同一坐标系）。原生控件收起或没有指引时为 null。
  * rect：当前目标（"tour" slot，可能还没回传）；chrome：所有原生控件的外框，说明卡片要避开（原生控件画在网页之上）；
+ * iPad 的按钮组在右上角、工具栏在底部，合成一个外框会占满整个窗口，只避开工具栏和目标；
  * drawerOpen：更多功能已展开（练习上滑成功）。
  */
 export function readTourLayout(layout) {
@@ -408,6 +411,7 @@ export function readTourLayout(layout) {
     for (const slot of Array.isArray(layout.slots) ? layout.slots : []) {
         // 菜单面板指引期间不显示，它的位置可能是旧的
         if (!slot || slot.id === 'panel' || slot.id === 'searchField' || slot.id === 'searchResults') continue;
+        if (layout.tablet && !TABLET_TOUR_SLOTS.includes(slot.id)) continue;
         const box = finiteRect(slot);
         if (!box) continue;
         if (slot.id === 'tour') rect = box;
@@ -437,13 +441,15 @@ export function readFloatingRect(layout, ids) {
 }
 
 // Swift 已按窗口和安全区确定卡片停靠位置。列表和地图避让使用实测尺寸，不在网页重复断点。
+// floating：右上角按钮组的外框。按钮暂时隐藏（搜索、网页浮层）时占位仍有效，展会入口和公告不跳动。
 export function readTabletLayout(layout) {
     // 弹出距离菜单时原生按钮暂时收起，工具栏占位仍然有效，保持列表和菜单锚点不动。
     if (!layout?.tablet || !Array.isArray(layout.slots)) return null;
     const toolbar = finiteRect(layout.slots.find(slot => slot?.id === 'toolbar'));
     if (!toolbar) return null;
     const card = layout.showing ? finiteRect(layout.slots.find(slot => slot?.id === 'card')) : null;
-    return { side: layout.tablet.side === true, toolbar, card };
+    const floating = finiteRect(layout.slots.find(slot => slot?.id === 'floating'));
+    return { side: layout.tablet.side === true, toolbar, card, floating };
 }
 
 export function readSearchResultsTop(layout) {

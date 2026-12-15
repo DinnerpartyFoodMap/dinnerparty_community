@@ -112,6 +112,7 @@ export default function MapView({
     onboardingRequestId = 0,
     exhibition = null,
     exhibitionOpen = false,
+    onButtonsRectChange,
     onCloseExhibition,
     routeSearch = '',
     pickerMode = false,
@@ -2792,6 +2793,7 @@ export default function MapView({
                 onboardingRequestId={onboardingRequestId}
                 exhibition={exhibition}
                 exhibitionOpen={exhibitionOpen}
+                onButtonsRectChange={onButtonsRectChange}
                 onCloseExhibition={onCloseExhibition}
                 pickerMode={pickerMode}
                 pickerContext={pickerContext}

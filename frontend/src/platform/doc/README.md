@@ -49,6 +49,7 @@ flowchart TD
 - `nativeMapChrome.js` 协议 v17：iOS 18 起都由原生控件接管，capabilities 不再上报 `supportsGlass`；`useMapChrome` 把住民的「原生玻璃按钮」偏好作为 `glass` 随状态下发，原生在 iOS 26 且为真时画 Liquid Glass，否则用不透明材质。偏好不再决定是否接管。
 - 协议 v19（2026-11-20）：面板白名单加 `rating` / `checkIn`（店卡的评价与打卡）；分组样式加 `stat` / `note` / `bars` / `grid` / `photos` / `input`（`input` 带 `field`，原生输入经 sheet 事件 `type: 'input'` 回传 `rowId` 与 `text`，截断到 `NATIVE_SHEET_INPUT_LIMIT`），行加 `value`（0–1）与 `selected`，语气加 `success`，面板 `locked` 时原生不关闭。快照由 `places/ratingChromeSheet.js`、`places/checkInChromeSheet.js` 生成。
 - 仍是 v19（2026-12-15）：语气加 `info`（原生 `FM.info` / `FM.infoText`，旧版原生不认时按无语气画灰底）；`note` 提示块的行标题上限放宽到 200 字（其余行仍是 60，网页 `NOTE_TITLE_LIMIT` 与 Swift `parseRows(titleLimit:)` 相同），用来放功能的首次说明（`places/filterChromeSheet.js` 的 `intro`）。
+- iPad 布局（窗口至少 600pt）的布局事件带 `tablet: { side }` 和 `floating` 槽位，即右上角按钮组的外框（仍是 v19，iPhone 和旧版原生不带）。按钮组因搜索或网页浮层收起时占位照常回传，`readTabletLayout` 据此给出 `floating`，展会入口、公告和图钉避让都用它。iPad 上 `readTourLayout` 的 `chrome` 只算工具栏、更多功能和目标按钮。
 - 布局事件带 `drawer: { open, dragging, height }`（2026-11-20，仍是 v18，旧版原生不带时当作收起）：`open` 表示更多功能已展开，`dragging` 表示手指正在拖工具栏，`height` 是展开后工具栏上沿升高的 CSS 像素。开始拖动、展开或收起时，原生在下一轮主循环立即回传，不走 60ms 防抖；松手时的拖动结束和展开合并成一次发送。`readDrawerLayout` 负责清洗，`useMapChrome` 把结果作为 `drawerMotion` 交给底栏小伙伴起飞（见 [小伙伴](../../companion/doc/README.md#底栏状态)）。`readFloatingRect` 从布局的 slot 里取右侧浮动按钮组（列表 / 筛选 / 定位）的外框，`useMapChrome` 作为 `floatingRect` 交给底栏小伙伴攀爬；更多功能展开或拖动时按钮随抽屉上移，这时不更新。
 
 ## iOS 返回手势热区（2026-11-05）

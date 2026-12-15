@@ -6,7 +6,7 @@ import ExhibitionSpread from './ExhibitionSpread';
 import Button from '../components/primitives/Button';
 import MarqueeText from '../components/primitives/MarqueeText';
 import Markdown from '../components/markdown/Markdown';
-import { getExhibitionTop } from './exhibitionLayout';
+import { exhibitionHome, getExhibitionTop } from './exhibitionLayout';
 import { exhibitionRandomOrigin } from './exhibition';
 import { getPlatform } from '../platform/env';
 import { useLayoutPolicy } from '../motion/MotionProvider';
@@ -14,12 +14,12 @@ import { t } from '../i18n/index.js';
 import './exhibition-stack.css';
 
 // Keep the entry 30px below the map's top edge when no notice overlaps it.
-const HOME_TOP = 30;
+const HOME = Object.freeze({ top: 30, right: 12, width: 88 });
 
-/** 地图右上角（宽屏右下角）的展会入口；面板由地图（MapUI）渲染，iOS 原生控件接管时为原生面板。 */
-export default function MapExhibition({ exhibition, exhibitions = [], open = false, selectedId = null, onOpen, onSwitch, noticeRef, noticeVisible, noticeTop, backendUrl }) {
+/** 地图右上角（宽屏右下角，iPad 在右上角按钮组 buttons 的正下方）的展会入口；面板由地图（MapUI）渲染，iOS 原生控件接管时为原生面板。 */
+export default function MapExhibition({ exhibition, exhibitions = [], open = false, selectedId = null, onOpen, onSwitch, noticeRef, noticeVisible, noticeTop, buttons = null, backendUrl }) {
     const narrow = useLayoutPolicy().narrow || getPlatform() === 'ios';
-    const [top, setTop] = useState(HOME_TOP);
+    const [home, setHome] = useState(HOME);
     const entryRef = useRef(null);
     const stackRef = useRef(null);
     const [expanded, setExpanded] = useState(false);
@@ -61,9 +61,13 @@ export default function MapExhibition({ exhibition, exhibitions = [], open = fal
         const notice = noticeVisible ? noticeRef?.current : null;
         const update = () => {
             const rect = entry.getBoundingClientRect();
-            const parentTop = parent?.getBoundingClientRect().top || 0;
-            const homeRect = { left: rect.left, right: rect.right, top: parentTop + HOME_TOP, bottom: parentTop + HOME_TOP + rect.height };
-            setTop(getExhibitionTop(homeRect, notice?.getBoundingClientRect(), parentTop));
+            const parentRect = parent?.getBoundingClientRect();
+            const parentTop = parentRect?.top || 0;
+            const next = exhibitionHome(buttons, parentRect, HOME);
+            const right = (parentRect?.right ?? window.innerWidth) - next.right;
+            const homeRect = { left: right - next.width, right, top: parentTop + next.top, bottom: parentTop + next.top + rect.height };
+            next.top = getExhibitionTop(homeRect, notice?.getBoundingClientRect(), parentTop);
+            setHome(prev => (prev.top === next.top && prev.right === next.right && prev.width === next.width ? prev : next));
         };
         update();
         const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
@@ -77,11 +81,11 @@ export default function MapExhibition({ exhibition, exhibitions = [], open = fal
             window.removeEventListener('resize', update);
             window.visualViewport?.removeEventListener('resize', update);
         };
-    }, [exhibition, noticeVisible, noticeRef, noticeTop, narrow]);
+    }, [exhibition, noticeVisible, noticeRef, noticeTop, narrow, buttons]);
 
     return <>
-        {exhibition && <div ref={stackRef} data-native-cluster-occluder="" className="fm-exhibition-stack" style={{ position: 'absolute', ...(narrow ? { top } : { bottom: 42 }),
-            right: 12, zIndex: 1650, width: 88, visibility: spreadOrigin ? 'hidden' : undefined }}>
+        {exhibition && <div ref={stackRef} data-native-cluster-occluder="" className="fm-exhibition-stack" data-centered={narrow && buttons ? '' : undefined}
+            style={{ position: 'absolute', ...(narrow ? home : { bottom: 42, right: HOME.right, width: HOME.width }), zIndex: 1650, visibility: spreadOrigin ? 'hidden' : undefined }}>
             <button ref={entryRef} data-exhibition-entry type="button" onClick={() => multiple ? expand() : onOpen?.(exhibition)}
                 aria-label={multiple ? t('map:exhibition.count', { count: exhibitions.length }) : t('map:exhibition.open', { name: exhibition.name })}
                 aria-haspopup={multiple ? undefined : 'dialog'} aria-expanded={multiple ? expanded : open}
