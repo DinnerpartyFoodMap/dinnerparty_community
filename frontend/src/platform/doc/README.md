@@ -81,4 +81,5 @@ Swift 的 `NativeBackGestureRegion` 统一两档，`UIPanGestureRecognizer` 在 
 
 - 管理后台：`NativeAdminPlugin.swift` 与 `src/admin/nativeAdminController.js`。按管理员等级列出面板，用户 / 普通用户 / 地点申请 / 口味分类 / QQ 白名单 / 公告 / 展会 / 兑换码 / 反馈 / 审计均为原生页面；请求、权限与表单校验仍在网页。会话见 `src/platform/nativeAdmin.js`，失败回退网页后台。
 - 原生日记提供快速创建、日历、详情、生成、核对、未完成、私人图片、公开页与分享设置。网页处理草稿、生成和公开请求，使用 `update` 推送生成进度。地图选点和分享画布使用网页工具页，原生打不开时使用网页工作区。 [原生日记控制器](../../journey/nativeJourneyController.js)
+- 两边的原生事件都走 `nativePageEvents.js`（2026-12-15）：一条队列按到达顺序处理，按钮和表单按页面层级登记，这一级保留上一版。用户返回或换筛选后，前面还在读的 GET 中止、页面作废；写请求照常做完。建页失败时撤销这次登记，原生还显示着的旧页面照样能用。失效的按钮提示「页面刚刚更新过」，失效的表单报错并保留已填内容。测试 `test-native-page-events.mjs`（`test:native-panels`）。
 - 两者共用 `NativePageModel` / `NativePageView` 与 `NativeGlassComponents.swift`，真机检查见 native/doc。

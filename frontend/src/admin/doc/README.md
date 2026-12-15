@@ -32,9 +32,9 @@ flowchart LR
 
 ## iOS 原生管理后台（2026-10-30）
 
-iOS App 的管理后台由 SwiftUI 呈现（[NativeAdminPlugin.swift](../../../ios/App/App/NativeAdminPlugin.swift)），共用声明式页面引擎 `NativePageEngine.swift`。网页按管理员等级构建 dashboard 与各面板页面模型，原生只渲染 rows / form / calendar / images 并回传动作、筛选与表单值；账号请求、权限与校验仍在网页（[nativeAdminController.js](../nativeAdminController.js)、[nativeAdmin.js](../../platform/nativeAdmin.js)）。
+iOS App 的管理后台由 SwiftUI 呈现（[NativeAdminPlugin.swift](../../../ios/App/App/NativeAdminPlugin.swift)），共用声明式页面引擎 `NativePageEngine.swift`。网页按管理员等级构建 dashboard 与各面板页面模型，原生只渲染 rows / form / calendar / images 并回传动作、筛选与表单值；账号请求、权限与校验仍在网页（[nativeAdminController.js](../nativeAdminController.js)、[nativeAdmin.js](../../platform/nativeAdmin.js)）。事件与日记共用 [nativePageEvents.js](../../platform/nativePageEvents.js)：按到达顺序处理，页面加载失败或加载途中返回，上一页的按钮仍可用，迟到的页面不会再推出来（2026-12-15）。
 
-覆盖面板：用户、普通用户、地点申请（含 AI 初筛原因与图片；住民评论被初筛拦下的“评论复核”按地点、作者、评论内容逐项列出）、展会场馆、口味分类、QQ 白名单、公告、展会（含图标上传）、住民反馈、操作日志。展会场馆的选点：原生页面引擎没有地图，「在地图上定位」先关闭原生后台，网页打开全屏选点（`NativeAdminHost.jsx`），存好后带着结果重新打开并直接进入场馆页（`NativeAdmin.open` 的 `page`），做法同地点表单的「在地图上修改位置」；旧安装包的原生插件不认 `page`，会停在后台首页。皮肤兑换码不在 iOS 后台出现（App 内不提兑换码），在网页后台生成。首页顶部是与住民主页相同的个人信息框；各页的刷新在导航栏右侧；用户与地点申请的详情按字段分开；口味分类在列表里直接勾选并实时保存；白名单与公告的输入框直接在页面里，白名单记录左滑删除；当前生效公告用网页 `Notice` 组件渲染的 HTML 显示。原生不可用或请求失败时回退网页 `AdminDashboard`。桥接测试纳入 `test:native-panels`；场馆选点的网页一侧另有浏览器回归 `backend/tests/venues/test_venues_native_admin_ui.js`（原生插件与选点地图用替身）；真机验收见 [原生文档](../../../native/doc/README.md)。
+覆盖面板：用户、普通用户、地点申请（含 AI 初筛原因与图片；住民评论被初筛拦下的“评论复核”按地点、作者、评论内容逐项列出）、展会场馆、口味分类、QQ 白名单、公告、展会（含图标上传）、住民反馈、操作日志。展会场馆的选点：原生页面引擎没有地图，「在地图上定位」先关闭原生后台，网页打开全屏选点（`NativeAdminHost.jsx`），存好后带着结果重新打开并直接进入场馆页（`NativeAdmin.open` 的 `page`），做法同地点表单的「在地图上修改位置」；旧安装包的原生插件不认 `page`，会停在后台首页。皮肤兑换码不在 iOS 后台出现（App 内不提兑换码），在网页后台生成。后台是从右侧推入的整页（铺满屏幕，左边缘侧滑关闭）。带搜索的页面（如用户）搜索框是列表第一行，不用系统 `.searchable`：iOS 26 把它放进底部工具栏，侧滑返回到一半取消后不再出现。首页顶部是与住民主页相同的个人信息框；各页的刷新在导航栏右侧；用户与地点申请的详情按字段分开；口味分类在列表里直接勾选并实时保存；白名单与公告的输入框直接在页面里，白名单记录左滑删除；当前生效公告用网页 `Notice` 组件渲染的 HTML 显示。原生不可用或请求失败时回退网页 `AdminDashboard`。桥接测试纳入 `test:native-panels`；场馆选点的网页一侧另有浏览器回归 `backend/tests/venues/test_venues_native_admin_ui.js`（原生插件与选点地图用替身）；真机验收见 [原生文档](../../../native/doc/README.md)。
 
 ## 标签管理（2026-11-30）
 

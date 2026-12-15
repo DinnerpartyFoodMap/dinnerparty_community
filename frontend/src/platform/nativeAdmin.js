@@ -1,5 +1,6 @@
 // iOS 原生管理后台（NativeAdminPlugin.swift）的网页侧会话。
 // 网页下发 dashboard 页面模型；原生把动作 / 筛选 / 表单值 / 图片请求发回，网页执行后按 requestId 回传新页面。
+// seq 在发出回执时才编号：控制器按到达顺序处理事件，先处理完的先编号，原生只丢比已显示页面更早的页面。
 export const ADMIN_ACTIONS = Object.freeze(['close']);
 const EVENTS = ['action', 'filter', 'submit', 'back'];
 let sequence = 0;
@@ -41,7 +42,6 @@ export function createNativeAdminSession(plugin, snapshot, { onEvent, onLoadImag
         if (stopped || !event || event.id !== id) return;
         const requestId = clip(event.requestId, 64);
         if (!requestId) return;
-        const seq = ++sequenceNo;
         let result;
         try {
             if (event.type === 'loadImage') {
@@ -55,7 +55,7 @@ export function createNativeAdminSession(plugin, snapshot, { onEvent, onLoadImag
         } catch (error) {
             result = { error: error?.message || '' };
         }
-        await respond(requestId, result || {}, seq);
+        await respond(requestId, result || {}, ++sequenceNo);
         if (result?.close) {
             closingForNavigation = true;
             try { await plugin.close?.({ id }); } catch { /* 已关闭 */ }

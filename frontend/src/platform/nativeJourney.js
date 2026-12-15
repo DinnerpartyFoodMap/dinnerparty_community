@@ -1,6 +1,7 @@
 // iOS 原生日记 · 同好（NativeJourneyPlugin.swift）的网页侧会话。
 // 网页构建页面模型并执行请求；原生回传动作 / 筛选 / 表单值 / 自绘页面操作（custom）/ 图片请求，网页按 requestId 回传新页面。
 // 生成任务的进度由网页通过 update 主动推送到原生。
+// seq 在发出回执或推送时才编号：控制器按到达顺序处理事件，先处理完的先编号，原生只丢比已显示页面更早的页面。
 export const JOURNEY_ACTIONS = Object.freeze(['close']);
 const EVENTS = ['action', 'filter', 'submit', 'back', 'custom'];
 let sequence = 0;
@@ -30,7 +31,7 @@ export function createNativeJourneySession(plugin, snapshot, { onEvent, onLoadIm
             message: String(result?.message || '').slice(0, 240),
             error: String(result?.error || '').slice(0, 240)
         };
-        // 只同步内容的回执（自绘页面输入时防丢）：原生收到后不改页面、不结束加载
+        // 只同步内容（自绘页面输入时防丢），或用户已经离开那一页：原生只显示提示，不改页面、不结束加载
         if (result?.silent) payload.silent = true;
         if (result?.page && typeof result.page === 'object') payload.page = result.page;
         if (result?.form && typeof result.form === 'object') payload.form = result.form;
@@ -43,7 +44,6 @@ export function createNativeJourneySession(plugin, snapshot, { onEvent, onLoadIm
         if (stopped || !event || event.id !== id) return;
         const requestId = clip(event.requestId, 64);
         if (!requestId) return;
-        const seq = ++sequenceNo;
         let result;
         try {
             if (event.type === 'loadImage') {
@@ -57,7 +57,7 @@ export function createNativeJourneySession(plugin, snapshot, { onEvent, onLoadIm
         } catch (error) {
             result = { error: error?.message || '' };
         }
-        await respond(requestId, result || {}, seq);
+        await respond(requestId, result || {}, ++sequenceNo);
         if (result?.close) {
             closingForNavigation = true;
             try { await plugin.close?.({ id }); } catch { /* 已关闭 */ }

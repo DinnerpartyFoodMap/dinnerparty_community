@@ -7,6 +7,7 @@ import { TASTE_AXES, axisLabel } from '../profile/tasteAxes.js';
 import { TAG_STATUS_TABS, decisionsFor, previewText, tagSubtitle, tagTabTitle } from './adminTagsModel.js';
 import { tasteAxesStatusLines } from './tasteAxesStatus.js';
 import { nativePageLabels } from '../platform/nativePageLabels.js';
+import { createNativePageEvents } from '../platform/nativePageEvents.js';
 import { sfSymbol } from '../platform/iconRegistry.js';
 import { announcePublicUpdate } from '../platform/polling.js';
 import { resolveAvatarUrl } from '../auth/avatarUrl.js';
@@ -109,16 +110,20 @@ function detailLines(value) {
 // onPickVenue(venue)：展会场馆「在地图上定位」。原生页先关闭，网页打开全屏选点，选完由宿主带着结果重新打开到场馆页（NativeAdminHost.jsx）
 export function createNativeAdminController({ backendUrl, token, user, onRequireAuth, onOpenPlace, onPickVenue }) {
   const level = user?.admin_level || null;
-  const actions = new Map();
-  const forms = new Map();
   const states = new Map();
-  let actionSeq = 0;
-  let formSeq = 0;
   let section = null;
+  // 当前面板和按钮表只在这条队列里按事件到达顺序改：首页是第 0 级，各管理项是第 1 级（见 nativePageEvents.js）
+  const events = createNativePageEvents({
+    level: () => (section ? 1 : 0),
+    save: () => section,
+    restore: (saved) => { section = saved; }
+  });
 
-  async function api(path, options = {}) {
+  // 建页面的读请求在用户已经返回或换了筛选时中止；keep：读完还要接着写的不中止
+  async function api(path, { keep = false, ...options } = {}) {
     const headers = { ...(options.body && !(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...options.headers };
-    const res = await fetch(`${backendUrl}${path}`, { ...options, headers });
+    const signal = keep || options.method ? undefined : events.signal;
+    const res = await fetch(`${backendUrl}${path}`, { signal, ...options, headers });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       if (res.status === 401) onRequireAuth?.();
@@ -128,8 +133,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
   }
 
   function action(title, run, options = {}) {
-    const id = `a${++actionSeq}`;
-    actions.set(id, run);
+    const id = events.register('a', run);
     const result = { id, title, tone: options.tone || '' };
     if (options.confirm) result.confirm = options.confirm;
     // 打开下一级页面：原生立即推入占位页，不等请求
@@ -138,8 +142,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
   }
 
   function registerForm({ title = '', message = '', fields, submitTitle, openTitle = '', actions: formActions = [], handler }) {
-    const id = `f${++formSeq}`;
-    forms.set(id, handler);
+    const id = events.register('f', handler);
     return {
       id,
       title,
@@ -154,8 +157,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
   }
 
   function formAction(title, build, options = {}) {
-    const id = `a${++actionSeq}`;
-    actions.set(id, async () => ({ form: build() }));
+    const id = events.register('a', async () => ({ form: build() }));
     const result = { id, title };
     // 打开表单页：原生先推入占位页，表单到了原地换上
     if (options.push) result.push = true;
@@ -173,9 +175,8 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
   }
 
   function dashboardPage() {
-    actions.clear();
-    forms.clear();
     section = null;
+    events.begin();
     const sections = sectionPermissions(level);
     const rows = sections.map((id) => {
       const title = SECTION_TITLES[id]();
@@ -269,7 +270,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
 
   // ---- 用户 ----
   async function loadUsers() {
-    actions.clear(); forms.clear();
+    events.begin();
     const state = stateFor('users');
     const users = await api('/admin/users');
     const filtered = (users || []).filter((u) => searchMatch(state.search, u.id, u.username, u.qq));
@@ -375,7 +376,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
 
   // ---- 普通用户 ----
   async function loadGeneralUsers() {
-    actions.clear(); forms.clear();
+    events.begin();
     const state = stateFor('generalUsers');
     const users = await api('/admin/general-users');
     const filtered = (users || []).filter((u) => searchMatch(state.search, u.id, u.username, u.qq));
@@ -428,7 +429,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
 
   // ---- 地点申请 ----
   async function loadPlaces() {
-    actions.clear(); forms.clear();
+    events.begin();
     const state = stateFor('places');
     const requests = await api('/place-requests');
     const pending = (requests || []).filter((r) => r && r.status === 'pending');
@@ -531,7 +532,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
 
   // ---- 口味分类 ----
   async function loadTasteAxes() {
-    actions.clear(); forms.clear();
+    events.begin();
     const state = stateFor('tasteAxes');
     if (!state.tab) state.tab = 'unknown';
     const query = new URLSearchParams({ filter: state.tab, page: String(state.page || 1) });
@@ -598,7 +599,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
 
   // ---- 标签管理（manage_tags；按词查店、新增标签只在网页后台） ----
   async function loadTags() {
-    actions.clear(); forms.clear();
+    events.begin();
     const state = stateFor('tags');
     if (!TAG_STATUS_TABS.includes(state.tab)) state.tab = 'pending';
     const query = new URLSearchParams({ status: state.tab, page: String(state.page || 1) });
@@ -637,7 +638,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
       submitTitle: t('admin:tags.action.merge'),
       handler: async (values) => {
         const name = String(values.target || '').trim();
-        const found = name ? await api(`/admin/tags?${new URLSearchParams({ status: 'public', q: name })}`) : null;
+        const found = name ? await api(`/admin/tags?${new URLSearchParams({ status: 'public', q: name })}`, { keep: true }) : null;
         const target = (found?.items || []).find((row) => row.name.toLowerCase() === name.toLowerCase());
         if (!target) return { error: t('admin:tags.mergeTargetMissing') };
         const result = await api(decisionUrl(item), { method: 'POST', body: JSON.stringify({ status: 'merged', target_id: target.id, keep_as_term: values.keep !== 'no' }) });
@@ -699,7 +700,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
 
   // ---- QQ 白名单 ----
   async function loadQQWhitelist() {
-    actions.clear(); forms.clear();
+    events.begin();
     const state = stateFor('qqWhitelist');
     const entries = await api('/admin/qq-whitelist');
     const filtered = (entries || []).filter((entry) => searchMatch(state.search, entry.qq, entry.id));
@@ -752,7 +753,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
 
   // ---- 公告 ----
   async function loadNotices() {
-    actions.clear(); forms.clear();
+    events.begin();
     const notices = await api('/admin/notices');
     const current = (notices || []).find((item) => item && item.is_active) || null;
     const colorOptions = NOTICE_COLOR_OPTIONS.map((option) => ({ id: option.key, title: option.label, color: option.backgroundColor }));
@@ -822,7 +823,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
 
   // ---- 展会 ----
   async function loadExhibitions() {
-    actions.clear(); forms.clear();
+    events.begin();
     const data = await api('/admin/exhibitions');
     const exhibitions = data.exhibitions || [];
     const exhibitionForm = (item) => registerForm({
@@ -893,7 +894,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
   // ---- 展会场馆 ----
   // 原生页面引擎没有地图选点：「在地图上定位」关闭原生后台，交给网页全屏选点，选完重新打开到这一页（与地点表单改位置相同）
   async function loadVenues({ message = '', error = '' } = {}) {
-    actions.clear(); forms.clear();
+    events.begin();
     const data = await api('/admin/venues');
     const rows = (data.pending || []).map((item) => {
       const venue = { id: item.id, label: item.label, city: item.city || '' };
@@ -924,7 +925,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
 
   // ---- 反馈 ----
   async function loadFeedback() {
-    actions.clear(); forms.clear();
+    events.begin();
     const state = stateFor('feedback');
     if (!state.tab) state.tab = 'open';
     const query = new URLSearchParams({ status: state.tab, page: String(state.page || 1), pageSize: '20' });
@@ -971,7 +972,7 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
 
   // ---- 审计 ----
   async function loadAudit() {
-    actions.clear(); forms.clear();
+    events.begin();
     const logs = await api('/admin/audit');
     const rows = (logs || []).map((log) => ({
       id: String(log.id),
@@ -988,14 +989,20 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
   }
 
   // ---- 事件入口 ----
-  async function handle(type, payload = {}) {
+  // 原生事件按到达顺序一件件处理；图片请求不改页面，不排队
+  function handle(type, payload = {}) {
+    return events.handle(type, () => handleNow(type, payload));
+  }
+
+  async function handleNow(type, payload) {
     try {
       if (type === 'back') {
         return { page: dashboardPage() };
       }
       if (type === 'action') {
-        const run = actions.get(payload.actionId);
-        if (!run) return { error: t('admin:common.error.noPanelAccess') };
+        const run = events.find(payload.actionId);
+        // 兜底：按钮属于原生已经退出的层级，或这一级已经换过两版页面。只提示，不动页面
+        if (!run) return { message: t('common:error.pageRefreshed') };
         return await run(payload) || {};
       }
       if (type === 'filter') {
@@ -1011,12 +1018,14 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
         return { page: await load(section) };
       }
       if (type === 'submit') {
-        const run = forms.get(payload.formId);
-        if (!run) return { error: t('admin:common.error.noPanelAccess') };
+        const run = events.find(payload.formId);
+        // 兜底：表单已经失效（同上）。回错误，原生保留表单和已填的内容
+        if (!run) return { error: t('common:error.formExpired') };
         return await run(payload.values || {}) || {};
       }
       return {};
     } catch (error) {
+      if (error?.name === 'AbortError') throw error;
       return { error: error?.message || t('admin:common.error.loadFailedWithMessage', { message: '' }) };
     }
   }
@@ -1039,7 +1048,15 @@ export function createNativeAdminController({ backendUrl, token, user, onRequire
 
   return {
     dashboard: dashboardPage,
-    load,
+    /** 打开原生页之前直接载入某个管理项；读不到时仍停在首页 */
+    async load(id, options) {
+      try {
+        return await load(id, options);
+      } catch (error) {
+        section = null;
+        throw error;
+      }
+    },
     handle,
     loadImage
   };

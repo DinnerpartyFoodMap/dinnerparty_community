@@ -272,6 +272,131 @@ console.log('Native admin session tests passed.');
 
 console.log('Native admin controller smoke tests passed.');
 
+// 会话：seq 按发出的先后编号，先处理完的先编号
+{
+    const plugin = new FakePlugin();
+    let releaseSlow = null;
+    const session = createNativeAdminSession(plugin, {}, {
+        onEvent: (type, event) => (event.actionId === 'slow'
+            ? new Promise((resolve) => { releaseSlow = () => resolve({ page: { id: 'slow' } }); })
+            : Promise.resolve({ page: { id: event.actionId } })),
+        onLoadImage: async () => ({}), onClose: () => {}, onError: () => {}
+    });
+    const started = session.start();
+    await tick();
+    plugin.emit('adminEvent', { id: session.id, type: 'action', requestId: 'r1', actionId: 'slow' });
+    plugin.emit('adminEvent', { id: session.id, type: 'action', requestId: 'r2', actionId: 'fast' });
+    await tick();
+    releaseSlow();
+    await tick();
+    assert.deepEqual(plugin.responded.map((item) => [item.requestId, item.seq]), [['r2', 1], ['r1', 2]]);
+    plugin.openResolve({ id: session.id, action: 'close' });
+    await started;
+}
+
+// 控制器：事件排队；断网、慢网途中返回、快速换筛选之后，原生还显示着的页面上的按钮都还能用
+{
+    const originalFetch = globalThis.fetch;
+    const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+    const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; };
+    let offline = false;
+    let hold = null; // { match, promise, resolve }
+    const requests = [];
+    globalThis.fetch = async (url, options = {}) => {
+        const path = String(url).replace('https://api.example.com', '');
+        const line = `${options.method || 'GET'} ${path}`;
+        options.signal?.throwIfAborted();
+        if (offline) throw new TypeError('Load failed');
+        requests.push(line);
+        if (hold && line.includes(hold.match)) {
+            const { promise } = hold;
+            await new Promise((resolve, reject) => {
+                options.signal?.addEventListener('abort', () => reject(options.signal.reason));
+                promise.then(resolve);
+            });
+        }
+        if (path === '/admin/venues') return json({ pending: [{ id: 12, label: '会展中心', city: '上海', created_time: '2026-11-26 10:00:00' }] });
+        if (path === '/admin/venues/12/ignore') return json({ ignored: true });
+        if (path.startsWith('/admin/feedback?')) return json({ items: [{ id: 1, type: 'bug', status: 'open', content: path }], total: 1, pageSize: 20 });
+        if (path === '/admin/qq-whitelist') return json([]);
+        return json({}, 404);
+    };
+    try {
+        const admin = createNativeAdminController({ backendUrl: 'https://api.example.com', token: 't', user: { id: 9, admin_level: 'YUYUKO' } });
+        const open = (dashboard, id) => ({ actionId: dashboard.sections[0].rows.find((row) => row.id === id).actions[0].id });
+        const dashboard = admin.dashboard();
+
+        // 断网点开一项失败：首页的按钮照样能用，连着失败几次也一样
+        offline = true;
+        for (let i = 0; i < 3; i += 1) {
+            const failed = await admin.handle('action', open(dashboard, 'venues'));
+            assert.equal(failed.page, undefined);
+            assert.equal(failed.error, 'Load failed');
+        }
+        offline = false;
+        const venues = await admin.handle('action', open(dashboard, 'venues'));
+        assert.equal(venues.page.level, 1);
+
+        // 断网刷新失败：这一页的按钮照样能用
+        const ignore = venues.page.sections[0].rows[0].actions.at(-1).id;
+        offline = true;
+        for (let i = 0; i < 3; i += 1) assert.equal((await admin.handle('action', { actionId: venues.page.refresh })).error, 'Load failed');
+        offline = false;
+        assert.ok((await admin.handle('action', { actionId: ignore })).message);
+
+        // 返回首页的回执还没到，原生已经显示旧的首页，用户点了上面的按钮：返回不回页面，按钮有效
+        const [backed, tapped] = await Promise.all([admin.handle('back', { level: 0 }), admin.handle('action', open(dashboard, 'feedback'))]);
+        assert.deepEqual(backed, { silent: true });
+        assert.equal(tapped.page.level, 1);
+        assert.match(tapped.page.id, /^admin-feedback/);
+
+        // 慢网点开一项，没等到就返回：读取中止，不再把那一页推回来，也不挡住后面的操作
+        const home = (await admin.handle('back', { level: 0 })).page;
+        hold = { match: '/admin/venues', ...deferred() };
+        const slow = admin.handle('action', open(home, 'venues'));
+        await tick();
+        const [slowResult, homeResult, next] = await Promise.all([slow, admin.handle('back', { level: 0 }), admin.handle('action', open(home, 'qqWhitelist'))]);
+        assert.deepEqual(slowResult, { silent: true });
+        assert.deepEqual(homeResult, { silent: true });
+        assert.match(next.page.id, /^admin-qq-whitelist/);
+        hold = null;
+
+        // 写请求不中止：忽略场馆途中返回，照常写完，不再回页面
+        const again = await admin.handle('action', open((await admin.handle('back', { level: 0 })).page, 'venues'));
+        hold = { match: '/ignore', ...deferred() };
+        requests.length = 0;
+        const ignoring = admin.handle('action', { actionId: again.page.sections[0].rows[0].actions.at(-1).id });
+        await tick();
+        const leaving = admin.handle('back', { level: 0 });
+        await tick();
+        assert.deepEqual(requests, ['POST /admin/venues/12/ignore']);
+        hold.resolve();
+        hold = null;
+        assert.deepEqual(await ignoring, { silent: true });
+        const home2 = (await leaving).page;
+        assert.equal(home2.id, 'admin-dashboard');
+        assert.deepEqual(requests, ['POST /admin/venues/12/ignore'], 'the list is not reloaded for a page the user left');
+
+        // 快速换两次标签：只回最后一次的页面
+        const feedback = await admin.handle('action', open(home2, 'feedback'));
+        assert.equal(feedback.page.selectedTab, 'open');
+        const [firstTab, lastTab] = await Promise.all([
+            admin.handle('filter', { filterId: 'tabs', value: 'resolved' }),
+            admin.handle('filter', { filterId: 'tabs', value: 'all' })
+        ]);
+        assert.deepEqual(firstTab, { silent: true });
+        assert.equal(lastTab.page.selectedTab, 'all');
+
+        // 已经作废的按钮只提示，过期的表单报错并保留输入；都不再说「无权访问」
+        assert.deepEqual(await admin.handle('action', { actionId: 'a-stale' }), { message: '页面刚刚更新过，请再点一次' });
+        assert.deepEqual(await admin.handle('submit', { formId: 'f-stale', values: {} }), { error: '这一页已经过期，请返回后重新打开' });
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+}
+
+console.log('Native admin event queue tests passed.');
+
 // 场馆选点：城市名去掉行政区后缀再比；选点结果两种写法都认
 {
     const regions = [

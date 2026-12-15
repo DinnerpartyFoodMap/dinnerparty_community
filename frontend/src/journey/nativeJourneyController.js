@@ -7,6 +7,7 @@ import { buildPublicUrl } from '../platform/runtimeConfig.js';
 import { deleteLocalCompose, deleteLocalDraft, listLocalComposes, loadLocalDraft, saveLocalDraft } from '../platform/localDraftStore.js';
 import { getTokenUserId } from '../platform/credentialStore.js';
 import { nativePageLabels } from '../platform/nativePageLabels.js';
+import { createNativePageEvents } from '../platform/nativePageEvents.js';
 import { diaryReportPrefill } from '../feedback/feedbackTypes.js';
 import { ContentTranslation, diaryTexts, translateDiary } from '../translation/contentTranslation.js';
 import { fetchTranslation } from '../translation/translationApi.js';
@@ -122,25 +123,28 @@ export function createNativeJourneyController({
   onRequireAuth,
   onUpdate
 }) {
-  const actions = new Map();
-  const forms = new Map();
   const timers = new Map();
-  let actionSeq = 0;
-  let formSeq = 0;
   let stack = [];
   let composerCache = new Map();
   let review = null;
   let generation = new Map();
   let share = null;
-  // 自绘页面（图文生成、日历）当前的操作处理；每次构建页面时替换
-  let customHandler = null;
   let capabilities = null;
+  // 页面栈、按钮表和推送给原生的页面都只在这条队列里按事件到达顺序改（见 nativePageEvents.js）
+  const events = createNativePageEvents({
+    level: () => stack.length,
+    save: () => [...stack],
+    restore: (saved) => { stack = saved; }
+  });
   // 正在看的公开日记与它的「显示翻译」；原生动作 20 秒超时，所以译文由 onUpdate 推过去
   let publicDiary = null;
   const diaryTranslation = new ContentTranslation({
     request: (options) => fetchTranslation(backendUrl, { token, ...options }),
     onChange: () => {
-      if (publicDiary && stack[stack.length - 1]?.params === publicDiary.params) onUpdate?.(publicDiaryPage());
+      events.push(
+        () => (publicDiary && stack[stack.length - 1]?.params === publicDiary.params ? publicDiaryPage() : null),
+        onUpdate
+      ).catch(() => {});
     }
   });
   // 合并预览的顺序规则与支出选择（同一组日记之间保留）
@@ -148,13 +152,15 @@ export function createNativeJourneyController({
   const userId = getTokenUserId(token);
   const calendarState = { month: today().slice(0, 7), day: '', search: '', tab: '' };
 
-  async function api(path, options = {}) {
+  // 建页面的读请求在用户已经返回时中止；keep：读完还要接着写的，或者不在处理事件时读的，不中止
+  async function api(path, { keep = false, ...options } = {}) {
     const headers = {
       ...(options.body && !(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
       Authorization: `Bearer ${token}`,
       ...options.headers
     };
-    const res = await fetch(`${backendUrl}${path}`, { ...options, headers });
+    const signal = keep || options.method ? undefined : events.signal;
+    const res = await fetch(`${backendUrl}${path}`, { signal, ...options, headers });
     if (res.status === 204) return null;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -165,8 +171,7 @@ export function createNativeJourneyController({
   }
 
   function action(title, run, options = {}) {
-    const id = `a${++actionSeq}`;
-    actions.set(id, run);
+    const id = events.register('a', run);
     const result = { id, title, tone: options.tone || '', kind: options.kind || 'action' };
     if (options.confirm) result.confirm = options.confirm;
     // 打开下一级页面：原生立即推入占位页，不等请求
@@ -175,8 +180,7 @@ export function createNativeJourneyController({
   }
 
   function registerForm({ title = '', message = '', fields, submitTitle, openTitle = '', handler }) {
-    const id = `f${++formSeq}`;
-    forms.set(id, handler);
+    const id = events.register('f', handler);
     return {
       id,
       title,
@@ -190,8 +194,7 @@ export function createNativeJourneyController({
   }
 
   function formAction(title, build) {
-    const id = `a${++actionSeq}`;
-    actions.set(id, async () => ({ form: build() }));
+    const id = events.register('a', async () => ({ form: build() }));
     return { id, title, kind: 'action' };
   }
 
@@ -230,10 +233,13 @@ export function createNativeJourneyController({
     };
   }
 
+  /** 建当前这一级的新一版页面 */
   async function build(type, params = {}) {
-    actions.clear();
-    forms.clear();
-    customHandler = null;
+    events.begin();
+    return pageFor(type, params);
+  }
+
+  function pageFor(type, params) {
     switch (type) {
       case 'address': return addressPage(params);
       case 'merge': return mergePage(params);
@@ -270,20 +276,23 @@ export function createNativeJourneyController({
     clearTimers();
     if (Number.isInteger(level) && level >= 0) stack = stack.slice(0, level);
     else stack.pop();
-    if (!stack.length) return entryPage();
+    if (!stack.length) return build('entry');
     const top = stack[stack.length - 1];
     return build(top.type, top.params);
   }
 
   // ---- 入口 ----
-  async function entryPage() {
-    let material = 0;
-    let unfinished = 0;
+  async function entryCounts(options) {
     try {
-      const data = await api('/api/journeys/unfinished');
-      material = data?.material?.length || 0;
-      unfinished = data?.count || 0;
-    } catch (error) { /* 未完成计数失败不影响入口 */ }
+      const data = await api('/api/journeys/unfinished', options);
+      return { material: data?.material?.length || 0, unfinished: data?.count || 0 };
+    } catch (error) {
+      return { material: 0, unfinished: 0 }; // 未完成计数失败不影响入口
+    }
+  }
+
+  async function entryPage() {
+    const { material, unfinished } = await entryCounts();
     return entryPageWith(material, unfinished);
   }
 
@@ -352,6 +361,8 @@ export function createNativeJourneyController({
         state.job = data.job || null;
         state.structured = data.structured_draft || null;
       } catch (error) {
+        // 断网或读到一半用户返回：这份草稿还没读到，不能当成空白素材打开，下次再读
+        if (!error.status) throw error;
         state.closed = error.status === 410 ? error.message : '';
       }
       state.loaded = true;
@@ -394,7 +405,8 @@ export function createNativeJourneyController({
   // ---- 素材（原生自绘页面 NativeJourneyComposerView，按网页 JourneyComposer 的顺序与规则）----
   async function loadCapabilities() {
     if (!capabilities) {
-      try { capabilities = await api('/api/journeys/capabilities') || {}; } catch { capabilities = {}; }
+      // 没读到就先按没有 AI 处理，下次打开再读
+      try { capabilities = await api('/api/journeys/capabilities') || {}; } catch { return {}; }
     }
     return capabilities;
   }
@@ -475,7 +487,7 @@ export function createNativeJourneyController({
       ];
     }
 
-    customHandler = async (intent, values, payload) => {
+    events.register('c', async (intent, values, payload) => {
       applyComposerValues(state, values);
       switch (intent) {
         case 'sync':
@@ -535,7 +547,7 @@ export function createNativeJourneyController({
         default:
           return {};
       }
-    };
+    });
 
     return basePage('journey-composer', t('journey:common.feature.generate'), {
       custom: {
@@ -645,33 +657,42 @@ export function createNativeJourneyController({
 
   function startGenerationPoll(composeId, jobId, params) {
     if (timers.has(jobId)) return;
+    // 轮询也走队列；排到时这次定时已被清掉或换掉（离开了生成页）就不再动页面
+    const schedule = (delay) => {
+      const timer = setTimeout(() => {
+        events.push(() => (timers.get(jobId) === timer ? tick() : null), onUpdate).catch(() => {});
+      }, delay);
+      timers.set(jobId, timer);
+    };
     const tick = async () => {
+      const before = [...stack];
       try {
         const job = await api(`/api/journeys/jobs/${encodeURIComponent(jobId)}`);
         const state = generation.get(jobId) || { composeId, jobId };
         state.job = job;
         generation.set(jobId, state);
         if (job.status === 'queued' || job.status === 'running') {
-          timers.set(jobId, setTimeout(tick, 2000));
-          onUpdate?.(await generationPage(params));
-          return;
+          schedule(2000);
+          return await generationPage(params);
         }
         timers.delete(jobId);
-        if (job.status === 'ready' && job.draft_id) {
-          const page = await go('review', { draftId: job.draft_id, notice: job.output?.notice });
-          onUpdate?.(page);
-          return;
-        }
-        onUpdate?.(await generationPage(params));
+        if (job.status === 'ready' && job.draft_id) return await go('review', { draftId: job.draft_id, notice: job.output?.notice });
+        return await generationPage(params);
       } catch (error) {
+        stack = before; // 核对页没打开成，原生还在生成页
+        if (error.name === 'AbortError') {
+          // 用户刚好点了别的，让它先走；不是进度读取失败
+          schedule(2000);
+          return null;
+        }
         const state = generation.get(jobId) || { composeId, jobId };
         state.error = error.status === 404 ? t('journey:generation.jobMissing') : t('journey:generation.progressRetrying');
         generation.set(jobId, state);
-        timers.set(jobId, setTimeout(tick, 4000));
-        onUpdate?.(await generationPage(params));
+        schedule(4000);
+        return generationPage(params);
       }
     };
-    timers.set(jobId, setTimeout(tick, 0));
+    schedule(0);
   }
 
   async function generationPage(params) {
@@ -689,7 +710,7 @@ export function createNativeJourneyController({
     const buttons = [];
     if (status === 'failed') {
       buttons.push(action(t('journey:generation.regenerate'), async () => {
-        const compose = await api(`/api/journeys/compose-drafts/${encodeURIComponent(params.composeId)}`);
+        const compose = await api(`/api/journeys/compose-drafts/${encodeURIComponent(params.composeId)}`, { keep: true });
         const next = await api(`/api/journeys/compose-drafts/${encodeURIComponent(params.composeId)}/generate`, {
           method: 'POST',
           body: JSON.stringify({ compose_revision: compose.revision, request_id: newId(), text_only: false })
@@ -824,7 +845,7 @@ export function createNativeJourneyController({
       params.set('lat', String(center.lat));
       params.set('lng', String(center.lng));
     }
-    const res = await fetch(`${backendUrl}/api/places/search/fast?${params}`, { headers: { Authorization: `Bearer ${token}` } });
+    const res = await fetch(`${backendUrl}/api/places/search/fast?${params}`, { signal: events.signal, headers: { Authorization: `Bearer ${token}` } });
     if (!res.ok) throw new Error(t('journey:feedback.requestFailed', { status: res.status }));
     const data = await res.json();
     return Array.isArray(data) ? data : [];
@@ -1145,7 +1166,7 @@ export function createNativeJourneyController({
       ? { title: t('journey:calendar.searchEmpty'), hint: '' }
       : (day ? { title: t('journey:calendar.emptyDayTitle'), hint: '' } : { title: t('journey:calendar.emptyMonthTitle'), hint: t('journey:calendar.emptyMonthHint') });
 
-    customHandler = async (intent, values, payload) => {
+    events.register('c', async (intent, values, payload) => {
       switch (intent) {
         case 'month': {
           const delta = Number(payload?.delta) === -1 ? -1 : 1;
@@ -1204,7 +1225,7 @@ export function createNativeJourneyController({
         default:
           return {};
       }
-    };
+    });
 
     return basePage('journey-calendar', t('journey:common.feature.calendar'), {
       error,
@@ -1420,7 +1441,9 @@ export function createNativeJourneyController({
     buttons.push(action(t('journey:detail.deleteDiary'), async () => {
       await api(`/api/journeys/${encodeURIComponent(journey.id)}`, { method: 'DELETE', body: JSON.stringify({ base_revision: journey.revision }) });
       stack = stack.filter((item) => item.type !== 'detail');
-      return { page: await calendarPage(), message: t('journey:detail.deleted') };
+      // 从写日记一路进来的详情删掉后栈就空了：日历仍作为子页打开（第 0 级是入口，会被原生画进半屏面板）
+      const page = stack.length ? await calendarPage() : await resetTo('calendar', {});
+      return { page, message: t('journey:detail.deleted') };
     }, { tone: 'danger', confirm: { title: t('journey:detail.deleteDiary'), message: t('journey:detail.confirmDelete'), button: t('journey:detail.deleteDiary') } }));
     return basePage('journey-detail', t('journey:common.feature.diary'), {
       subtitle: formatRange(document.start_date, document.end_date),
@@ -1694,7 +1717,12 @@ export function createNativeJourneyController({
   }
 
   // ---- 事件入口 ----
-  async function handle(type, payload = {}) {
+  // 原生事件按到达顺序一件件处理；图片请求不改页面，不排队
+  function handle(type, payload = {}) {
+    return events.handle(type, () => handleNow(type, payload));
+  }
+
+  async function handleNow(type, payload) {
     try {
       if (type === 'back') {
         // 网页离开素材页时先存草稿；原生输入随时同步过来，这里把最新内容存到服务器
@@ -1721,16 +1749,19 @@ export function createNativeJourneyController({
             }
           }
         }
+        // 用户在原生退回后显示的旧页面上又操作了时，这里建的页面会作废（见 nativePageEvents.js），只留下层级
         return { page: await back(Number(payload.level)) };
       }
       if (type === 'custom') {
-        if (!customHandler) return {};
-        return await customHandler(String(payload.intent || ''), payload.values || {}, payload) || {};
+        const run = events.latest('c');
+        if (!run) return {};
+        return await run(String(payload.intent || ''), payload.values || {}, payload) || {};
       }
       if (type === 'action') {
-        const actionId = String(payload.actionId || '');
-        const run = actions.get(actionId);
-        if (!run) return { error: t('journey:feedback.requestFailed', { status: 400 }) };
+        const run = events.find(payload.actionId);
+        // 兜底：按钮属于原生已经退出的层级，或这一级已经换过两版页面。只提示，不动页面，
+        // 原生收起刚推入的加载页；新页面一到，再点就能用
+        if (!run) return { message: t('common:error.pageRefreshed') };
         return await run(payload) || {};
       }
       if (type === 'filter') {
@@ -1758,12 +1789,14 @@ export function createNativeJourneyController({
         return { page: await calendarPage() };
       }
       if (type === 'submit') {
-        const run = forms.get(String(payload.formId || ''));
-        if (!run) return { error: t('journey:feedback.requestFailed', { status: 400 }) };
+        const run = events.find(payload.formId);
+        // 兜底：表单已经失效（同上）。回错误，原生保留表单和已填的内容
+        if (!run) return { error: t('common:error.formExpired') };
         return await run(payload.values || {}) || {};
       }
       return {};
     } catch (error) {
+      if (error?.name === 'AbortError') throw error;
       return { error: error?.message || t('journey:feedback.requestFailed', { status: 500 }) };
     }
   }
@@ -1789,13 +1822,20 @@ export function createNativeJourneyController({
   }
 
   return {
-    start: entryPage,
+    start: () => events.exclusive(() => build('entry')),
     /** 立即可用的入口页（还没有未完成计数） */
     initialPage: () => entryPageWith(0, 0),
-    /** 读到计数后的入口页；用户已经离开入口时为 null */
-    async refreshEntry() {
-      const page = await entryPage();
-      return stack.length === 0 ? page : null;
+    /**
+     * 读到计数后的入口页，交给 send 推给原生；用户已经离开入口时不推，返回 null。
+     * 计数在队列外读，不挡住用户这时的点按；推送在队列里，排在用户已经点下的操作前后都不会错层
+     */
+    async refreshEntry(send) {
+      const { material, unfinished } = await entryCounts({ keep: true });
+      return events.push(() => {
+        if (stack.length) return null;
+        events.begin();
+        return entryPageWith(material, unfinished);
+      }, send);
     },
     handle,
     loadImage,

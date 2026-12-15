@@ -44,7 +44,6 @@ export default function useNativeJourney({
             try {
                 // 不等网络：先打开没有未完成计数的入口，计数读到后再推送（用户已经进了下一级就不推）
                 const page = controller.initialPage();
-                const entryPromise = controller.refreshEntry().catch(() => null);
                 const { registerPlugin } = await import('@capacitor/core');
                 if (cancelled) return;
                 session = createNativeJourneySession(registerPlugin('NativeJourney'), {
@@ -56,8 +55,8 @@ export default function useNativeJourney({
                     onError: () => { if (!cancelled) onUnavailable?.(); }
                 });
                 const started = session.start(page);
-                // open 已经发出之后再推送，原生按顺序先打开再更新
-                entryPromise.then((entry) => { if (entry && !cancelled) session.update(entry); });
+                // open 已经发出之后再推送，原生按顺序先打开再更新；推送和用户的操作在控制器里排队，不会盖掉已经推入的下一级
+                controller.refreshEntry((entry) => { if (!cancelled) session.update(entry); }).catch(() => null);
                 await started;
             } catch (error) {
                 if (!cancelled) onUnavailable?.(error);
