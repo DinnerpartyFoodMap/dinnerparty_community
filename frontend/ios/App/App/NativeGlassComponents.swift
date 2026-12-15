@@ -69,6 +69,7 @@ extension View {
             self.glassEffect(Glass.regular, in: shape)
         } else {
             self
+                .environment(\.backgroundMaterial, nil)
                 .background(.regularMaterial, in: shape)
                 .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
         }
@@ -156,6 +157,8 @@ private struct ChromeGlassSurface<S: InsettableShape>: ViewModifier {
     /// 设计参考第 5 节：地图上的浮动控件为 e1（0 2px 8px，10%）；描边与玻璃版的边缘亮线位置相同
     private func material(_ content: Content) -> some View {
         content
+            // 材质会让 .secondary 文字改用混合模式绘制，在裁切、淡入的面板里整段看不见；清掉后按普通灰色画
+            .environment(\.backgroundMaterial, nil)
             .background(.regularMaterial, in: shape)
             .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
             .shadow(color: Color.black.opacity(elevated ? 0.10 : 0), radius: 4, y: 2)
