@@ -68,6 +68,43 @@ await assert.rejects(request('clusterInfo',{nodeKey:cluster.key}),{code:'STALE_D
     assert.equal(final.nodes[0].sourceCoordinate,undefined);
     assert.equal(final.logicalZoom,14,'coordinate refinement preserves normal topology changes');
 }
+// Details can also arrive after the camera has already settled at street level
+// (cold start, locate, opening a shared place). No further zoom-in will refine
+// the anonymous sub-cell anchor there, and it is tens of pixels off.
+{
+    const exact=[113.36884,22.920396],anchor=[113.36860657,22.91981149]; // the z18 sub-cell centre of `exact`
+    const x=Math.floor((exact[0]+180)/360*2**14);
+    const sin=Math.sin(exact[1]*Math.PI/180);
+    const y=Math.floor((.5-Math.log((1+sin)/(1-sin))/(4*Math.PI))*2**14);
+    const base={viewBounds:{minLng:113,maxLng:114,minLat:22.5,maxLat:23.5},queryMode:'nearby'};
+    const aggregate={kind:'aggregate',tile:8,cell:14,sub:16,minZoom:0,maxZoom:12},leaf={kind:'leaf',tile:12,minZoom:13};
+    const input=(key,coordinate,cell=null)=>({keys:[key],coordinates:new Float64Array(coordinate),aggregateCells:[cell],aggregates:[!!cell]});
+    // Shows the anonymous point first, then the named place; returns the second snapshot.
+    const replace=async (before,after)=>{
+        const runtime=createComputeRuntime();
+        let snapshot;
+        for (const [index,payload] of [{...before,data:anonymous},{...after,data:input('place:1',exact)}].entries()) {
+            snapshot=await runtime.handle({op:'compute',dataRevision:index+1,payload:{...base,...payload}});
+            await runtime.handle({op:'commitAck',payload:{snapshotId:snapshot.snapshotId}});
+        }
+        return snapshot;
+    };
+    const anonymous=input(`agg:14/${x}/${y}#0`,anchor,[14,x,y,18]);
+    const near=(node,coordinate)=>node.coordinate.every((value,i)=>Math.abs(value-coordinate[i])<1e-7);
+    const arrives=async (before,label)=>{
+        const named=await replace(before,{zoom:17,markerBand:leaf});
+        assert.equal(named.plan.reuse.get('place:1'),`agg:14/${x}/${y}#0`,`${label}: the anonymous marker becomes the named one`);
+        assert.ok(near(named.nodes[0],exact),`${label}: the marker moves to its real position`);
+        assert.equal(named.nodes[0].sourceCoordinate,undefined,`${label}: nothing is left to refine`);
+        assert.ok(!named.plan.reanchor.has('place:1'),`${label}: the marker slides there instead of jumping`);
+    };
+    await arrives({zoom:17,markerBand:leaf},'missing leaf tile filled with anonymous points');
+    await arrives({zoom:12,markerBand:aggregate},'flight from city level to street level');
+
+    // Same data at the normal band switch: a few pixels, so the displayed anchor stays.
+    const atSwitch=await replace({zoom:12,markerBand:aggregate},{zoom:13,markerBand:leaf});
+    assert.ok(near(atSwitch.nodes[0],anchor),'the normal band switch still keeps the displayed anchor');
+}
 // Snapshots sent but never confirmed (their reconciliation was cut short) may
 // still be partly on screen; the web layer asks for their destinations too.
 {

@@ -1,8 +1,12 @@
 // 聚类快照：某一时刻（数据代 + 逻辑缩放 + 覆盖范围）应当显示的完整节点集合。
 // 快照一次性提交给标记层；动画只是在两份快照之间过渡，不会产生“半份”状态。
 
+import { AMAP_TILE_SIZE } from './engine.js';
+
 export const DEFAULT_HYSTERESIS = 0.15;
 const ANCHOR_REFINEMENT_ZOOM = 0.25;
+/** 已显示的位置离真实位置最多差这么多屏幕像素。正常放大换级时只差几个像素，图标宽 36px，这个误差看不出来。 */
+const MAX_ANCHOR_ERROR_PX = 16;
 
 /**
  * 地图可以停在任意小数缩放，但聚类拓扑只按整数逻辑缩放切换。
@@ -102,6 +106,12 @@ export function buildSnapshot(engine, { viewBounds, logicalZoom, queryMode, mark
     };
 }
 
+/** 相近两点在这个缩放下的屏幕距离（CSS 像素；墨卡托在当地的比例） */
+function screenDistance(a, b, zoom) {
+    const perDegree = AMAP_TILE_SIZE * 2 ** zoom / 360;
+    return Math.hypot(a[0] - b[0], (a[1] - b[1]) / Math.cos(a[1] * Math.PI / 180)) * perDegree;
+}
+
 function matchesCoordinate(a, b) {
     return Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9;
 }
@@ -124,7 +134,7 @@ function markerPrecision(node, snapshot) {
     return precision;
 }
 
-/** 保留未拆合标记已显示的坐标。索引和地点数据仍使用瓦片原坐标。 */
+/** 保留未拆合标记已显示的坐标，屏幕误差不超过 MAX_ANCHOR_ERROR_PX。索引和地点数据仍使用瓦片原坐标。 */
 export function stabilizeMarkerAnchors(prev, next, plan, { zoom, refining = false, selectedKey = null } = {}) {
     if (!prev || prev.queryMode !== next.queryMode) return;
     for (const [index, node] of next.visibleNodes.entries()) {
@@ -157,6 +167,9 @@ export function stabilizeMarkerAnchors(prev, next, plan, { zoom, refining = fals
                 });
                 refinement = { ...refinement, lastZoom: zoom };
             }
+            // 地图停在街区级以后明细才到（冷启动、直接定位过去）：匿名小格的中心这时差几十像素，
+            // 又不一定会再放大来修正，直接用真实位置，图标从旧位置滑过去。
+            if (screenDistance(coordinate, node.coordinate, zoom) > MAX_ANCHOR_ERROR_PX) continue;
             next.refineAfterZoom = Math.min(next.refineAfterZoom ?? Infinity, refinement.lastZoom);
         }
         const anchored = { ...node, coordinate, sourceCoordinate: node.coordinate, anchorPrecision, anchorRefinement: refinement };
