@@ -180,6 +180,31 @@ async function main() {
     };
     const seed = sql.prepare('INSERT INTO DinnerPhoto (dinner_id, uploader_id, url, created_at) VALUES (?, ?, ?, ?)');
 
+    async function checkAlbumAccess(dinner, photos, { started, open }) {
+        const viewers = [
+            [host, true, true], [moderator, true, false], [member, started, open],
+            [guest, started, false, dinner.share_key], [undefined, started, false, dinner.share_key]
+        ];
+        if (dinner.album_key) viewers.push([undefined, started, false, dinner.album_key]);
+        for (const [user, visible, canUpload, key] of viewers) {
+            const expected = visible ? photos.map(({ id, url }) => ({ id, url })) : [];
+            const view = await album(dinner.id, user, key);
+            assert.equal(view.status, 200);
+            assert.equal(view.data.dinner.has_started, started);
+            assert.equal(view.data.dinner.album_open, open);
+            assert.equal(view.data.is_organizer, user === host);
+            assert.equal(view.data.can_upload, canUpload);
+            assert.equal(view.data.total, expected.length);
+            assert.deepEqual(view.data.photos.map(({ id, url }) => ({ id, url })), expected);
+            if (key && key === dinner.album_key) continue;
+            const detail = await get(dinner.id, user, key);
+            assert.equal(detail.status, 200);
+            assert.deepEqual(detail.data.album, {
+                photo_count: expected.length, preview: expected.slice(0, 4), can_upload: canUpload
+            });
+        }
+    }
+
     try {
         expectCode(await call('POST', '/dinners', host, { title: '过去', start_time: now(-1) }), 400, 'DINNER_START_TIME_INVALID');
         const undated = await create({ start_time: null, place_name: '测试餐厅', place_id: hidden });
@@ -188,8 +213,17 @@ async function main() {
         assert.equal(undated.album_closes_at, null);
         assert.equal(undated.memorial_card, undefined);
         expectCode(await card(undated.id, host), 409, 'DINNER_CARD_NOT_READY');
-        expectCode(await photo(undated.id, host), 409, 'DINNER_NOT_STARTED');
-        assert.equal((await album(undated.id)).data.total, 0);
+        await join(undated);
+        const early = await photo(undated.id, host);
+        assert.equal(early.status, 201);
+        expectCode(await photo(undated.id, member), 409, 'DINNER_NOT_STARTED');
+        expectCode(await photo(undated.id, guest), 403, 'DINNER_PHOTO_FORBIDDEN');
+        await checkAlbumAccess(undated, [early.data], { started: false, open: false });
+        sql.prepare('UPDATE User SET is_banned = 1 WHERE id = ?').run(host.id);
+        expectCode(await photo(undated.id, host), 403, 'AUTH_USER_BANNED');
+        sql.prepare('UPDATE User SET is_banned = 0 WHERE id = ?').run(host.id);
+        start(undated.id);
+        await checkAlbumAccess(undated, [early.data], { started: true, open: true });
 
         const dinner = await create({ visibility: 'private', place_name: '  测试餐厅  ', place_id: place });
         const { id, album_key: albumKey, share_key: shareKey } = dinner;
@@ -227,7 +261,8 @@ async function main() {
         expectCode(await album(`${id}e0`, host), 404, 'DINNER_ALBUM_NOT_FOUND');
         assert.equal((await album(id, undefined, albumKey)).data.total, 0);
         assert.equal((await album(id, moderator)).data.can_view_dinner, true);
-        assert.equal((await album(id, host)).data.can_upload, false);
+        assert.equal((await album(id, host)).data.can_upload, true);
+        assert.equal((await album(id, member)).data.can_upload, false);
         expectCode(await photo(id, member), 409, 'DINNER_NOT_STARTED');
         expectCode(await photo(id, moderator), 403, 'DINNER_PHOTO_FORBIDDEN');
         expectCode(await card(id, member), 403, 'DINNER_CARD_FORBIDDEN');
@@ -273,6 +308,32 @@ async function main() {
         assert.deepEqual(legacyCard.data.memorial_card.backgrounds, updated.data.memorial_card.backgrounds);
         assert.equal(sql.prepare('SELECT background_url FROM DinnerCard WHERE dinner_id = ?').pluck().get(id), legacyUrl);
 
+        const before = await photo(id, host);
+        assert.equal(before.status, 201);
+        await checkAlbumAccess(dinner, [before.data], { started: false, open: false });
+        for (const actor of [host, moderator]) {
+            const extra = await photo(id, host);
+            assert.equal(extra.status, 201);
+            const removed = await removePhoto(id, extra.data.id, actor);
+            assert.equal(removed.status, 200);
+            assert.deepEqual(removed.data, (await album(id, actor)).data);
+            assert.equal(removed.data.is_organizer, actor === host);
+            assert.equal(removed.data.can_upload, actor === host);
+            assert.deepEqual(removed.data.photos.map(p => p.id), [before.data.id]);
+            assertGone(extra.data.url);
+            const actions = sql.prepare("SELECT details FROM AdminAudit WHERE action = 'delete-dinner-photo' AND target_user_id = ?").all(host.id);
+            assert.deepEqual(actions.map(row => JSON.parse(row.details)),
+                actor === host ? [] : [{ dinner_id: id, photo_id: extra.data.id }]);
+        }
+        const earlyCard = await card(id, host, { style: 'fade', background_photo_ids: [before.data.id] });
+        assert.equal(earlyCard.status, 200);
+        assert.deepEqual(earlyCard.data.memorial_card.background_photo_ids, [before.data.id]);
+        const earlyBackground = earlyCard.data.memorial_card.backgrounds[0].url;
+        assert.equal((await call('GET', earlyBackground, host)).status, 200);
+        for (const viewer of [member, moderator]) {
+            expectCode(await call('GET', earlyBackground, viewer), 404, 'DINNER_CARD_BACKGROUND_NOT_FOUND');
+        }
+
         const reset = await call('POST', mount(id) + '/album-key/reset', host);
         expectCode(await call('POST', mount(id) + '/album-key/reset', member), 403, 'DINNER_ALBUM_KEY_FORBIDDEN');
         expectCode(await album(id, undefined, albumKey), 404, 'DINNER_ALBUM_NOT_FOUND');
@@ -285,6 +346,10 @@ async function main() {
         assert.equal((await album(publishable.id, undefined, 'wrong')).status, 200);
 
         start(id);
+        await checkAlbumAccess(reset.data, [before.data], { started: true, open: true });
+        assert.deepEqual((await get(id, member)).data.memorial_card, earlyCard.data.memorial_card);
+        assert.equal((await call('GET', earlyBackground, member)).status, 200);
+        assert.equal((await removePhoto(id, before.data.id, host)).status, 200);
         assert.equal((await call('GET', placeBackground, member)).status, 200);
         assert.equal((await get(id, member)).data.album_open, true);
         assert.ok((await get(id, member)).data.memorial_card);
@@ -307,7 +372,9 @@ async function main() {
         assert.equal(firstPhoto.data.can_delete, true);
         assert.match(firstPhoto.data.url, /^\/uploads\/dinners\//);
         assert.equal((await sharp(diskPath(firstPhoto.data.url)).metadata()).exif, undefined);
-        const otherPhoto = (await photo(id, host, webp)).data;
+        const inWindow = await photo(id, host, webp);
+        assert.equal(inWindow.status, 201);
+        const otherPhoto = inWindow.data;
         const selectedIds = [firstPhoto.data.id, otherPhoto.id];
         const selectedCard = await card(id, host, { style: 'frame', background_photo_ids: selectedIds });
         assert.equal(selectedCard.status, 200, JSON.stringify(selectedCard.data));
@@ -369,6 +436,9 @@ async function main() {
         const futureDinner = await create({ place_name: '测试餐厅', place_id: place });
         await join(publicDinner);
         await join(futureDinner);
+        const futurePhoto = await photo(futureDinner.id, host);
+        assert.equal(futurePhoto.status, 201);
+        await checkAlbumAccess(futureDinner, [futurePhoto.data], { started: false, open: false });
         start(publicDinner.id, -0.5);
         start(singleDinner.id);
         const cover = (await photo(publicDinner.id, member)).data;
@@ -391,6 +461,7 @@ async function main() {
         sql.prepare('UPDATE User SET is_banned = 0 WHERE id = ?').run(guest.id);
         sql.prepare('INSERT INTO UserBlock (user_id, blocked_id) VALUES (?, ?)').run(host.id, guest.id);
         assert.deepEqual((await call('GET', placeUrl, host)).data.items.map(row => row.id), [id]);
+        sql.prepare('DELETE FROM UserBlock WHERE user_id = ?').run(host.id);
         expectCode(await call('GET', `/places/${hidden}/dinners`), 404, 'PLACE_NOT_FOUND');
         expectCode(await call('GET', `/places/${place}e0/dinners`), 404, 'PLACE_NOT_FOUND');
         expectCode(await call('GET', placeUrl + '?cursor=bad'), 400, 'DINNER_CURSOR_INVALID');
@@ -399,8 +470,12 @@ async function main() {
         expectCode(await removePhoto(id, firstPhoto.data.id, guest), 403, 'DINNER_PHOTO_FORBIDDEN');
 
         start(id, -169);
-        assert.equal((await album(id, member)).data.can_upload, false);
+        const late = await photo(id, host);
+        assert.equal(late.status, 201);
+        await checkAlbumAccess(reset.data, [late.data, otherPhoto, firstPhoto.data], { started: true, open: false });
+        assert.equal((await removePhoto(id, late.data.id, host)).status, 200);
         expectCode(await photo(id, member), 409, 'DINNER_ALBUM_CLOSED');
+        expectCode(await photo(id, guest), 403, 'DINNER_PHOTO_FORBIDDEN');
         assert.equal((await patch(id, { place_id: null }, host, 'place')).data.place_id, null);
         assert.equal((await patch(id, { place_name: '测试餐厅', place_id: place }, host, 'place')).data.place_id, place);
         assert.equal((await patch(id, { place_name: '测试餐厅' }, host, 'place')).data.place_id, place);
@@ -410,7 +485,7 @@ async function main() {
         assert.equal(deleted.data.total, 1);
         assertGone(firstPhoto.data.url);
         assert.deepEqual((await get(id, member)).data.memorial_card.background_photo_ids, [otherPhoto.id]);
-        const audit = sql.prepare("SELECT target_user_id, details FROM AdminAudit WHERE action = 'delete-dinner-photo'").get();
+        const audit = sql.prepare("SELECT target_user_id, details FROM AdminAudit WHERE action = 'delete-dinner-photo' AND target_user_id = ?").get(member.id);
         assert.equal(audit.target_user_id, member.id);
         assert.deepEqual(JSON.parse(audit.details), { dinner_id: id, photo_id: firstPhoto.data.id });
         assert.equal((await removePhoto(id, otherPhoto.id, host)).data.total, 0);
@@ -425,8 +500,8 @@ async function main() {
         assertGone(lastCover.url);
 
         // 用数据库铺满额度，真实并发上传必须先各写完一个文件再竞争最后的名额。
-        const quotaDinner = await create();
-        start(quotaDinner.id);
+        const quotaHost = await makeUser('额度测试发起人');
+        const quotaDinner = await create({}, quotaHost);
         const testDate = new Date();
         const dayStart = testDate.getTime() - beijingClock(testDate).msOfDay;
         const today = new Date(dayStart).toISOString();
@@ -434,13 +509,13 @@ async function main() {
         const seedMany = (count, event, user, createdAt) => {
             for (let i = 0; i < count; i += 1) seed.run(event, user.id, `https://seed.test/${i}`, createdAt);
         };
-        seedMany(30, quotaDinner.id, host, yesterday);
-        expectCode(await photo(quotaDinner.id, host), 409, 'DINNER_PHOTO_LIMIT');
+        seedMany(30, quotaDinner.id, quotaHost, yesterday);
+        expectCode(await photo(quotaDinner.id, quotaHost), 409, 'DINNER_PHOTO_LIMIT');
         sql.prepare('DELETE FROM DinnerPhoto WHERE dinner_id = ?').run(quotaDinner.id);
-        seedMany(30, undated.id, host, today);
-        seedMany(30, publishable.id, host, today);
-        expectCode(await photo(quotaDinner.id, host), 429, 'DINNER_PHOTO_DAILY_LIMIT');
-        sql.prepare('DELETE FROM DinnerPhoto WHERE dinner_id IN (?, ?)').run(undated.id, publishable.id);
+        seedMany(30, undated.id, quotaHost, today);
+        seedMany(30, publishable.id, quotaHost, today);
+        expectCode(await photo(quotaDinner.id, quotaHost), 429, 'DINNER_PHOTO_DAILY_LIMIT');
+        sql.prepare('DELETE FROM DinnerPhoto WHERE uploader_id = ?').run(quotaHost.id);
         seedMany(299, quotaDinner.id, guest, yesterday);
         const existingFiles = fs.readdirSync(path.join(storage.LOCAL_UPLOAD_DIR, 'dinners')).length;
         let release;
@@ -456,21 +531,22 @@ async function main() {
             return url;
         };
         let race;
-        try { race = await Promise.all([photo(quotaDinner.id, host), photo(quotaDinner.id, host)]); }
+        try { race = await Promise.all([photo(quotaDinner.id, quotaHost), photo(quotaDinner.id, quotaHost)]); }
         finally { storage.saveImage = originalSave; }
         assert.equal(writes, 2);
         assert.deepEqual(race.map(result => result.status).sort(), [201, 409]);
         expectCode(race.find(result => result.status === 409), 409, 'DINNER_ALBUM_FULL');
         assert.equal(fs.readdirSync(path.join(storage.LOCAL_UPLOAD_DIR, 'dinners')).length, existingFiles + 1);
-        expectCode(await photo(quotaDinner.id, host), 409, 'DINNER_ALBUM_FULL');
+        expectCode(await photo(quotaDinner.id, quotaHost), 409, 'DINNER_ALBUM_FULL');
+        start(quotaDinner.id);
         assert.equal((await album(quotaDinner.id)).data.total, 300);
         const preview = (await get(quotaDinner.id)).data.album.preview;
         assert.equal(preview.length, 4);
         assert.equal(preview[0].id, race.find(result => result.status === 201).data.id);
-        sql.prepare('INSERT OR REPLACE INTO DinnerPhotoUploadDay VALUES (?, ?, 60)').run(host.id, today);
-        assert.equal((await removePhoto(quotaDinner.id, race.find(result => result.status === 201).data.id, host)).status, 200);
-        expectCode(await photo(quotaDinner.id, host), 429, 'DINNER_PHOTO_DAILY_LIMIT');
-        sql.prepare('DELETE FROM DinnerPhotoUploadDay WHERE uploader_id = ?').run(host.id);
+        sql.prepare('INSERT OR REPLACE INTO DinnerPhotoUploadDay VALUES (?, ?, 60)').run(quotaHost.id, today);
+        assert.equal((await removePhoto(quotaDinner.id, race.find(result => result.status === 201).data.id, quotaHost)).status, 200);
+        expectCode(await photo(quotaDinner.id, quotaHost), 429, 'DINNER_PHOTO_DAILY_LIMIT');
+        sql.prepare('DELETE FROM DinnerPhotoUploadDay WHERE uploader_id = ?').run(quotaHost.id);
 
         // 管理移除照片后，纪念卡读取时自动回退到地点门面照。
         const flagged = (await photo(publicDinner.id, member)).data;

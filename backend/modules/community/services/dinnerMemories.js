@@ -69,12 +69,22 @@ function cardBackgrounds(tx, row, card) {
         .map(url => ({ url, source: 'place' }));
 }
 
-function detailMemoryFields(tx, row, viewerId, isMember) {
+function albumAccess(row, viewerId, isMember, moderator) {
     const timing = albumTiming(row);
+    const isOrganizer = Boolean(viewerId && row.creator_id === viewerId);
+    return {
+        timing, isOrganizer,
+        canSeePhotos: timing.has_started || isOrganizer || moderator,
+        canUpload: Boolean(viewerId && isMember && (isOrganizer || timing.album_open))
+    };
+}
+
+function detailMemoryFields(tx, row, viewerId, isMember, moderator) {
+    const { timing, canSeePhotos, canUpload } = albumAccess(row, viewerId, isMember, moderator);
     const fields = { ...timing, album: {
-        photo_count: timing.has_started ? albums.visiblePhotoCount(tx, row.id, viewerId ?? null) : 0,
-        preview: timing.has_started ? albums.photosForViewer(tx, row.id, viewerId ?? null, 4).map(({ id, url }) => ({ id, url })) : [],
-        can_upload: Boolean(isMember && timing.album_open)
+        photo_count: canSeePhotos ? albums.visiblePhotoCount(tx, row.id, viewerId ?? null) : 0,
+        preview: canSeePhotos ? albums.photosForViewer(tx, row.id, viewerId ?? null, 4).map(({ id, url }) => ({ id, url })) : [],
+        can_upload: canUpload
     } };
     if (row.visibility === 'private' && isMember) fields.album_key = row.album_key;
     if (canSeeCard({ ...row, is_member: isMember }, viewerId, timing)) {
@@ -149,12 +159,14 @@ function formatPhoto(row, photo, viewer, showUploader) {
 
 function albumView(tx, row, viewer, showUploader) {
     const { id, title, start_time, place_name, place_id, visibility } = row;
-    const timing = albumTiming(row);
-    const photos = timing.has_started ? albums.photosForViewer(tx, id, viewer?.id ?? null, ALBUM_LIMIT) : [];
+    const { timing, isOrganizer, canSeePhotos, canUpload } = albumAccess(row, viewer?.id, row.is_member,
+        hasPermission(viewer, 'manage_comments'));
+    const photos = canSeePhotos ? albums.photosForViewer(tx, id, viewer?.id ?? null, ALBUM_LIMIT) : [];
     return {
         dinner: { id, title, start_time: start_time || null, place_name: place_name || null, place_id, visibility, ...timing },
         can_view_dinner: showUploader,
-        can_upload: Boolean(row.is_member && timing.album_open),
+        is_organizer: isOrganizer,
+        can_upload: canUpload,
         total: photos.length,
         photos: photos.map(photo => formatPhoto(row, photo, viewer, showUploader))
     };
@@ -179,9 +191,11 @@ function photoUploadContext(tx, id, user) {
     if (!row.is_member) throw photoForbidden();
     assertWritableViewer(row);
     const now = new Date();
-    const timing = albumTiming(row, now.getTime());
-    if (!timing.has_started) throw error(409, 'DINNER_NOT_STARTED', '聚餐还未开始');
-    if (!timing.album_open) throw error(409, 'DINNER_ALBUM_CLOSED', '相册上传窗口已关闭');
+    if (row.creator_id !== user.id) {
+        const timing = albumTiming(row, now.getTime());
+        if (!timing.has_started) throw error(409, 'DINNER_NOT_STARTED', '聚餐还未开始');
+        if (!timing.album_open) throw error(409, 'DINNER_ALBUM_CLOSED', '相册上传窗口已关闭');
+    }
     const start = now.getTime() - beijingClock(now).msOfDay;
     const dayStart = new Date(start).toISOString();
     const dayEnd = new Date(start + DAY_MS).toISOString();

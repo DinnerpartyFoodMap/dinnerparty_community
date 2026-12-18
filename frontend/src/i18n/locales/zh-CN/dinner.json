@@ -4,6 +4,7 @@
   "loadFailed": "加载失败",
   "updateFailed": "更新聚餐失败",
   "saving": "正在保存…",
+  "banned": "通行凭证已受限，现在只能查看内容",
   "list": {
     "title": "聚餐活动",
     "create": "发起聚餐",
@@ -144,12 +145,13 @@
   },
   "memories": {
     "title": "纪念卡与相册",
-    "needsTime": "定好聚餐时间后可以准备纪念卡，聚餐开始后成员可以往相册传照片。",
+    "needsTime": "定好聚餐时间后可以准备纪念卡。相册你随时能传，其他成员在聚餐开始后 7 天内可以传。",
     "cardPrepare": "聚餐开始时成员就能看到纪念卡，可以先准备好。",
     "cardReady": "把这次聚餐做成一张卡片，扫码就能看相册。",
     "prepareCard": "准备纪念卡",
     "openCard": "查看纪念卡",
     "albumTitle": "聚餐相册 · {{count}} 张",
+    "albumOrganizerOnly": "聚餐开始前，相册里的照片只有你看得到。",
     "openAlbum": "打开相册"
   },
   "card": {
@@ -177,8 +179,7 @@
     "backgroundPickHint": "点相册里的照片当背景，最多 4 张，会自动拼成一张、尽量少裁；只选一张就放大铺满。点一下立即生效。",
     "backgroundPick": "选为背景",
     "backgroundOrder": "第 {{index}} 张背景，点一下取消",
-    "backgroundAlbumEmpty": "相册里还没有照片。成员上传照片后，可以在这里挑来当背景。",
-    "backgroundNotStarted": "聚餐开始后成员可以往相册传照片，到时候就能在这里挑背景。",
+    "backgroundAlbumEmpty": "相册里还没有照片。传了照片后，可以在这里挑来当背景。",
     "backgroundPlaceHint": "还没挑照片，现在用这家店的门面照。",
     "backgroundNoneHint": "还没挑照片，现在用主题色渐变。",
     "clearBackgrounds": "不用相册照片",
@@ -213,6 +214,9 @@
     "count": "共 {{count}} 张",
     "consentHint": "照片拍到别人的，请先征得照片里每个人的同意。",
     "openUntil": "{{time}} 前可以上传",
+    "organizerBeforeStart": "你是发起人，随时都能上传。聚餐开始前，这里的照片只有你看得到；开始后 7 天内，其他成员也能上传。",
+    "organizerOpen": "你是发起人，随时都能上传；其他成员在 {{time}} 前可以上传。",
+    "organizerClosed": "你是发起人，随时都能上传；其他成员已在 {{time}} 截止上传。",
     "upload": "上传照片",
     "uploading": "正在上传 {{done}}/{{total}}",
     "uploaded": "已上传 {{count}} 张",

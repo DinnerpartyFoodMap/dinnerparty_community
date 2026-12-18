@@ -363,7 +363,7 @@ async function main() {
         assert.equal(data.has_started, false);
         assert.equal(data.album_open, false);
         assert.equal(Date.parse(data.album_closes_at), Date.parse(detailStart) + 7 * DAY_MS);
-        assert.deepEqual(data.album, { photo_count: 0, preview: [], can_upload: false });
+        assert.deepEqual(data.album, { photo_count: 0, preview: [], can_upload: true });
         assert.equal(data.album_key, detailAlbumKey);
         assert.equal(hasOwn(data, 'album_closes_at'), true);
     });
@@ -740,7 +740,22 @@ async function main() {
     await joinDinner(closedDinner, member);
     startHoursAgo(closedDinner.id, 24 * 8);
 
-    await test('上传：非成员 403、未开始 409、窗口外 409', async () => {
+    await test('上传：发起人在开始前和七天后都可上传，其他成员仍受时间限制', async () => {
+        for (const dinner of [photoFuture, closedDinner]) {
+            assertStatus(await postPhoto(dinner.id, host, png), 201);
+            const organizer = await album(dinner.id, host);
+            assert.equal(organizer.data.is_organizer, true);
+            assert.equal(organizer.data.can_upload, true);
+            assert.equal(organizer.data.dinner.album_open, false);
+            assert.equal(organizer.data.total, 1);
+            const participant = await album(dinner.id, member);
+            assert.equal(participant.data.is_organizer, false);
+            assert.equal(participant.data.can_upload, false);
+            assert.equal(participant.data.total, dinner === photoFuture ? 0 : 1);
+        }
+    });
+
+    await test('上传：非成员 403、普通成员未开始或窗口外 409', async () => {
         const notMember = await postPhoto(publicAlbum.id, other, png);
         assertCode(notMember, 403, 'DINNER_PHOTO_FORBIDDEN');
         const notStarted = await postPhoto(photoFuture.id, member, png);

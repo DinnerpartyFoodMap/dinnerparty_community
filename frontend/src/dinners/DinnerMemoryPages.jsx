@@ -25,7 +25,7 @@ import {
 } from './memorialCard.js';
 import {
     albumClosesText, albumUploadState, DINNER_ALBUM_PHOTO_PARAM, DINNER_PHOTO_PER_MEMBER, dinnerAlbumQrValue, dinnerCardState,
-    dinnerMemoryErrorText
+    dinnerMemoryErrorText, organizerUploadPhase, showsDinnerAlbum
 } from './dinnerMemories.js';
 import './dinner.css';
 
@@ -43,11 +43,11 @@ function MemoryPageHeader({ title, actions }) {
     </header>;
 }
 
-/** 聚餐详情里的纪念卡与相册入口（聚餐开始后；发起人定了时间就能先准备纪念卡） */
+/** 聚餐详情里的纪念卡与相册入口（聚餐开始后；发起人定了时间就能先准备纪念卡，相册随时能传） */
 export function DinnerMemoriesSection({ item, onOpenCard, onOpenAlbum }) {
     const cardState = dinnerCardState(item);
-    // 后端开始前也带一个空的 album，入口只在聚餐开始后出现
-    const album = item?.has_started ? item.album : null;
+    // 后端开始前也带一个 album（其他人看到的是空的），入口给发起人，其他人等聚餐开始
+    const album = showsDinnerAlbum(item) ? item.album : null;
     if (cardState === 'none' && !album) return null;
     const previews = Array.isArray(album?.preview) ? album.preview.slice(0, 4) : [];
     return <section className="dinner-card dinner-form" aria-labelledby="dinner-memories-title">
@@ -65,6 +65,7 @@ export function DinnerMemoriesSection({ item, onOpenCard, onOpenAlbum }) {
                 <h4>{t('dinner:memories.albumTitle', { count: album.photo_count || 0 })}</h4>
                 <Button variant="secondary" onClick={onOpenAlbum}>{t('dinner:memories.openAlbum')}</Button>
             </div>
+            {item.is_organizer && !item.has_started && <p className="dinner-meta dinner-caption">{t('dinner:memories.albumOrganizerOnly')}</p>}
             {previews.length
                 ? <button type="button" className="dinner-album-preview" onClick={onOpenAlbum} aria-label={t('dinner:memories.openAlbum')}>
                     {previews.map(photo => <img key={photo.id} src={imageThumbnailUrl(photo.url, 200)} alt="" loading="lazy" />)}
@@ -72,6 +73,71 @@ export function DinnerMemoriesSection({ item, onOpenCard, onOpenAlbum }) {
                 : <p className="dinner-meta dinner-caption">{album.can_upload ? t('dinner:album.emptyMember') : t('dinner:album.empty')}</p>}
         </div>}
     </section>;
+}
+
+const UPLOAD_STOPPERS = new Set([
+    'DINNER_PHOTO_LIMIT', 'DINNER_ALBUM_FULL', 'DINNER_PHOTO_DAILY_LIMIT', 'DINNER_ALBUM_CLOSED', 'DINNER_NOT_STARTED', 'DINNER_PHOTO_FORBIDDEN',
+    'AUTH_USER_BANNED'
+]);
+
+/** 往聚餐相册逐张压缩上传（相册页和纪念卡页共用）；传完调 onUploaded(signal) 刷新照片 */
+function useDinnerPhotoUpload({ backendUrl, token, dinnerId, session, onUploaded }) {
+    const showTip = useTips();
+    const [upload, setUpload] = useState(null);
+    const [failed, setFailed] = useState([]);
+
+    const uploadFiles = async files => {
+        const signal = session.current;
+        if (!files.length || !signal || signal.aborted) return;
+        setUpload({ done: 0, total: files.length });
+        const retryable = [];
+        let stopped = '';
+        for (let index = 0; index < files.length; index += 1) {
+            if (signal.aborted) return;
+            if (stopped) { setUpload({ done: index + 1, total: files.length }); continue; }
+            try {
+                const prepared = await prepareImageForUpload(files[index], UPLOAD_LIMITS.dinnerPhoto);
+                await uploadDinnerPhoto(backendUrl, token, dinnerId, prepared, { signal });
+            } catch (e) {
+                if (signal.aborted) return;
+                // 额度、截止、封禁这类错误后面的也传不上去；图片本身不合格的跳过；网络和服务器错误可以重试
+                if (UPLOAD_STOPPERS.has(e?.code)) stopped = dinnerMemoryErrorText(e);
+                else if (e instanceof MediaError || (e?.status && e.status < 500)) showTip(dinnerMemoryErrorText(e, t('dinner:album.uploadFailed')));
+                else retryable.push(files[index]);
+            }
+            setUpload({ done: index + 1, total: files.length });
+        }
+        setUpload(null);
+        setFailed(retryable);
+        if (stopped) showTip(stopped);
+        else if (!retryable.length) showTip(t('dinner:album.uploaded', { count: files.length }));
+        await Promise.resolve(onUploaded(signal)).catch(() => {});
+    };
+
+    // limit：这次最多还能选几张（每人每场的上限减去自己已传的）
+    const pickAndUpload = async limit => {
+        if (!token) return;
+        try {
+            const files = await pickImages({ multiple: true, limit: Math.max(1, limit) });
+            await uploadFiles(files);
+        } catch (e) {
+            showTip(e?.message || t('dinner:album.uploadFailed'));
+        }
+    };
+
+    return { upload, failed, uploadFiles, pickAndUpload };
+}
+
+function AlbumUploadButtons({ uploader, limit }) {
+    const { upload, failed, uploadFiles, pickAndUpload } = uploader;
+    return <div className="dinner-actions">
+        <Button disabled={!!upload} onClick={() => void pickAndUpload(limit)}>
+            {upload ? t('dinner:album.uploading', { done: upload.done, total: upload.total }) : t('dinner:album.upload')}
+        </Button>
+        {!upload && failed.length > 0 && <Button variant="secondary" onClick={() => void uploadFiles(failed)}>
+            {t('dinner:album.retryFailed', { count: failed.length })}
+        </Button>}
+    </div>;
 }
 
 const BACKGROUND_MAX = 4;
@@ -99,6 +165,11 @@ export function DinnerCardPage({ backendUrl, dinnerId, token, onBack, onGoHome, 
     const [preview, setPreview] = useState({ url: '', blob: null, failed: false });
     const [place, setPlace] = useState({ name: '', id: null });
 
+    const loadAlbumPhotos = signal => fetchDinnerAlbum(backendUrl, dinnerId, { token, signal })
+        .then(album => { if (!signal.aborted) setAlbumPhotos(album.photos || []); });
+    // 发起人在背景区直接往相册传照片，传完原地挑背景
+    const uploader = useDinnerPhotoUpload({ backendUrl, token, dinnerId, session, onUploaded: loadAlbumPhotos });
+
     useEffect(() => {
         if (!token) { setLoading(false); return undefined; }
         const controller = new AbortController();
@@ -110,11 +181,8 @@ export function DinnerCardPage({ backendUrl, dinnerId, token, onBack, onGoHome, 
             setItem(data);
             setDraft(cardDraftFrom(data.memorial_card));
             setPlace({ name: data.place_name || '', id: data.place_id });
-            if (data.is_organizer && data.has_started) {
-                fetchDinnerAlbum(backendUrl, dinnerId, { token, signal: controller.signal })
-                    .then(album => { if (!controller.signal.aborted) setAlbumPhotos(album.photos || []); })
-                    .catch(() => {});
-            }
+            // 发起人随时能传相册，开始前也读（开始前的照片只有发起人看得到）
+            if (data.is_organizer && data.memorial_card) loadAlbumPhotos(controller.signal).catch(() => {});
         }).catch(e => {
             if (!controller.signal.aborted) setError(e.status === 404 ? t('dinner:detail.notFound') : (e.message || t('dinner:loadFailed')));
         }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
@@ -268,7 +336,12 @@ export function DinnerCardPage({ backendUrl, dinnerId, token, onBack, onGoHome, 
                                 </li>;
                             })}
                         </ul>
-                    </> : <p className="dinner-field-hint">{item.has_started ? t('dinner:card.backgroundAlbumEmpty') : t('dinner:card.backgroundNotStarted')}</p>}
+                    </> : <p className="dinner-field-hint">{t('dinner:card.backgroundAlbumEmpty')}</p>}
+                    {!!item.album?.can_upload && <>
+                        <AlbumUploadButtons uploader={uploader}
+                            limit={DINNER_PHOTO_PER_MEMBER - albumPhotos.filter(photo => String(photo.uploader?.id) === String(item.creator_id)).length} />
+                        <p className="dinner-field-hint">{t('dinner:album.consentHint')}</p>
+                    </>}
                     {!selected.length && <p className="dinner-field-hint">
                         {card.backgrounds?.length ? t('dinner:card.backgroundPlaceHint') : t('dinner:card.backgroundNoneHint')}
                     </p>}
@@ -325,9 +398,14 @@ export function DinnerCardPage({ backendUrl, dinnerId, token, onBack, onGoHome, 
     </ScrollableView>;
 }
 
-const UPLOAD_STOPPERS = new Set(['DINNER_PHOTO_LIMIT', 'DINNER_ALBUM_FULL', 'DINNER_PHOTO_DAILY_LIMIT', 'DINNER_ALBUM_CLOSED', 'DINNER_NOT_STARTED', 'DINNER_PHOTO_FORBIDDEN']);
+// 发起人随时能传，提示里说其他成员什么时候能传
+const ORGANIZER_HINTS = {
+    beforeStart: () => t('dinner:album.organizerBeforeStart'),
+    open: dinner => t('dinner:album.organizerOpen', { time: albumClosesText(dinner) }),
+    closed: dinner => t('dinner:album.organizerClosed', { time: albumClosesText(dinner) })
+};
 
-/** /dinners/:id/album：照片网格 + 大图；成员在上传窗口内可以上传，作者、发起人和管理员可以删 */
+/** /dinners/:id/album：照片网格 + 大图；发起人随时、其他成员在上传窗口内可以上传，作者、发起人和管理员可以删 */
 export function DinnerAlbumPage({ backendUrl, dinnerId, dinnerKey = '', initialPhoto = null, token, currentUserId, onOpenDinner, onGoHome, onOpenPlace, onOpenFeedback }) {
     const showTip = useTips();
     const confirm = useConfirm();
@@ -338,8 +416,6 @@ export function DinnerAlbumPage({ backendUrl, dinnerId, dinnerKey = '', initialP
     const [error, setError] = useState('');
     const [retry, setRetry] = useState(0);
     const [viewer, setViewer] = useState(null);
-    const [upload, setUpload] = useState(null);
-    const [failed, setFailed] = useState([]);
     const [busy, setBusy] = useState(false);
 
     const reload = async signal => {
@@ -347,6 +423,7 @@ export function DinnerAlbumPage({ backendUrl, dinnerId, dinnerKey = '', initialP
         if (!signal.aborted) setAlbum(data);
         return data;
     };
+    const uploader = useDinnerPhotoUpload({ backendUrl, token, dinnerId, session, onUploaded: reload });
 
     useEffect(() => {
         const controller = new AbortController();
@@ -370,45 +447,8 @@ export function DinnerAlbumPage({ backendUrl, dinnerId, dinnerKey = '', initialP
     const photos = album?.photos || [];
     const dinner = album?.dinner;
     const uploadState = albumUploadState(album);
+    const organizerPhase = organizerUploadPhase(album);
     const mine = photos.filter(photo => currentUserId && String(photo.uploader?.id) === String(currentUserId)).length;
-
-    const uploadFiles = async files => {
-        const signal = session.current;
-        if (!files.length || !signal || signal.aborted) return;
-        setUpload({ done: 0, total: files.length });
-        const retryable = [];
-        let stopped = '';
-        for (let index = 0; index < files.length; index += 1) {
-            if (signal.aborted) return;
-            if (stopped) { setUpload({ done: index + 1, total: files.length }); continue; }
-            try {
-                const prepared = await prepareImageForUpload(files[index], UPLOAD_LIMITS.dinnerPhoto);
-                await uploadDinnerPhoto(backendUrl, token, dinnerId, prepared, { signal });
-            } catch (e) {
-                if (signal.aborted) return;
-                // 额度、截止这类错误后面的也传不上去；图片本身不合格的跳过；网络和服务器错误可以重试
-                if (UPLOAD_STOPPERS.has(e?.code)) stopped = dinnerMemoryErrorText(e);
-                else if (e instanceof MediaError || (e?.status && e.status < 500)) showTip(dinnerMemoryErrorText(e, t('dinner:album.uploadFailed')));
-                else retryable.push(files[index]);
-            }
-            setUpload({ done: index + 1, total: files.length });
-        }
-        setUpload(null);
-        setFailed(retryable);
-        if (stopped) showTip(stopped);
-        else if (!retryable.length) showTip(t('dinner:album.uploaded', { count: files.length }));
-        await reload(signal).catch(() => {});
-    };
-
-    const pickAndUpload = async () => {
-        if (!token) return;
-        try {
-            const files = await pickImages({ multiple: true, limit: Math.max(1, DINNER_PHOTO_PER_MEMBER - mine) });
-            await uploadFiles(files);
-        } catch (e) {
-            showTip(e?.message || t('dinner:album.uploadFailed'));
-        }
-    };
 
     const removePhoto = async photo => {
         const signal = session.current;
@@ -453,15 +493,8 @@ export function DinnerAlbumPage({ backendUrl, dinnerId, dinnerKey = '', initialP
                     <p className="dinner-meta dinner-caption">{t('dinner:album.count', { count: photos.length })}</p>
                     {uploadState === 'open' && <>
                         <p className="dinner-field-hint">{t('dinner:album.consentHint')}</p>
-                        <p className="dinner-field-hint">{t('dinner:album.openUntil', { time: albumClosesText(dinner) })}</p>
-                        <div className="dinner-actions">
-                            <Button disabled={!!upload} onClick={() => void pickAndUpload()}>
-                                {upload ? t('dinner:album.uploading', { done: upload.done, total: upload.total }) : t('dinner:album.upload')}
-                            </Button>
-                            {!upload && failed.length > 0 && <Button variant="secondary" onClick={() => void uploadFiles(failed)}>
-                                {t('dinner:album.retryFailed', { count: failed.length })}
-                            </Button>}
-                        </div>
+                        <p className="dinner-field-hint">{ORGANIZER_HINTS[organizerPhase]?.(dinner) ?? t('dinner:album.openUntil', { time: albumClosesText(dinner) })}</p>
+                        <AlbumUploadButtons uploader={uploader} limit={DINNER_PHOTO_PER_MEMBER - mine} />
                     </>}
                     {uploadState === 'notStarted' && <p className="dinner-field-hint">{t('dinner:album.notStarted')}</p>}
                     {uploadState === 'closed' && <p className="dinner-field-hint">{t('dinner:album.closed', { time: albumClosesText(dinner) })}</p>}

@@ -4,7 +4,8 @@ import {
     CARD_H, CARD_W, cardLayout, cardTexts, formatCardTime, wrapText
 } from '../../../src/dinners/memorialCard.js';
 import {
-    albumUploadState, dinnerAlbumPath, dinnerAlbumQrValue, dinnerCardState, dinnerMemoryErrorText, parseAlbumShortPath, parseDinnerSubpage,
+    albumUploadState, dinnerAlbumPath, dinnerAlbumQrValue, dinnerCardState, dinnerMemoryErrorText, organizerUploadPhase, parseAlbumShortPath,
+    parseDinnerSubpage, showsDinnerAlbum,
     readAlbumPhotoParam
 } from '../../../src/dinners/dinnerMemories.js';
 import { alignmentCenters, patternCells, qrMatrix, stripeSegments } from '../../../src/dinners/qrStyle.js';
@@ -163,9 +164,32 @@ check('相册上传状态', () => {
     assert.equal(albumUploadState({ can_upload: false, dinner: { has_started: true, album_open: true } }), 'membersOnly');
 });
 
+check('详情页的相册入口：开始后都有，发起人随时有，管理员在开始前看到照片时也有', () => {
+    assert.equal(showsDinnerAlbum(null), false);
+    assert.equal(showsDinnerAlbum({ has_started: true, album: null }), false);
+    assert.equal(showsDinnerAlbum({ has_started: true, album: { photo_count: 0 } }), true);
+    assert.equal(showsDinnerAlbum({ has_started: false, album: { photo_count: 0 } }), false);
+    assert.equal(showsDinnerAlbum({ has_started: false, is_organizer: true, start_time: null, album: { photo_count: 0 } }), true);
+    assert.equal(showsDinnerAlbum({ has_started: false, album: { photo_count: 2 } }), true);
+});
+
+check('发起人随时能传：提示按其他成员的上传窗口分三种，不是发起人或旧后端不给', () => {
+    assert.equal(organizerUploadPhase(null), null);
+    const album = (dinner, extra = {}) => ({ can_upload: true, is_organizer: true, dinner, ...extra });
+    assert.equal(organizerUploadPhase(album({ has_started: false, album_open: false, album_closes_at: null })), 'beforeStart');
+    assert.equal(organizerUploadPhase(album({ has_started: false, album_open: false, album_closes_at: '2026-12-27T10:00:00Z' })), 'beforeStart');
+    assert.equal(organizerUploadPhase(album({ has_started: true, album_open: true })), 'open');
+    assert.equal(organizerUploadPhase(album({ has_started: true, album_open: false })), 'closed');
+    assert.equal(organizerUploadPhase(album({ has_started: true, album_open: true }, { is_organizer: false })), null);
+    assert.equal(organizerUploadPhase(album({ has_started: true, album_open: true }, { is_organizer: undefined })), null);
+    assert.equal(organizerUploadPhase(album({ has_started: true, album_open: false }, { can_upload: false })), null);
+    assert.equal(albumUploadState(album({ has_started: false, album_open: false })), 'open');
+});
+
 check('后端错误码换成多语言文案，没有错误码时用后端的文字', () => {
     assert.equal(dinnerMemoryErrorText({ code: 'DINNER_PHOTO_LIMIT', message: '后端' }), '每人在一场聚餐最多上传 30 张照片');
     assert.equal(dinnerMemoryErrorText({ code: 'DINNER_ALBUM_CLOSED' }), '相册已截止上传');
+    assert.equal(dinnerMemoryErrorText({ code: 'AUTH_USER_BANNED', message: '后端' }), '通行凭证已受限，现在只能查看内容');
     assert.equal(dinnerMemoryErrorText({ status: 404 }), '相册不存在，或是要扫纪念卡上的二维码才能打开的私密相册');
     assert.equal(dinnerMemoryErrorText({ message: '别的错误' }), '别的错误');
 });

@@ -31,14 +31,14 @@
 ### 地点关联、纪念卡与相册
 
 - 创建和安排可传 `place_id`。仅关联当前公开且名称与提交的 `place_name` 去首尾空白后相同的地点。安排时省略 `place_id` 且名称不变，保留原关联；改名时清空，显式传 `null` 也清空。`PATCH /dinners/:id/place` 允许发起人在开始后修改地点名称及关联，删除地点后 `place_id` 自动置空。
-- 详情返回 `place_id`、`has_started`、`album_open`、`album_closes_at` 和 `album: { photo_count, preview, can_upload }`。`preview` 为最近四张可见照片的 `{ id, url }`。待定时间的关闭时间为 `null`。时间确定后发起人可看 `memorial_card`，其他成员在开始后可看。私密活动只有成员的详情带 `album_key`，列表、分享页和 OG 图均省略。
+- 详情返回 `place_id`、`has_started`、`album_open`、`album_closes_at` 和 `album: { photo_count, preview, can_upload }`。`album_open` 和 `album_closes_at` 描述发起人以外成员的七天上传窗口，时间待定时关闭时间为 `null`。`can_upload` 按当前观看者的成员身份和时间规则计算。`preview` 为最近四张可见照片的 `{ id, url }`。时间确定后发起人可看 `memorial_card`，其他成员在开始后可看。私密活动只有成员的详情带 `album_key`，列表、分享页和 OG 图均省略。
 - `PUT /dinners/:id/card` 由发起人提交 JSON，包含 `style`（`fade` 或 `frame`）、纯文本 `title` 和 `description`，以及可选的 `background_photo_ids`。标题最多 60 码位，说明折叠空白后最多 200 码位，空串使用活动原文。背景最多选本场相册中四张上传者未被封禁的照片，编号为不重复的正整数，按提交顺序保存。省略编号字段时保留选择，空数组清空选择。参数无效时返回 400 `DINNER_CARD_INVALID`。
 - `memorial_card` 返回 `{ style, title, description, customized, background_photo_ids, backgrounds }`。未保存过的卡片为 `fade`、空标题和说明、`customized: false`。每次读取时跳过已删除照片和被封禁上传者的照片，剩余编号和背景按选择顺序返回。没有有效相册照时，依次使用公开关联地点 `exterior_images` 中最多四张本站托管门面照。无可用背景时 `backgrounds` 为空数组。
 - 每项背景包含 `url` 和 `source`（`album` 或 `place`）。`GET /dinners/:id/card/background/:index` 需要登录，沿用纪念卡的成员与时间规则，按从零开始的序号返回宽度最多 1080 像素的 JPEG。地址包含随选定图片变化的 `v` 参数。无权限或序号越界返回 404。
-- `GET /dinners/:id/album?key=` 返回 `{ dinner, can_view_dinner, can_upload, total, photos }`，按最新上传排序，响应为 `private, no-store`。公开相册对所有人开放。私密相册允许成员、`manage_comments` 管理员及持有 `share_key` 或 `album_key` 的访客，比较时兼容 QQ 追加参数；相册密钥不分大小写（有的扫码器会把链接转成小写）。仅凭相册密钥时 `can_view_dinner: false`，照片省略 `uploader`。相册密钥仅用于读相册。发起人可用 `POST /dinners/:id/album-key/reset` 重置私密相册密钥。公开后两种密钥都清空，旧二维码仍可进入公开相册。
-- 相册、详情预览和地点封面过滤被封禁的上传者，以及观看者屏蔽的上传者。`POST /dinners/:id/photos` 由成员在开始后的七天内上传一张 `image`，返回 201 和照片。单场每人最多 30 张、总计 300 张；每位住民每个北京自然日最多上传 60 张，删除不返还每日额度。先校验权限和额度，再写存储，入库事务中复查并在失败时删除刚写入的图片。照片支持 JPG、PNG、WebP，最大 10 MB。
+- `GET /dinners/:id/album?key=` 返回 `{ dinner, can_view_dinner, is_organizer, can_upload, total, photos }`，按最新上传排序，响应为 `private, no-store`。`is_organizer` 表示观看者是否为发起人，删除照片返回的相册也包含此布尔值。公开相册对所有人开放。私密相册允许成员、`manage_comments` 管理员及持有 `share_key` 或 `album_key` 的访客，比较时兼容 QQ 追加参数；相册密钥不分大小写（有的扫码器会把链接转成小写）。聚餐开始前（含时间待定）只有发起人和 `manage_comments` 管理员能看到照片，其他人即使持有密钥，在可访问的详情和相册中也只会看到零张照片和空列表。仅凭相册密钥时 `can_view_dinner: false`，照片省略 `uploader`。相册密钥仅用于读相册。发起人可用 `POST /dinners/:id/album-key/reset` 重置私密相册密钥。公开后两种密钥都清空，旧二维码仍可进入公开相册。
+- 相册、详情预览和地点封面过滤被封禁的上传者，以及观看者屏蔽的上传者。`POST /dinners/:id/photos` 每次上传一张 `image`，返回 201 和照片。发起人随时可上传，包括时间待定、开始前和开始七天后，其他成员仅可在开始后的七天内上传。所有上传者均受封禁和额度限制。单场每人最多 30 张、总计 300 张；每位住民每个北京自然日最多上传 60 张，删除不返还每日额度。先校验权限和额度，再写存储，入库事务中复查并在失败时删除刚写入的图片。照片支持 JPG、PNG、WebP，最大 10 MB。
 - `DELETE /dinners/:id/photos/:photoId` 允许上传者、发起人及 `manage_comments` 管理员删除，关窗后仍可用，返回更新后的相册。管理员删他人的聚餐照片时记 `delete-dinner-photo`。删除聚餐级联删除卡片和照片行，并清理相册图片。注销账号会清理该账号上传的聚餐照片，发起人的聚餐及卡片保留。
-- `npm run test:dinner-album` 覆盖启动迁移、相册密钥与成员权限、图片类型、时间窗、额度并发、删除审计和级联。地点视角的接口见 [地点下的聚餐](../../places/doc/README.md#地点下的聚餐)。
+- `npm run test:dinner-album` 覆盖启动迁移、相册密钥、发起人随时上传与其他成员的七天窗口、开始前照片和纪念卡背景的可见范围、地点列表与计数、图片类型、封禁、额度并发、删除审计和级联。地点视角的接口见 [地点下的聚餐](../../places/doc/README.md#地点下的聚餐)。
 
 ## 其他社区功能
 

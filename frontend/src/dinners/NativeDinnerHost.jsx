@@ -14,7 +14,7 @@ import { QQ_GROUP_TOOL_URL, validateQqGroupFields } from './qqGroup.js';
 import { markdownToNativeInline, markdownToPlainText } from '../components/markdown/markdownText.js';
 import { removeQueryParams } from '../platform/navigation.js';
 import { DINNER_PROPOSAL_PARAM } from './dinnerReturn.js';
-import { dinnerCardState } from './dinnerMemories.js';
+import { dinnerCardState, showsDinnerAlbum } from './dinnerMemories.js';
 import {
     DINNER_COMMENT_PREVIEW, dinnerCommentErrorText, dinnerProposalsMode, formatDinnerCommentTime, normalizeDinnerComment, ownProposalCommentCount
 } from './dinnerComments.js';
@@ -109,10 +109,13 @@ function shareLink(backendUrl, id, key) {
 /** 原生详情里的纪念卡、相册两行和发起人的提示（与网页 DinnerMemoriesSection 同一套状态） */
 function nativeMemories(item) {
     const card = dinnerCardState(item);
+    const hints = [card === 'needsTime' ? t('dinner:memories.needsTime') : card === 'prepare' ? t('dinner:memories.cardPrepare') : ''];
+    // 发起人开始前就能传相册，照片这时只有发起人看得到
+    if (item.is_organizer && !item.has_started && showsDinnerAlbum(item)) hints.push(t('dinner:memories.albumOrganizerOnly'));
     return {
         cardLabel: card === 'prepare' ? t('dinner:memories.prepareCard') : card === 'ready' ? t('dinner:memories.openCard') : '',
-        albumLabel: item.has_started && item.album ? t('dinner:memories.albumTitle', { count: item.album.photo_count || 0 }) : '',
-        memoriesHint: card === 'needsTime' ? t('dinner:memories.needsTime') : card === 'prepare' ? t('dinner:memories.cardPrepare') : ''
+        albumLabel: showsDinnerAlbum(item) ? t('dinner:memories.albumTitle', { count: item.album.photo_count || 0 }) : '',
+        memoriesHint: hints.filter(Boolean).join('\n')
     };
 }
 

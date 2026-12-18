@@ -171,7 +171,7 @@ function serializeDetail(sql, row, viewer, tx = clientFor(sql)) {
         const proposal = sql.prepare('SELECT places, times FROM DinnerProposal WHERE dinner_id = ? AND user_id = ?').get(id, userId);
         detail.my_proposal = proposal ? readProposal(proposal) : { places: [], times: [] };
     }
-    return { ...detail, ...detailMemoryFields(tx, row, userId, detail.is_joined) };
+    return { ...detail, ...detailMemoryFields(tx, row, userId, detail.is_joined, moderator) };
 }
 
 function changeDinner(sql, id, user, { keys, allowModerator, allowEnded = false }, change) {

@@ -60,6 +60,12 @@ export function dinnerCardState(dinner) {
     return dinner.is_organizer && !dinner.start_time && !dinner.is_ended ? 'needsTime' : 'none';
 }
 
+/** 详情里显示相册入口：聚餐开始后；发起人随时；管理员在开始前看到照片时也显示 */
+export function showsDinnerAlbum(dinner) {
+    if (!dinner?.album) return false;
+    return dinner.has_started || dinner.is_organizer || (dinner.album.photo_count || 0) > 0;
+}
+
 /** 相册上传状态：open 可以传，notStarted / closed / membersOnly 给对应说明 */
 export function albumUploadState(album) {
     const dinner = album?.dinner;
@@ -68,6 +74,14 @@ export function albumUploadState(album) {
     if (!dinner.has_started) return 'notStarted';
     if (!dinner.album_open) return 'closed';
     return 'membersOnly';
+}
+
+/** 发起人随时能传，提示要说其他成员的窗口：beforeStart 还没开始（含未定时间），open 窗口内，closed 已截止；不是发起人返回 null */
+export function organizerUploadPhase(album) {
+    const dinner = album?.dinner;
+    if (!dinner || !album.can_upload || album.is_organizer !== true) return null;
+    if (!dinner.has_started) return 'beforeStart';
+    return dinner.album_open ? 'open' : 'closed';
 }
 
 export function albumClosesText(dinner) {
@@ -87,6 +101,7 @@ const ERRORS = {
     DINNER_IMAGE_INVALID: () => t('dinner:album.errors.imageInvalid'),
     DINNER_IMAGE_TOO_LARGE: () => t('dinner:album.errors.imageTooLarge'),
     DINNER_IMAGE_SAVE_FAILED: () => t('dinner:album.errors.saveFailed'),
+    AUTH_USER_BANNED: () => t('dinner:banned'),
     DINNER_CARD_FORBIDDEN: () => t('dinner:card.errors.forbidden'),
     DINNER_CARD_NOT_READY: () => t('dinner:card.errors.notReady'),
     DINNER_CARD_INVALID: () => t('dinner:card.errors.invalid')
