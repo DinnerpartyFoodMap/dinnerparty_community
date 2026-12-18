@@ -25,7 +25,7 @@ import {
     profileWidgetOptions
 } from './profileViewModel.js';
 import { buildCompanionViewModel, createCommunityController } from './communityViewModel.js';
-import { fetchRoomDay, fetchRoomMe, fetchRoomNeighbors } from '../companion/roomApi.js';
+import { fetchRoomDay, fetchRoomMe, fetchRoomNeighbors, refreshRoomToday } from '../companion/roomApi.js';
 import { buildOtherRoomNativeModel, buildRoomNativeModel } from '../companion/roomNativeModel.js';
 import { ROOM_FILTERS } from '../companion/roomViewModel.js';
 
@@ -309,6 +309,11 @@ export default function useNativeProfile({
             }
             if (type === 'chooseCompanion') {
                 const state = await saveActiveCompanion(backendUrl, latest.current.token, values.id);
+                // 看的是选定的某一天（原生翻页、筛选都会带日期）：也读一次今天，今天的文字和头像都从换角色这一刻起按新角色走。
+                // 不和 today 比较：页面开过零点时 today 还是昨天
+                const { date, me } = roomRef.current;
+                const self = latest.current.currentUser?.id;
+                if (me?.named && self && date) void refreshRoomToday(backendUrl, latest.current.token, self);
                 // 性格每个角色一份：先读新角色的时间线，再通知角色变了（下面的 companionKey 会把 roomRef 推给原生）
                 await loadRoom();
                 latest.current.onCompanionUpdate?.(state);

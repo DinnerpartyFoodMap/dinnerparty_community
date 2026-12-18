@@ -9,6 +9,7 @@ Object.assign(process.env, { DB_FILE: filename, LOG_TO_FILE: 'false', LOG_TO_CON
     ROOMS_AUDIENCE: 'all', ROOM_SCHEDULER: 'true', ROOM_TEXT_CHECK: 'false' });
 
 const { db, init } = require('../../infrastructure/database');
+const { setActiveCompanion } = require('../../modules/skins/services/companionState');
 const ai = require('../../infrastructure/aiClients');
 const { daysBefore } = require('../../infrastructure/beijingClock');
 const { getDay, getMoments } = require('../../modules/rooms/services/roomDay');
@@ -146,11 +147,13 @@ async function main() {
     cancelFutureMeets(sql, 'b', at(remoteDay, '06:00'), 'a');
     assert.equal(storyEvents(read('a', 'a', remoteDay)).length, 0);
 
+    setActiveCompanion('b', 'fox', sql);
+    assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM CompanionSwitch WHERE user_id = 'b'").get().n, 1);
     sql.prepare("DELETE FROM User WHERE id = 'b'").run();
     assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM RoomMeet').get().n, 0);
     assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM RoomBond').get().n, 0);
     assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM RoomOuting WHERE reason = 'meet'").get().n, 0);
-    for (const table of ['RoomProfile', 'RoomDay', 'RoomMoment', 'RoomOuting', 'RoomText']) {
+    for (const table of ['RoomProfile', 'RoomDay', 'RoomMoment', 'RoomOuting', 'RoomText', 'CompanionSwitch']) {
         assert.equal(sql.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = 'b'`).get().n, 0);
     }
     assert.ok(read('a', 'a', day, at(nextDay(remoteDay), '10:00')).events

@@ -41,6 +41,22 @@ export function roomEventLines(event) {
     };
 }
 
+/**
+ * 一条事件的头像（按 who 的顺序，最多两只）：[{ id, person }]。
+ * 后端给了这一刻的角色（event.roles 与 who 一一对应，roleAvatars 是角色 → 大头照）时用那时的角色，
+ * 大头照为 null 是饭桶；旧后端没有这两项时用 people（现在的角色）。不改 people 里的对象。
+ */
+export function roomEventPeople(event, people, roleAvatars) {
+    const roles = Array.isArray(event?.roles) ? event.roles : [];
+    const avatars = roleAvatars && typeof roleAvatars === 'object' ? roleAvatars : null;
+    return (Array.isArray(event?.who) ? event.who : []).slice(0, 2).map((id, index) => {
+        const person = people.get(String(id));
+        const role = roles[index];
+        if (!avatars || typeof role !== 'string' || !Object.hasOwn(avatars, role)) return { id, person };
+        return { id, person: { ...person, avatar: avatars[role] } };
+    });
+}
+
 /** 睡着那一条不写时长（它跨到第二天早上） */
 export function showsDuration(event) {
     return event.anchor !== 'sleep' && event.type !== 'sleep' && Number.isFinite(event.end_min) && event.end_min > event.start_min;

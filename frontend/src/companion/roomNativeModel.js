@@ -2,8 +2,8 @@
 // 字段都是字符串、布尔和数组，原生不需要再知道时间线的规则（分段、分组、空状态都在 roomViewModel.js）。
 import { t } from '../i18n/index.js';
 import {
-    ROOM_FILTERS, buildRoomTimeline, roomBondKey, roomClock, roomDayNavigation, roomEventLines, roomFriends, roomNowEvent,
-    roomTextProblems, showsDuration
+    ROOM_FILTERS, buildRoomTimeline, roomBondKey, roomClock, roomDayNavigation, roomEventLines, roomEventPeople, roomFriends,
+    roomNowEvent, roomTextProblems, showsDuration
 } from './roomViewModel.js';
 import { DEFAULT_COMPANION_AVATAR } from './defaultCompanion.js';
 
@@ -41,7 +41,7 @@ function groupTitle(group) {
     return group.place?.name ? `${base} · ${group.place.name}` : base;
 }
 
-function eventRow(event, people, grouped) {
+function eventRow(event, people, roleAvatars, grouped) {
     const { main, sub } = roomEventLines(event);
     return {
         kind: 'event',
@@ -51,10 +51,9 @@ function eventRow(event, people, grouped) {
         sub,
         star: !!event.star,
         grouped,
-        avatars: (Array.isArray(event.who) ? event.who : []).slice(0, 2).map((id) => {
-            const person = people.get(String(id));
-            return { userId: String(id), name: person?.name || '', image: person?.avatar || DEFAULT_COMPANION_AVATAR };
-        })
+        avatars: roomEventPeople(event, people, roleAvatars).map(({ id, person }) => ({
+            userId: String(id), name: person?.name || '', image: person?.avatar || DEFAULT_COMPANION_AVATAR
+        }))
     };
 }
 
@@ -68,15 +67,16 @@ const personRow = (person, caption) => ({
 /** 时间线部分（自己的、别人的共用）：分段后的行、日期、筛选、空状态 */
 function timelineFields(day, { filter, today, ownerName }) {
     const people = new Map((Array.isArray(day?.people) ? day.people : []).map((person) => [String(person.user_id), person]));
+    const roleAvatars = day?.role_avatars;
     const view = buildRoomTimeline(day, { filter });
     const rows = [];
     for (const segment of view.segments) {
         rows.push({ kind: 'segment', title: SEGMENT_LABELS[segment.id]?.() || '' });
         for (const row of segment.rows) {
-            if (row.kind === 'event') rows.push(eventRow(row.event, people, false));
+            if (row.kind === 'event') rows.push(eventRow(row.event, people, roleAvatars, false));
             else {
                 rows.push({ kind: 'group', title: groupTitle(row.group), placeId: row.group.place?.id != null ? String(row.group.place.id) : '' });
-                for (const event of row.events) rows.push(eventRow(event, people, true));
+                for (const event of row.events) rows.push(eventRow(event, people, roleAvatars, true));
             }
         }
     }

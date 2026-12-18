@@ -507,6 +507,23 @@ assert.equal(pickNativeProfileValues('editCompanion', {}), null);
     assert.deepEqual(named.neighbors, []);
     assert.equal(named.notice, '');
 
+    // 各行的头像按那一刻的角色（CMP-C17）：10:00 前是饭桶（null），之后是灵梦；分组里的行也一样
+    const reimu = 'https://api.test/api/skins/packs/avatar/r';
+    const switched = buildRoomNativeModel({
+        me: { named: true },
+        day: {
+            ...day,
+            people: [{ user_id: 'u1', name: '小满', avatar: reimu }],
+            role_avatars: { 'stick-figure': null, reimu },
+            events: day.events.map((event, index) => ({ ...event, roles: [index === 0 ? 'stick-figure' : 'reimu'] }))
+        },
+        today: '2026-11-25'
+    });
+    const images = switched.rows.filter((row) => row.kind === 'event').map((row) => row.avatars[0].image);
+    assert.deepEqual(images, ['companions/dinnerparty-bot/avatar.png', reimu, reimu], '换之前的行仍是饭桶');
+    const legacy = buildRoomNativeModel({ me: { named: true }, day: { ...day, people: [{ user_id: 'u1', name: '小满', avatar: reimu }] }, today: '2026-11-25' });
+    assert.ok(legacy.rows.filter((row) => row.kind === 'event').every((row) => row.avatars[0].image === reimu), '旧后端：都按 people');
+
     // 熟悉的小伙伴（点头之交起，最多 3 只）、口味像你的小伙伴、检查没通过的提示
     const social = buildRoomNativeModel({
         me: { named: true, default_name: '饭桶', texts: { name: { status: 'self_only' }, sayings: [{ text: '饿了', status: 'self_only' }, { text: '好吃', status: 'visible' }] } },
@@ -570,6 +587,22 @@ assert.deepEqual(pickNativeProfileValues('setBlocked', { blocked: true, userId: 
     assert.deepEqual(other.rows.map((row) => row.kind), ['segment', 'group', 'event']);
     assert.ok(other.rows[1].title.includes('小满') && other.rows[1].title.includes('面馆'));
     assert.deepEqual(other.rows[2].avatars.map((avatar) => avatar.userId), ['u2', 'u1']);
+    // 拼桌之后小满换了角色：这一行里小满仍是那时的饭桶，阿栗按她那时的角色
+    const fox = 'https://api.test/api/skins/packs/avatar/f';
+    const later = buildOtherRoomNativeModel({
+        status: 'ready', today: '2026-11-25', filter: 'all',
+        day: {
+            ...other.day,
+            day: '2026-11-25', first_day: '2026-11-01',
+            owner: { user_id: 'u2', name: '阿栗' },
+            people: [{ user_id: 'u2', name: '阿栗', avatar: fox }, { user_id: 'u1', name: '小满', avatar: 'https://api.test/api/skins/packs/avatar/r' }],
+            role_avatars: { fox, 'stick-figure': null },
+            events: [{ start_min: 720, end_min: 760, type: 'meet', who: ['u2', 'u1'], roles: ['fox', 'stick-figure'], action: '阿栗和小满拼了桌', star: true,
+                group: { kind: 'table', id: 7, place: { id: 9, name: '面馆' }, partner: { user_id: 'u1', name: '小满' } } }]
+        }
+    });
+    assert.deepEqual(later.rows[2].avatars.map((avatar) => avatar.image), [fox, 'companions/dinnerparty-bot/avatar.png']);
+    assert.deepEqual(later.rows[2].avatars.map((avatar) => avatar.userId), ['u2', 'u1'], '点头像仍推入对方的小伙伴页');
     assert.equal(other.satiety, undefined, '别人的小伙伴不带饱食度');
     assert.equal(buildOtherRoomNativeModel({ status: 'ready', day: { ...other, owner: { name: '阿栗' }, events: [], bond_level: null } }).bond, '');
 }

@@ -46,6 +46,11 @@ const withAvatar = (backendUrl, person) => (person && typeof person === 'object'
     ? { ...person, avatar: roomAvatarUrl(backendUrl, person.avatar) }
     : person);
 
+/** 时间线各行那一刻的角色 → 大头照（null 是饭桶，保留）；旧后端没有这一项时为 undefined */
+const withRoleAvatars = (backendUrl, map) => (map && typeof map === 'object' && !Array.isArray(map)
+    ? Object.fromEntries(Object.entries(map).map(([role, avatar]) => [role, roomAvatarUrl(backendUrl, avatar)]))
+    : undefined);
+
 export async function fetchRoomDay(backendUrl, token, userId, date, options) {
     const query = date ? `?date=${encodeURIComponent(date)}` : '';
     const day = await request(backendUrl, token, `/api/rooms/${encodeURIComponent(userId)}/day${query}`, options);
@@ -55,8 +60,17 @@ export async function fetchRoomDay(backendUrl, token, userId, date, options) {
     return {
         ...day,
         owner,
-        people: Array.isArray(day.people) ? day.people.map((person) => withAvatar(backendUrl, person)) : []
+        people: Array.isArray(day.people) ? day.people.map((person) => withAvatar(backendUrl, person)) : [],
+        role_avatars: withRoleAvatars(backendUrl, day.role_avatars)
     };
+}
+
+/**
+ * 换角色时正在看别的日子：也读一次今天（不带日期就是今天，夜猫子没睡时是昨天），
+ * 让今天从现在起按新角色的性格重排，文字和头像从同一刻开始变。结果不用，失败也不管。
+ */
+export function refreshRoomToday(backendUrl, token, userId) {
+    return fetchRoomDay(backendUrl, token, userId).then(() => undefined, () => undefined);
 }
 
 /** 口味像你的小伙伴：最多 5 只 [{ user_id, name, avatar, owner_name }] */

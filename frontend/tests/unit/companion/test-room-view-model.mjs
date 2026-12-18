@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {
     roomClock, segmentOf, buildRoomTimeline, roomNowEvent, roomDayNavigation, roomRefreshDelay, roomEventLines, showsDuration, roomNameProblem, roomNameError, matchesRoomPreset,
-    roomBondKey, roomFriends, roomTextProblems, roomTextStatus
+    roomBondKey, roomFriends, roomTextProblems, roomTextStatus, roomEventPeople
 } from '../../../src/companion/roomViewModel.js';
 
 const event = (start, extra = {}) => ({ start_min: start, end_min: start + 10, type: 'home', action: `a${start}`, sound: null, detail: null, star: false, ...extra });
@@ -130,6 +130,29 @@ assert.equal(roomTextStatus({ sayings: [{ text: '饿了', status: 'self_only' }]
     assert.equal(matchesRoomPreset({ ...form, answers: { 'home.tidy': 'plain' } }, preset), false);
     assert.equal(matchesRoomPreset({ ...form, answers: { ...form.answers, 'home.alarm': 'plain' } }, preset), false);
     assert.equal(matchesRoomPreset(form, null), false, '没有预设的角色');
+}
+
+// 各行的头像按那一刻的角色（CMP-C17）：roles 与 who 一一对应，role_avatars 里 null 是饭桶；旧后端回到 people
+{
+    const reimu = 'https://api.test/api/skins/packs/avatar/r';
+    const people = new Map([['u1', { user_id: 'u1', name: '小满', avatar: reimu }], ['u2', { user_id: 'u2', name: '阿栗', avatar: null }]]);
+    const roleAvatars = { 'stick-figure': null, reimu, constructor: 'https://api.test/c.png' };
+    const avatarsOf = (row, avatars = roleAvatars) => roomEventPeople(row, people, avatars).map(({ person }) => person?.avatar ?? null);
+    assert.deepEqual(avatarsOf({ who: ['u1'], roles: ['stick-figure'] }), [null], '换角色之前那一行：饭桶，不回到现在的角色');
+    assert.deepEqual(avatarsOf({ who: ['u1'], roles: ['reimu'] }), [reimu]);
+    assert.deepEqual(avatarsOf({ who: ['u2', 'u1'], roles: ['reimu', 'stick-figure'] }), [reimu, null], '拼桌两只各按自己那时的角色');
+    assert.deepEqual(avatarsOf({ who: ['u1'], roles: ['constructor'] }), ['https://api.test/c.png'], '角色编号碰上对象自带的属性名');
+    assert.deepEqual(avatarsOf({ who: ['u1'] }), [reimu], '旧后端没有 roles：用 people');
+    assert.equal(roomEventPeople({ who: ['u1'], roles: ['stick-figure'] }, people, undefined)[0].person.avatar, reimu, '旧后端没有 role_avatars：用 people');
+    assert.deepEqual(avatarsOf({ who: ['u1'], roles: ['stick-figure'] }, null), [reimu]);
+    assert.deepEqual(avatarsOf({ who: ['u1'], roles: ['toString'] }), [reimu], '表里没有这个角色：用 people');
+    assert.deepEqual(avatarsOf({ who: ['u1'], roles: [7] }), [reimu], '角色不是字符串：用 people');
+    assert.deepEqual(roomEventPeople({ who: ['u1', 'u2', 'u3'], roles: ['reimu', 'reimu', 'reimu'] }, people, roleAvatars).map(({ id }) => id), ['u1', 'u2'], '最多两只');
+    const [{ person }] = roomEventPeople({ who: ['u9'], roles: ['reimu'] }, people, roleAvatars);
+    assert.equal(person.avatar, reimu, '不在 people 里的也能给头像');
+    roomEventPeople({ who: ['u1'], roles: ['stick-figure'] }, people, roleAvatars);
+    assert.equal(people.get('u1').avatar, reimu, '不改 people 里的对象');
+    assert.deepEqual(roomEventPeople({}, people, roleAvatars), []);
 }
 
 console.log('Room view model tests passed.');

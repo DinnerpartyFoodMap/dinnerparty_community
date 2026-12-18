@@ -37,6 +37,12 @@ flowchart TD
 
 上述三个接口返回的角色状态包含 `owned: [{ id, name, version, unlocked_time }]` 和 `preview`。每项 `version` 是清单中的当前版本字符串，用于判断本机已缓存的包是否需要更新。`preview` 是当前角色的全身静态图地址，内置角色、未配置或图像文件不可用时为 `null`。
 
+### 角色切换记录
+
+`PUT /api/skins/companions/active` 成功换到不同角色时，在更新 `CompanionSelection` 的同一事务中写一条 `CompanionSwitch`。记录住民 `user_id`、原选择 `from_companion_id`、新选择 `to_companion_id` 和切换时刻 `switched_at_ms`，同一毫秒按自增 `id` 排序。原选择取写入前的 `CompanionSelection.companion_id`，即使资源包已下架也保留原 ID，没有选择记录才取 `stick-figure`。重复选择、未解锁被拒、资源包下架或恢复上架均不写记录。
+
+每次写入时删除该住民早于切换时刻 60 天的记录，注销账号时级联删除全部记录。[小伙伴时间线](../../rooms/doc/README.md#读一天)按事件开始时刻读取角色。
+
 ## 远程资源包
 
 在资源服务器用 `RESOURCE_PACK_DIR` 指定私有目录，默认是仓库根目录的 `.private/resource-packs`。`catalog.json` 的 `companions` 和 `skins` 接受 `{ "id": "fox", "name": "小狐狸", "version": "1", "entry": "fox.model3.json" }` 结构。角色文件放在 `companion/<id>/<version>/`，包含 `.model3.json`、`.moc3`、纹理和动作。远程主题皮肤放在 `skin/<id>/<version>/`，入口填 `skin.json`，沿用现有皮肤清单格式和位图。修改同一资源时递增 `version`，目录和清单应一起部署。额外角色和皮肤不入公开库。

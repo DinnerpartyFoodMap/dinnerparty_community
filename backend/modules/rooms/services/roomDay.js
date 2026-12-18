@@ -1,6 +1,6 @@
-const { beijingClock, dayAt, daysBefore, currentMinute } = require('../../../infrastructure/beijingClock');
-const { getCompanionState } = require('../../skins/services/companionState');
-const { listPacks } = require('../../skins/services/resourcePacks');
+const { beijingClock, dayAt, dayStartMs, daysBefore, currentMinute, MINUTE_MS } = require('../../../infrastructure/beijingClock');
+const { getCompanionState, companionRoleResolver } = require('../../skins/services/companionState');
+const { listPacks, findPack, avatarUrl } = require('../../skins/services/resourcePacks');
 const { publicPlaceSql } = require('../../places/services/placeVisibility');
 const { storedClasses } = require('../../preferences/services/tasteAxes');
 const { awakeWindow, simulateDay, renderEvent, soloMeal, quotedSaying, spokenSayings } = require('./roomSimulator');
@@ -226,6 +226,34 @@ function expandTimeline(database, events, { day, ownerId, sheet, corpus, view })
     }).sort((a, b) => a.event.start_min - b.event.start_min);
 }
 
+function timelineAvatars(database, day, events, people, packs) {
+    const midnight = dayStartMs(day);
+    const startMs = (event) => midnight + event.start_min * MINUTE_MS;
+    // 展开后的可见事件已按开始时间排序，每位住民只查自己出现的那一段。
+    const windows = new Map();
+    for (const event of events) {
+        const ms = startMs(event);
+        for (const id of event.who) {
+            const range = windows.get(id);
+            if (range) range.to = ms;
+            else windows.set(id, { from: ms, to: ms });
+        }
+    }
+    const resolvers = new Map();
+    for (const [id, { from, to }] of windows) {
+        resolvers.set(id, companionRoleResolver(database, id, from, to, people.get(id).role));
+    }
+    const avatars = new Map();
+    for (const event of events) {
+        const ms = startMs(event);
+        event.roles = event.who.map((id) => resolvers.get(id)(ms));
+        for (const role of event.roles) {
+            if (!avatars.has(role)) avatars.set(role, avatarUrl(findPack('companion', role, packs)));
+        }
+    }
+    return Object.fromEntries(avatars);
+}
+
 function saveMoments(database, ownerId, day, started, now) {
     const toSave = [];
     const stories = new Set();
@@ -295,7 +323,7 @@ function getDay(database, { viewerId, ownerId, day, now = Date.now() }) {
             ? { satiety: state.satiety, friends: friendsOf(database, ownerId, now, packs) }
             : { bond_level: score == null ? null : bondLevel(score) }) };
         const response = { named: true, paused, day, is_today: isToday, first_day: profile.named_day, next_at: null,
-            owner, events: [], people: [person] };
+            owner, events: [], people: [person], role_avatars: {} };
         if (paused) return response;
         const stored = day === clock.day ? today : readDay(database, ownerId, day);
         const templates = !stored || isToday && (stored.sheet_hash !== sheetHash || stored.city !== profile.city)
@@ -310,6 +338,7 @@ function getDay(database, { viewerId, ownerId, day, now = Date.now() }) {
             if (story) view.people.set(story.partner.user_id, story.partner);
             return event;
         });
+        response.role_avatars = timelineAvatars(database, day, response.events, view.people, packs);
         response.people = [...view.people.values()];
         saveMoments(database, ownerId, day, started, now);
         return response;

@@ -1,7 +1,11 @@
 const { db } = require('../../../infrastructure/database');
+const { DAY_MS } = require('../../../infrastructure/beijingClock');
+const { clientFor } = require('../../../infrastructure/sqlClient');
+const { selectedCompanion, insertSwitch, pruneSwitches, switchesAround } = require('../stores/companionSwitchStore');
 const { findPack } = require('./resourcePacks');
 
 const DEFAULT_COMPANION_ID = 'stick-figure';
+const SWITCH_RETENTION_MS = 60 * DAY_MS;
 
 function initCompanionStateSchema(database = db._raw) {
     database.exec(`
@@ -9,6 +13,14 @@ function initCompanionStateSchema(database = db._raw) {
             user_id TEXT PRIMARY KEY REFERENCES User(id) ON DELETE CASCADE,
             companion_id TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS CompanionSwitch (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL REFERENCES User(id) ON DELETE CASCADE,
+            from_companion_id TEXT NOT NULL,
+            to_companion_id TEXT NOT NULL,
+            switched_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_companion_switch_user_time ON CompanionSwitch(user_id, switched_at_ms, id);
         CREATE TABLE IF NOT EXISTS CompanionSatiety (
             user_id TEXT NOT NULL REFERENCES User(id) ON DELETE CASCADE,
             companion_id TEXT NOT NULL,
@@ -63,12 +75,34 @@ function getCompanionState(userId, database = db._raw, packs) {
     };
 }
 
-function setActiveCompanion(userId, companionId, database = db._raw) {
+function setActiveCompanion(userId, companionId, database = db._raw, now = Date.now()) {
     return database.transaction(() => {
+        const tx = clientFor(database);
+        // 下架只影响当前生效角色，切换记录保留住民原来的选择。
+        const from = selectedCompanion(tx, userId) ?? DEFAULT_COMPANION_ID;
         database.prepare(`INSERT INTO CompanionSelection (user_id, companion_id) VALUES (?, ?)
             ON CONFLICT(user_id) DO UPDATE SET companion_id=excluded.companion_id`).run(userId, companionId);
+        if (from !== companionId) {
+            const atMs = Number.isFinite(now) ? now : Date.now();
+            insertSwitch(tx, { userId, from, to: companionId, atMs });
+            pruneSwitches(tx, userId, atMs - SWITCH_RETENTION_MS);
+        }
         return getCompanionState(userId, database);
     }).immediate();
+}
+
+// current 是本次读取已取得的生效角色。切换与事件同时发生时，事件仍用旧角色。
+function companionRoleResolver(database, userId, fromMs, toMs, current) {
+    const rows = switchesAround(clientFor(database), userId, fromMs, toMs);
+    return (ms) => {
+        let low = 0, high = rows.length;
+        while (low < high) {
+            const mid = Math.floor((low + high) / 2);
+            if (rows[mid].switched_at_ms < ms) low = mid + 1;
+            else high = mid;
+        }
+        return low ? rows[low - 1].to_companion_id : rows[0]?.from_companion_id ?? current;
+    };
 }
 
 // The caller already owns the transaction that inserts the unique check-in. now: 投喂时间（打卡时间，毫秒）
@@ -79,4 +113,6 @@ function feedCompanionSync(userId, database = db._raw, now = Date.now()) {
         RETURNING companion_id AS active, satiety`).get(userId, active, now);
 }
 
-module.exports = { DEFAULT_COMPANION_ID, initCompanionStateSchema, getCompanionState, setActiveCompanion, feedCompanionSync };
+module.exports = {
+    DEFAULT_COMPANION_ID, initCompanionStateSchema, getCompanionState, setActiveCompanion, companionRoleResolver, feedCompanionSync
+};

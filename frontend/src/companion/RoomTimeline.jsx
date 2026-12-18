@@ -5,7 +5,7 @@ import { t } from '../i18n';
 import { materialIcon } from '../platform/iconRegistry';
 import { DEFAULT_COMPANION_AVATAR } from './defaultCompanion';
 import {
-    ROOM_FILTERS, buildRoomTimeline, roomClock, roomEventLines, showsDuration
+    ROOM_FILTERS, buildRoomTimeline, roomClock, roomEventLines, roomEventPeople, showsDuration
 } from './roomViewModel';
 
 const builtInAvatar = `${import.meta.env.BASE_URL}${DEFAULT_COMPANION_AVATAR}`;
@@ -18,17 +18,15 @@ export function RoomAvatar({ person, size = 28, onOpen }) {
         aria-label={person?.name || ''} onClick={onOpen}>{image}</button>;
 }
 
-function EventRow({ event, people, selfId, onOpenPerson }) {
+function EventRow({ event, people, roleAvatars, selfId, onOpenPerson }) {
     const { main, sub } = roomEventLines(event);
-    const who = (Array.isArray(event.who) ? event.who : []).slice(0, 2);
     return <li className="fm-room-event">
         <div className="fm-room-event__time">
             <span>{roomClock(event.start_min)}</span>
             {showsDuration(event) && <small>{t('companion:room.minutes', { count: event.end_min - event.start_min })}</small>}
         </div>
         <div className="fm-room-event__avatars">
-            {who.map((id) => {
-                const person = people.get(String(id));
+            {roomEventPeople(event, people, roleAvatars).map(({ id, person }) => {
                 const other = String(id) !== String(selfId) && onOpenPerson;
                 return <RoomAvatar key={id} person={person} onOpen={other ? () => onOpenPerson(id) : null} />;
             })}
@@ -58,6 +56,7 @@ function groupTitle(group, onOpenPlace) {
  */
 export default function RoomTimeline({ day, filter, onFilter, navigation, onNavigate, selfId, onOpenPlace, onOpenPerson }) {
     const people = new Map((Array.isArray(day?.people) ? day.people : []).map((person) => [String(person.user_id), person]));
+    const roleAvatars = day?.role_avatars;
     const view = buildRoomTimeline(day, { filter });
     const ownerName = day?.owner?.name || '';
     return <section className="fm-room-timeline" aria-label={t('companion:title')}>
@@ -73,10 +72,10 @@ export default function RoomTimeline({ day, filter, onFilter, navigation, onNavi
             <h3>{t(`companion:room.segment.${segment.id}`)}</h3>
             <ul>
                 {segment.rows.map((row) => row.kind === 'event'
-                    ? <EventRow key={row.key} event={row.event} people={people} selfId={selfId} onOpenPerson={onOpenPerson} />
+                    ? <EventRow key={row.key} event={row.event} people={people} roleAvatars={roleAvatars} selfId={selfId} onOpenPerson={onOpenPerson} />
                     : <li key={row.key} className={`fm-room-group fm-room-group--${row.group.kind}`}>
                         <p className="fm-room-group__title">{groupTitle(row.group, onOpenPlace)}</p>
-                        <ul>{row.events.map((event, index) => <EventRow key={index} event={event} people={people} selfId={selfId} onOpenPerson={onOpenPerson} />)}</ul>
+                        <ul>{row.events.map((event, index) => <EventRow key={index} event={event} people={people} roleAvatars={roleAvatars} selfId={selfId} onOpenPerson={onOpenPerson} />)}</ul>
                     </li>)}
             </ul>
         </div>)}

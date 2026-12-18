@@ -22,7 +22,7 @@
 | `RoomText` | 昵称、各句口头禅的审核状态和原因 |
 | `RoomSchedulerRun` | 每个北京日的全局排程领取与完成时间 |
 
-注销时级联删除该住民的 `RoomProfile`、`RoomDay`、`RoomOuting`、`RoomMoment`、`RoomTextQuota`、`RoomText` 和任一方匹配的 `RoomMeet`、`RoomBond`。互动删除时带走两边的互动外出和名场面，另一方的日程快照保留占位供读取时降级。`RoomSchedulerRun` 按日期记录全局状态。删除店铺时级联删除关联的外出、名场面和互动。日程快照中历史店铺的事件会在读时过滤。
+注销时级联删除该住民的 `RoomProfile`、`RoomDay`、`RoomOuting`、`RoomMoment`、`RoomTextQuota`、`RoomText`、[角色切换记录 `CompanionSwitch`](../../skins/doc/README.md#角色切换记录) 和任一方匹配的 `RoomMeet`、`RoomBond`。互动删除时带走两边的互动外出和名场面，另一方的日程快照保留占位供读取时降级。`RoomSchedulerRun` 按日期记录全局状态。删除店铺时级联删除关联的外出、名场面和互动。日程快照中历史店铺的事件会在读时过滤。
 
 `RoomProfile.sheet` 顶层存共用的 `name` 和内置角色的 `tags`、`untagged`、`answers`、`quirks`、`sayings`。`roles` 按额外角色 ID 保存住民自定义的这五个性格字段。额外角色以包预设或顶层性格为基线，有自定义时覆盖基线上的对应字段。旧自定义缺少 `sayings` 时从基线取得口头禅，旧顶层口头禅归内置角色。名字、可见范围、互动设置和城市由各角色共用。资源包下架时当前角色回到内置，原自定义仍可在恢复上架后使用。`RoomProfile.sheet_hash` 按原字段顺序计算顶层卡，日程保存当前生效卡的哈希。
 
@@ -36,7 +36,7 @@
 | `POST /me/name` | 提交 `{ name, visibility, meets, city, answers, role? }`，写入入住时间和北京日。当前角色有预设时，提交的答案覆盖预设中的同题答案，顶层记录推断标签、默认小习惯和空问答。当前角色无预设时，提交的答案写顶层。默认可见范围为 `residents`，默认开启互动。省略城市时取最近定位中仍在 `PlaceRegion` 的城市，可传空值清空。重复入住返回 409 |
 | `PUT /me` | 提交全量 `{ sheet, visibility, meets, city, role? }`。卡含 `name`、`tags`、`untagged`、`answers`、`quirks`、`sayings`，`answers` 以情境 ID 为键、选项 ID 为值。额外角色与基线性格相同就删除自定义，列表按集合比较。内置角色或额外角色自定义口头禅以外的性格时，小习惯留空会选两个默认值。改名或修改当前角色的口头禅扣一次配额，每北京日 10 次。口头禅改回该角色的预设时免扣，当天配额用完也可恢复，若同时改名则照常扣除。成功与入住均返回 `{ named, profile, text_saves_left }` |
 | `GET /me/neighbors` | 返回 `{ neighbors: [{ user_id, name, avatar, owner_name }] }`，取同好中可见的前 5 位。同好发现关闭时为空，候选按查看者缓存 10 分钟，披露规则和名字每次重新核对 |
-| `GET /:userId/day?date=YYYY-MM-DD` | 省略日期时取北京今天，夜猫子跨午夜时见下节。允许入住日至今天中最近 30 天内的日期。本人未入住返回 `{ named: false }`，越界返回 400 |
+| `GET /:userId/day?date=YYYY-MM-DD` | 省略日期时取北京今天，夜猫子跨午夜时见下节。允许入住日至今天中最近 30 天内的日期。每条事件的 `roles` 给出当时的角色，顶层 `role_avatars` 给出对应大头照。本人未入住返回 `{ named: false }`，越界返回 400 |
 | `GET /:userId/moments?before=<id>` | 返回 `{ moments, next_before }`。按事件时间倒序每页最多 30 条，每条含 `{ id, day, t, kind, event }`。有下一页时用 `next_before` 继续 |
 | `GET /users/:id/profile` | 住民主页的布尔字段 `room` 根据查看者和小伙伴披露规则计算 |
 | `GET /api/skins/packs/avatar/:grant` | 用单文件授权取远程角色大头照 |
@@ -52,13 +52,15 @@
 
 缺少日程时现场规划单独外出并模拟，入住当天从入住后的下一分钟开始。模拟读取前 3 天已用的做法。事件模板和语料版本写入快照。当天生效的角色卡哈希或城市变化后，保留已开始的事件，后续用当前生效卡生成，城市变更会重选尚未开始的单独外出。在卡片保存时刷新已有快照，切换角色或预设更新后在下次读取时刷新。人名、店名和文本状态在读取时解析。下架或删除的店隐藏整组外出及关联名场面。
 
-返回 `{ named, paused, day, is_today, first_day, next_at, owner, events, people }`。当天只返回已开始的事件，`next_at` 为下一条可见事件的开始分钟或 `null`。事件有 `start_min`、`end_min`、`who`、`type`、`icon`、`action`、`sound`、`detail`、`star`、`saying`、`quirk`、`place`、`group` 和 `anchor`（`wake`、`bedtime`、`sleep` 或 `null`）。跨午夜的分钟数可超过 1440。在今早起床前且昨天还未睡觉时，省略日期或显式查询昨天都按当前一天处理，用当前分钟加 1440 计算事件和 `next_at`。
+返回 `{ named, paused, day, is_today, first_day, next_at, owner, events, people, role_avatars }`。当天只返回已开始的事件，`next_at` 为下一条可见事件的开始分钟或 `null`。事件有 `start_min`、`end_min`、`who`、`roles`、`type`、`icon`、`action`、`sound`、`detail`、`star`、`saying`、`quirk`、`place`、`group` 和 `anchor`（`wake`、`bedtime`、`sleep` 或 `null`）。跨午夜的分钟数可超过 1440。在今早起床前且昨天还未睡觉时，省略日期或显式查询昨天都按当前一天处理，用当前分钟加 1440 计算事件和 `next_at`。
+
+事件的 `roles` 与 `who` 等长，`roles[i]` 是住民 `who[i]` 在事件开始时的角色 ID。事件时刻为 `day` 北京时间零点加 `start_min` 分钟，跨午夜按次日时刻算。每位住民按自己出现的最早和最晚事件查[角色切换记录](../../skins/doc/README.md#角色切换记录)，含区间前后各一条。取严格早于事件的最后一次切换的新角色，若没有则取首次切换的原角色，同毫秒按 `id` 升序。切换当分钟开始的事件仍用旧角色。没有记录时取当前生效角色。
 
 单独出门的 `group` 是 `{ kind: 'outing', id, place: { id, name } }`。拼桌的选店、出门、回家和剧情共用 `{ kind: 'table', id, place, partner: { user_id, name } }`。隔空用 `kind: 'remote'`、`place: null`。两种剧情都以 `meet_id` 为组 ID。剧情事件的 `type` 是 `meet` 或 `bond`，`who` 包含两只的 ID。时间线的 `people` 含 `{ user_id, name, role, avatar, owner_name }`。双方同名时，剧情里用「住民名的小伙伴名」称呼两边。
 
 `owner` 在 `people` 的字段上附当前角色生效的 `tags` 和 `quirks: [{ id, name }]`，排程用生效的性格计算作息并挑选剧本。主人会收到 `satiety` 及 `friends: [{ user_id, name, avatar, level }]`，取可披露且至少点头之交的前 3 只，按分数降序。访客收到与主人的 `bond_level`，没有互动过为 `null`。饱食度和问答属于本人信息，访客仅能读到已公开的口头禅。
 
-自家暂停时返回 `paused: true` 和空事件。主人读时间线记录打开时间，访客读时间线或名场面记录到访时间。别人查看这两个接口时，共用 `people` 限流策略，按不同主人计数。单独外出的探索星标、稀有星标和互动名场面都去重，每人留时间最近的 200 条。第一次展开剧情会写入两边的剧情星标及升级名场面，星标事件开始后可读取。
+自家暂停时返回 `paused: true`、`events: []` 和 `role_avatars: {}`。主人读时间线记录打开时间，访客读时间线或名场面记录到访时间。别人查看这两个接口时，共用 `people` 限流策略，按不同主人计数。单独外出的探索星标、稀有星标和互动名场面都去重，每人留时间最近的 200 条。第一次展开剧情会写入两边的剧情星标及升级名场面，星标事件开始后可读取。
 
 ### 披露和取消
 
@@ -96,6 +98,8 @@ confidence 是对明确违规的把握，范围为 0 到 1。reason 只可使用
 ```
 
 ## 大头照
+
+`role_avatars` 按角色 ID 映射到大头照路径或 `null`，只收录披露过滤后已开始的事件里 `roles` 出现过的角色。拼桌降级为独食时只取主人的角色。按读取时的资源包清单取图，历史角色已下架时保留 ID，地址为 `null`。名字不按历史角色取：已公开的名字各角色共用，查看者看不到名字时各行都用当前角色的默认名。`people` 每位住民一条，和 `owner`、`friends`、`/me/neighbors` 一样用当前角色的大头照。
 
 内置角色 `stick-figure` 和无大头照的远程角色返回 `avatar: null`。远程角色可配置包内 PNG 或 WebP 大头照，时间线在同一 12 小时时段内为同一文件返回相同的单文件地址，地址自该时段开始 24 小时后失效。查看者可以凭该地址访问大头照，模型包继续使用账号权益下载。 [远程资源包](../../skins/doc/README.md#远程资源包)
 

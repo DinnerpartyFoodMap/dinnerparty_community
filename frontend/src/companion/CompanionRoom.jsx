@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ResponsivePanel from '../components/overlay/ResponsivePanel';
 import Button from '../components/primitives/Button';
 import { t } from '../i18n';
-import { fetchRoomDay, fetchRoomMe, fetchRoomMoments, fetchRoomNeighbors } from './roomApi';
+import { fetchRoomDay, fetchRoomMe, fetchRoomMoments, fetchRoomNeighbors, refreshRoomToday } from './roomApi';
 import {
     roomBondKey, roomClock, roomDayNavigation, roomEventLines, roomFriends, roomNowEvent, roomRefreshDelay, roomTextProblems
 } from './roomViewModel';
@@ -113,6 +113,14 @@ export default function CompanionRoom({ backendUrl, token, userId, role, multiRo
         if (initialAction === 'edit' && me.named) setEditing(true);
     }, [me, initialAction]);
     useEffect(() => { if (me?.named) void loadDay(date); }, [me?.named, date, loadDay, role]);
+    // 换角色时看的是选定的某一天（date 有值）：也读一次今天，今天的文字和头像都从换角色这一刻起按新角色走。
+    // 不和 today 比较：页面开过零点时 today 还是昨天
+    const shownRole = useRef(role);
+    useEffect(() => {
+        if (shownRole.current === role) return;
+        shownRole.current = role;
+        if (me?.named && date) void refreshRoomToday(backendUrl, token, userId);
+    }, [role]); // eslint-disable-line react-hooks/exhaustive-deps
     // 口味像你的小伙伴：起名后取一次（后端按查看者缓存），失败就不显示这一块
     useEffect(() => {
         if (!me?.named) return undefined;

@@ -12,7 +12,8 @@ function beijingClock(now) {
 }
 
 const dayAt = (ms) => new Date(ms).toISOString().slice(0, 10);
+const dayStartMs = (day) => Date.parse(day) - BEIJING_OFFSET_MS;
 const daysBefore = (day, n) => dayAt(Date.parse(day) - n * DAY_MS);
 const currentMinute = (clock) => Math.floor(clock.msOfDay / MINUTE_MS);
 
-module.exports = { beijingClock, DAY_MS, MINUTE_MS, dayAt, daysBefore, currentMinute };
+module.exports = { beijingClock, DAY_MS, MINUTE_MS, dayAt, dayStartMs, daysBefore, currentMinute };

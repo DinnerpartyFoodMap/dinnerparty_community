@@ -21,6 +21,7 @@
 - **所在城市先选省再选市**（2026-12-07，起名和编辑共用）：地区树和地图筛选是同一份（`places/placeRegions.js`），店多的在前。角色卡只存城市，省用 `roomCityOptions` 按城市查；只有一个市的省（直辖市）选了省就选好。选了省还没选市时提示并禁用“下一步”“保存”，省选回“不设”就是不设城市。地区树由这两栏自己读，表单不等它；读不到时提示并给“重试”，读不到或里面没有这个城市时，两栏都写这个城市。
 - **每个角色一份性格**（2026-12-07；口头禅 2026-12-10 起也是）：标签、题、小习惯和口头禅跟着角色走，名字、谁能看到所有角色共用，规则在 [后端文档](../../../../backend/modules/rooms/doc/README.md)。
   - 切换角色后 `CompanionRoom` 按 `role` 重新读角色卡和时间线；iOS 的 `chooseCompanion` 先读完再把新角色交给原生。
+  - 切换时看的是选定的某一天（`date` 有值，iOS 翻页和筛选都会带上），两边都再用 `refreshRoomToday` 读一次今天（不显示结果），今天从这一刻起按新角色重排，文字和头像的分界都在换角色的时候（2026-12-19）。不和 `today` 比较，因为页面开过零点时它还是前一天。旧版 App 没有这一步：在别的日子换角色后，今天要等下次被读到才重排，中间那段是新角色的头像、旧角色性格的文字。
   - 有额外角色时，编辑页在名字和谁能看到的标题旁写“所有角色共用”，标签上面写明这份性格属于哪个角色。
   - 角色有预设时（`GET /me` 的 `preset`）：起名的题先按预设选好，选中的再点一次回到预设的选项，没有“这题跳过”；编辑页内容（含口头禅，不看顺序、首尾空白和空行）和预设不同时显示“恢复……的预设”，只改表单，保存才生效；预设的口头禅不送审，恢复预设不扣当天修改次数；不标“根据你的评价推测”。
   - 保存和起名都带上 `role`。别的设备切了角色时后端返回 409 `room_role_changed`，提示后关掉表单重新读。
@@ -47,6 +48,8 @@
   - 时间线里剧情的头像（自己的头像点了没有反应）。
   - 熟悉的小伙伴、口味像你的小伙伴。
 - **大头照**：后端给站内路径（`/api/skins/packs/avatar/<grant>`）或 `null`；`fetchRoomDay` / `fetchRoomNeighbors` 补上接口地址（`roomAvatarUrl`），`null` 用饭桶的 `avatar.png`。
+  - 时间线每一行用那一刻的角色（2026-12-19）：事件的 `roles` 与 `who` 一一对应，响应的 `role_avatars` 是角色 → 大头照，`fetchRoomDay` 同样补地址，值为 `null` 就是饭桶，不回到现在的角色。换角色之前的行（今天早些时候、过去的日子、拼桌里对方那时的角色）保持原来的头像。
+  - 网页 `RoomTimeline` 和 iOS `roomNativeModel` 都用 `roomViewModel.js` 的 `roomEventPeople` 取；旧后端没有这两项时用 `people`。页面顶部的大头像、熟悉的小伙伴、口味像你的小伙伴是现在的角色。Swift 只画每行给的 `image`，没有改动。
 - **iOS**：
   - 别人的小伙伴是原生主页里推入的页面（路由 `.room(userId)`，`NativeOtherRoomView`），数据由事件 `loadRoom { userId, date, filter }` 取，网页用 `buildOtherRoomNativeModel` 算好回传 `room`。原生 `respond` 只转发 `NativeProfilePlugin.responseModels` 里的模型，名单要和 `nativeProfile.js` 的 `RESPONSE_MODELS` 一致（`test:native-panels` 比对）；2026-12-04 前漏了 `room`，这一页一直显示加载失败。
   - 推入它的地方：别人主页的「去看 Ta 的小伙伴」（视图模型 `canOpenRoom`）、时间线头像（行里的 `avatars` 带 `userId`）、自己小伙伴页的熟悉的小伙伴和口味像你的小伙伴（快照 `friends` / `neighbors`）。点主人名回到对方主页（上一页就是时直接返回）。

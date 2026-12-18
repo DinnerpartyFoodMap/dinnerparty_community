@@ -18,6 +18,7 @@ Object.assign(process.env, {
 require.cache[require.resolve('../../infrastructure/redis')] = { exports: { isReady: () => false } };
 
 const { db, init } = require('../../infrastructure/database');
+const { setActiveCompanion } = require('../../modules/skins/services/companionState');
 const { daysBefore } = require('../../infrastructure/beijingClock');
 const { loadCorpus } = require('../../modules/rooms/services/roomCorpus');
 const { runSchedule } = require('../../modules/rooms/services/roomScheduler');
@@ -427,8 +428,10 @@ async function main() {
         read(a, a, cascade.day);
         read(b, b, cascade.day);
         assert.ok(sql.prepare('SELECT COUNT(*) AS n FROM RoomMoment WHERE user_id = ?').get(b).n > 0);
+        setActiveCompanion(b, 'fox', sql);
+        assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM CompanionSwitch WHERE user_id = ?').get(b).n, 1);
         sql.prepare('DELETE FROM User WHERE id = ?').run(b);
-        for (const table of ['RoomProfile', 'RoomDay', 'RoomOuting', 'RoomMoment', 'RoomTextQuota', 'RoomText']) {
+        for (const table of ['RoomProfile', 'RoomDay', 'RoomOuting', 'RoomMoment', 'RoomTextQuota', 'RoomText', 'CompanionSwitch']) {
             assert.equal(sql.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`).get(b).n, 0, table);
         }
         assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM RoomMeet WHERE x_user = ? OR y_user = ?').get(b, b).n, 0);

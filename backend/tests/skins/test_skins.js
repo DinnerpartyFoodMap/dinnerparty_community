@@ -184,10 +184,14 @@ async function main() {
     fs.writeFileSync(path.join(companionFolder, 'fox.model3.json'), '{"Version":3}');
     const getCompanion = () => request('/api/skins/companions/me', 'GET', null, 'alice');
     const select = (companion_id) => request('/api/skins/companions/active', 'PUT', { companion_id }, 'alice');
+    const switches = () => db._raw.prepare(`SELECT from_companion_id, to_companion_id FROM CompanionSwitch
+        WHERE user_id = ? ORDER BY id`).all(ids.alice);
     const initialCompanion = await getCompanion();
     assert.equal(initialCompanion.status, 200);
     assert.equal(initialCompanion.body.active, 'stick-figure');
     assert.equal(initialCompanion.body.preview, null);
+    assert.equal((await select('fox')).status, 403);
+    assert.deepEqual(switches(), []);
     assert.equal((await request('/api/skins/packs/companion/fox', 'GET', null, 'alice')).status, 403);
     const roleCode = await request('/admin/skin-codes', 'POST', { companion_id: 'fox' }, 'YUYUKO');
     assert.equal(roleCode.status, 200);
@@ -200,6 +204,9 @@ async function main() {
     assert.equal((await request('/api/skins/redeem-resource', 'POST', { code }, 'alice')).body.already_owned, true);
     assert.equal((await request('/api/skins/redeem-resource', 'POST', { code }, 'bob')).body.reason, 'exhausted');
     const selected = await select('fox');
+    assert.deepEqual(switches(), [{ from_companion_id: 'stick-figure', to_companion_id: 'fox' }]);
+    assert.equal((await select('fox')).status, 200);
+    assert.equal(switches().length, 1);
     assert.equal(selected.body.active, 'fox');
     assert.equal(selected.body.owned[0].version, fox.version);
     const preview = selected.body.preview;
@@ -283,7 +290,9 @@ async function main() {
     skins.resetFailuresForTesting();
 
     // 注销账号：解锁记录随住民删除，兑换码的计数保留
+    assert.equal(switches().length, 3);
     db._raw.prepare('DELETE FROM User WHERE id = ?').run(ids.alice);
+    assert.deepEqual(switches(), []);
     assert.equal(db._raw.prepare('SELECT COUNT(*) AS n FROM UserSkin WHERE user_id = ?').get(ids.alice).n, 0);
     assert.equal(db._raw.prepare('SELECT current_uses FROM InviteCode WHERE id = ?').get(shared.id).current_uses, 2);
 
