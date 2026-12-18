@@ -191,6 +191,8 @@ struct NativePageImageItem: Identifiable {
     let image: String
     let protectedImage: String
     let actions: [NativePageAction]
+    /// 只给 VoiceOver 读的说明，不画在图片上（画在图上的是 caption）
+    var accessibility: String = ""
 }
 
 struct NativePageSection: Identifiable {
@@ -385,7 +387,8 @@ enum NativePageParser {
                 caption: item["caption"] as? String ?? "",
                 image: item["image"] as? String ?? "",
                 protectedImage: item["protectedImage"] as? String ?? "",
-                actions: actions(item["actions"])
+                actions: actions(item["actions"]),
+                accessibility: item["accessibility"] as? String ?? ""
             )
         }
     }
@@ -1449,15 +1452,16 @@ private struct NativePageRowButton: View {
                         .lineLimit(2)
                 }
                 if !row.detail.isEmpty {
+                    // 行在 Button 里，.secondary / .tertiary 会按主题色变淡（浅粉，看不清）；文字用系统灰
                     Text(row.detail)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Color.secondary)
                         .lineLimit(3)
                 }
                 if !row.chips.isEmpty {
                     Text(row.chips.map(\.text).joined(separator: " · "))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                         .lineLimit(2)
                 }
             }
@@ -1465,7 +1469,7 @@ private struct NativePageRowButton: View {
             if !row.trailing.isEmpty {
                 Text(row.trailing)
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
                     .monospacedDigit()
             }
             if model.busyRow == row.id {
@@ -2126,17 +2130,39 @@ private struct NativeImageGrid: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    guard !item.actions.isEmpty else { return }
-                    model.tap(NativePageRow(
-                        id: item.id, title: item.caption, subtitle: "", detail: "",
-                        image: item.image, protectedImage: item.protectedImage, badge: "", badgeTone: "",
-                        chips: [], actions: item.actions, selected: false
-                    ))
-                }
+                .onTapGesture { tap(item) }
+                .modifier(NativeImageAccessibility(item: item) { tap(item) })
             }
         }
         .padding(.vertical, 6)
+    }
+
+    private func tap(_ item: NativePageImageItem) {
+        guard !item.actions.isEmpty else { return }
+        model.tap(NativePageRow(
+            id: item.id, title: item.caption, subtitle: "", detail: "",
+            image: item.image, protectedImage: item.protectedImage, badge: "", badgeTone: "",
+            chips: [], actions: item.actions, selected: false
+        ))
+    }
+}
+
+/// 有读屏说明的图片作为一个整体读出来；没有的保持原样。
+/// 只有一张图时列表把整行当成焦点，按焦点中心点按会点空，所以点按动作单独给出
+private struct NativeImageAccessibility: ViewModifier {
+    let item: NativePageImageItem
+    let tap: () -> Void
+
+    func body(content: Content) -> some View {
+        if item.accessibility.isEmpty {
+            content
+        } else {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(item.accessibility)
+                .accessibilityAddTraits(item.actions.isEmpty ? .isImage : [.isImage, .isButton])
+                .accessibilityAction { tap() }
+        }
     }
 }
 

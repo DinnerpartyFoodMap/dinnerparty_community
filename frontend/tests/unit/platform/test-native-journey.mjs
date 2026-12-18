@@ -183,7 +183,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
         journey_id: null, base_revision: 0, revision: 1,
         document: {
             title: '面馆晚饭', start_date: '2026-10-01', end_date: '2026-10-01', summary: '', ai_assisted: true, intended_visibility: 'public',
-            entry_media_ids: [], media_meta: {},
+            entry_media_ids: ['m1'], media_meta: {},
             stops: [
                 { id: 's1', name: '面馆', lng: null, lat: null, place_id: null, address: '', source: 'manual', confirmed: false, visit_status: 'unknown',
                     at: '2026-10-01T12:00', at_source: 'model', media_ids: [], expenses: [], excerpts: [], excerpt_edited: '',
@@ -225,6 +225,9 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
         const review = await controller.handle('action', { actionId: only.rows[0].actions[0].id });
         assert.match(review.page.subtitle, /AI 整理/, 'the AI tag appears once, in the subtitle');
+        const [photo] = review.page.sections.find((section) => section.id === 'photos').images;
+        assert.equal(photo.caption, '', 'nothing is drawn over the photo');
+        assert.equal(photo.accessibility, '第 1 张图片', 'VoiceOver still gets a description');
         const [first, second] = review.page.sections.find((section) => section.id === 'stops').rows;
         assert.equal(first.actions[0].title, '选择店铺');
         assert.equal(first.badge, '待确认');

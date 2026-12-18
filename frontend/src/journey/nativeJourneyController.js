@@ -1033,7 +1033,9 @@ export function createNativeJourneyController({
     }));
     const photos = (document.entry_media_ids || []).map((id, index) => ({
       id,
-      caption: t('journey:photoPicker.photoLabel', { index: index + 1, status: '', kind: '' }),
+      // caption 会画在图片上；序号只给 VoiceOver 读
+      caption: '',
+      accessibility: t('map:imageInputs.previewAlt', { index: index + 1 }),
       protectedImage: `journey:${id}`,
       actions: [action(t('common:action.remove'), async () => {
         document.entry_media_ids = (document.entry_media_ids || []).filter((value) => value !== id);

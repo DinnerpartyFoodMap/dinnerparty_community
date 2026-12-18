@@ -78,7 +78,7 @@ Swift 的 `NativeBackGestureRegion` 统一两档，`UIPanGestureRecognizer` 在 
 
 ## 管理后台与日记原生页
 
-`NativePageEngine.swift` 是声明式页面引擎：网页下发 rows / form / calendar / images / tabs / search，SwiftUI 渲染玻璃页面并回传 `action` / `filter` / `submit` / `back` / `loadImage`。
+`NativePageEngine.swift` 是声明式页面引擎：网页下发 rows / form / calendar / images / tabs / search，SwiftUI 渲染玻璃页面并回传 `action` / `filter` / `submit` / `back` / `loadImage`。images 的 `caption` 会画在图片角上，只给 VoiceOver 读的说明放 `accessibility`。列表行在 Button 里，次要文字用 `Color.secondary`；写 `.secondary` / `.tertiary` 会变成主题色的淡色。
 
 - 管理后台：`NativeAdminPlugin.swift` 与 `src/admin/nativeAdminController.js`。按管理员等级列出面板，用户 / 普通用户 / 地点申请 / 口味分类 / QQ 白名单 / 公告 / 展会 / 兑换码 / 反馈 / 审计均为原生页面；请求、权限与表单校验仍在网页。会话见 `src/platform/nativeAdmin.js`，失败回退网页后台。
 - 原生日记提供快速创建、日历、详情、生成、核对、未完成、私人图片、公开页与分享设置。网页处理草稿、生成和公开请求，使用 `update` 推送生成进度。地图选点和分享画布使用网页工具页，原生打不开时使用网页工作区。 [原生日记控制器](../../journey/nativeJourneyController.js)
